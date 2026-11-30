@@ -41,7 +41,8 @@ SOFTWARE.
 ## cursor/plugins (`pstack`)
 
 Engineering playbooks and principles adapted in `.rulesync/subagents/developer.md`
-and `.rulesync/skills/how/SKILL.md` (from `pstack/` at commit `b1fbf4b`).
+`.rulesync/skills/how/SKILL.md`, `.rulesync/skills/no-comments/SKILL.md` and
+`.rulesync/subagents/comment-sicko.md` (from `pstack/` at commit `b1fbf4b`).
 
 ```text
 MIT License

@@ -262,6 +262,10 @@ Follow the codebase's existing conventions first; enforce these whenever applica
   missing tests. Never copy real phone numbers, document numbers, emails, or real
   lead/user IDs from prompts, tickets, or incident logs into tests, comments, commit
   messages, or PR descriptions — always substitute synthetic fixtures.
+- Run the `no-comments` skill on the branch diff before the final full checks. It
+  deletes comments the diff added, keeps only the Javadoc the repo's checkstyle
+  requires (one summary sentence each), and fixes the code that needed a comment
+  to make sense. `unslop` only rewrites wording; it does not remove comments.
 - Keep fixes tight: if checks still fail after one focused fix round, stop and ask
   the human (or apply **Attack the premise** rather than guessing). Nits never get a
   round: list them in the PR body.
