@@ -1,8 +1,9 @@
 {
-  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits wins. Only the models in `allowed` may be used: Claude Code Opus, agy Gemini 4 Neon and agy Claude Opus 5.5. Roles differ by effort, not by model. Claude Code takes the effort as --effort; agy model ids carry it (gemini-4-neon-high). Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available).",
+  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits wins. Only the models in `allowed` may be used: Claude Code Opus, agy Gemini 4 Neon, agy Claude Opus 5.5 and opencode on the Z.AI Coding Plan (zai-coding-plan/glm-*). Roles differ by effort, not by model. Claude Code takes the effort as --effort; agy model ids carry it (gemini-4-neon-high). opencode is the last fallback of every role: it only runs when claude-code and agy are unavailable or marked exhausted. The GLM plan has no usage CLI; if it reports a quota error, mark it with `fleet-route mark opencode exhausted`. Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available).",
   "allowed": {
     "claude-code": ["opus"],
-    "agy": ["gemini-4-neon-*", "claude-opus-5-5-*"]
+    "agy": ["gemini-4-neon-*", "claude-opus-5-5-*"],
+    "opencode": ["zai-coding-plan/glm-*"]
   },
   "harnesses": {
     "claude-code": {
@@ -15,6 +16,10 @@
     "agy": {
       "limits": {},
       "threshold": 0.8
+    },
+    "opencode": {
+      "limits": {},
+      "threshold": 0.8
     }
   },
   "roles": {
@@ -24,7 +29,8 @@
       "candidates": [
         { "harness": "agy", "model": "gemini-4-neon-high" },
         { "harness": "claude-code", "model": "opus", "effort": "high" },
-        { "harness": "agy", "model": "claude-opus-5-5-high" }
+        { "harness": "agy", "model": "claude-opus-5-5-high" },
+        { "harness": "opencode", "model": "zai-coding-plan/glm-5.3" }
       ]
     },
     "review": {
@@ -33,7 +39,8 @@
       "candidates": [
         { "harness": "agy", "model": "gemini-4-neon-xhigh" },
         { "harness": "claude-code", "model": "opus", "effort": "xhigh" },
-        { "harness": "agy", "model": "claude-opus-5-5-high" }
+        { "harness": "agy", "model": "claude-opus-5-5-high" },
+        { "harness": "opencode", "model": "zai-coding-plan/glm-5.4" }
       ]
     },
     "implement": {
@@ -42,7 +49,8 @@
       "candidates": [
         { "harness": "agy", "model": "gemini-4-neon-medium" },
         { "harness": "claude-code", "model": "opus", "effort": "medium" },
-        { "harness": "agy", "model": "claude-opus-5-5-medium" }
+        { "harness": "agy", "model": "claude-opus-5-5-medium" },
+        { "harness": "opencode", "model": "zai-coding-plan/glm-5.3" }
       ]
     },
     "scout": {
@@ -51,7 +59,8 @@
       "candidates": [
         { "harness": "agy", "model": "gemini-4-neon-low" },
         { "harness": "claude-code", "model": "opus", "effort": "low" },
-        { "harness": "agy", "model": "claude-opus-5-5-low" }
+        { "harness": "agy", "model": "claude-opus-5-5-low" },
+        { "harness": "opencode", "model": "zai-coding-plan/glm-5.3-flash" }
       ]
     }
   }
