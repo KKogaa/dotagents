@@ -11,7 +11,7 @@ description: >-
   findings. Run only by the reviewer.
 claudecode:
   tools: Read, Grep, Glob, Bash
-  model: opus
+  model: sonnet
 opencode:
   mode: all
 ---

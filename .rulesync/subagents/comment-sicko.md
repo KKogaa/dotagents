@@ -10,7 +10,7 @@ description: >-
   code. Run by the no-comments skill; not chosen by hand.
 claudecode:
   tools: Read, Edit, Grep, Glob, Bash
-  model: opus
+  model: sonnet
 opencode:
   mode: all
 ---

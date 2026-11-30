@@ -129,13 +129,14 @@ the agent you were given; don't spawn yourself again.
   - Review gate: each repo passes its own reviewer (`cix-pr-reviewer` in non-personal repos) before merge
   ```
 - Pick the harness and model with `fleet-route` (see "Choosing the model" below), then
-  spawn with the agent named in the first line of the prompt:
+  spawn so the worker acts **directly** as the assigned agent (avoiding a nested
+  wrapper subagent):
 
   ```bash
   ao spawn --project <project-id> --mode chat \
     $(~/.aiglobal/bin/fleet-route pick developer --ao-flags) \
     --name "<repo>: <short task>" \
-    --prompt "Use the developer agent to implement this. <handoff>"
+    --prompt "Act directly as the developer agent (read its agent instructions and execute them in this session; do not spawn a nested developer subagent). <handoff>"
   ```
 
   Write long prompts to a file and pass `--prompt "$(cat <file>)"`.
@@ -149,7 +150,7 @@ the agent you were given; don't spawn yourself again.
   in personal projects), so the orchestrator doesn't need to spawn a duplicate reviewer
   session after every worker PR. Spawn a standalone reviewer session only for an
   external PR or an on-demand review:
-  `ao spawn --project <project-id> --claim-pr <pr> --review $(~/.aiglobal/bin/fleet-route pick reviewer --ao-flags) --name "<repo>: review #<pr>" --prompt "Use the reviewer agent to review PR #<pr>."`
+  `ao spawn --project <project-id> --claim-pr <pr> --review $(~/.aiglobal/bin/fleet-route pick reviewer --ao-flags) --name "<repo>: review #<pr>" --prompt "Act directly as the reviewer agent to review PR #<pr> (do not spawn a nested reviewer subagent)."`
 - Follow up with `ao session ls`, `ao session history <id>` and `ao send --session <id> --message "..."`.
   Relay the worker's questions to the human; never answer a plan or approval gate on
   their behalf.
@@ -169,22 +170,23 @@ that `bin/agy-plugin` builds.
 order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in
 and under its limits:
 
-Only three models are used: **Claude Code Opus**, **agy Gemini 4 Neon** and **agy
-Claude Opus 5.5**. Roles differ by effort, not by model (`allowed` in the file; any
-other model is refused):
+Top-level roles use flagship models tiered by effort (`developer` at `medium`,
+`plan`/`review` at `high`, `scout` at `low`), while mechanical/read-only subagents
+(`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models
+(`flash` in agy, `sonnet` in Claude Code) defined in their agent frontmatter:
 
 | Role | Agents | First choice | Then |
 |---|---|---|---|
-| `plan` | product-owner, tech-lead, developer | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
-| `review` | reviewer (and `cix-pr-reviewer` in non-personal projects) | agy `gemini-4-neon-xhigh` | Claude Code `opus` (xhigh), agy `claude-opus-5-5-high` |
-| `implement` | standalone focused implementation (medium effort) | agy `gemini-4-neon-medium` | Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
-| `scout` | product-explorer, review-verifier, lookups | agy `gemini-4-neon-low` | Claude Code `opus` (low), agy `claude-opus-5-5-low` |
+| `plan` | product-owner, tech-lead | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
+| `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
+| `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
+| `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low` |
 
-The file is the source of truth; this table is a summary. Never pass `--model` to a
-subagent or pick Sonnet, Haiku, Gemini Flash or any other model yourself. Inside a
-session, every fleet agent runs on Opus in Claude Code and inherits the session's model
-in agy, so only the top-level agent of a session is routed, and its subagents share the
-session's effort.
+The file is the source of truth; this table is a summary. Core agents (`developer`,
+`reviewer`, `product-owner`, `tech-lead`) inherit the session's routed model in agy and
+run on Opus in Claude Code; helper subagents (`comment-sicko`, `e2e`, `review-verifier`,
+`product-explorer`) run on `flash` in agy and `sonnet` in Claude Code so they don't
+burn flagship reasoning tokens on routine checks.
 
 - `fleet-route pick <role|agent> --ao-flags` prints the `--harness`, `--model` and
   `--effort` flags for `ao spawn`; `--json` gives the choice and why others were skipped.

@@ -115,19 +115,20 @@ function fleetBlock(kind, workspace) {
   const lines = [START];
   if (kind === "worker") {
     lines.push(
-      "This session is part of the dotagents software factory. Route the task with the `fleet` skill:",
-      "implementing a story or task goes to the `developer` agent (it uses pstack playbooks and runs",
-      "`cix-pr-reviewer` directly in non-personal projects or `reviewer` in personal projects as the",
-      "single verifier gate to Done), standalone PR reviews to `reviewer`, an idea or backlog to",
-      "`product-owner`, project setup or an ADR to `tech-lead`. In non-personal projects, never merge a",
-      "PR into `develop` (even after review passes) — leave merging to the human. If the prompt names an",
-      "agent, use that one. Don't switch to another workflow. Keep the human in the loop at every plan",
-      "and approval gate.",
+      "This session is a dedicated dotagents software-factory worker. Act directly as the assigned fleet",
+      "agent (`developer` by default, or `reviewer`/`product-owner`/`tech-lead` if the prompt names one):",
+      "read its agent file directly (`~/.gemini/config/plugins/dotagents/agents/<agent>.agent.md` in agy,",
+      "or `~/.claude/agents/<agent>.md` in Claude Code) and execute its workflow in this session. Do NOT",
+      "load the `fleet` skill and do NOT spawn a nested `developer`/`reviewer`/`product-owner`/`tech-lead`",
+      "subagent wrapper — only spawn specialist subagents (`e2e`, `comment-sicko`, `cix-pr-reviewer`,",
+      "`review-verifier`, `product-explorer`) when the workflow calls for them. In non-personal projects,",
+      "never merge a PR into `develop` (even after review passes) — leave merging to the human. Keep the",
+      "human in the loop at every plan and approval gate.",
     );
   } else {
     lines.push(
       "You coordinate the dotagents software factory. Use the `fleet` skill: split the work into one task",
-      "per repo, spawn one worker per repo with `ao spawn --project <id> --prompt \"Use the <agent> agent to ...\"`",
+      "per repo, spawn one worker per repo with `ao spawn --project <id> --prompt \"Act directly as the <agent> agent to ...\"`",
       "carrying the full handoff (goal, acceptance criteria, findings, decisions, the shared contract for",
       "cross-repo changes). `developer` runs the single verifier gate to Done (`cix-pr-reviewer` directly",
       "in non-personal projects, `reviewer` in personal projects), so only spawn a standalone `reviewer`",

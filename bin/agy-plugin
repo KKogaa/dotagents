@@ -13,9 +13,10 @@
 //   skills  ~/.claude/skills/<name>/  for each .rulesync/skills/<name>/ (and .curated/)
 //   rules   ~/.claude/CLAUDE.md -> rules/AGENTS.md
 //
-// Conversion: every agent gets `model: inherit`, so it runs on the session's model (the
-// fleet only starts agy sessions on Gemini 4 Neon or Claude Opus 5.5; agy's `pro` and
-// `flash` tiers could pick something else). agy doesn't validate tool names, so a wrong name would silently drop a
+// Conversion: core agents (`developer`, `reviewer`, `product-owner`, `tech-lead`) get
+// `model: inherit` so they run on the session's routed model; mechanical/scout subagents
+// (`SUBAGENT_MODEL`) use `flash` to avoid burning flagship reasoning tokens on routine
+// checks. agy doesn't validate tool names, so a wrong name would silently drop a
 // tool: agents that write files get agy's full default toolset (no `tools` line);
 // read-only agents get only names proven in agy (read_file, run_command,
 // invoke_subagent, ask_question, search_web, read_url_content). Agents that can start
@@ -36,10 +37,17 @@ const MARKER = ".managed-by-dotagents";
 // Which fleet agents each agent may start (agy's `agents` allowlist). Kept explicit:
 // matching names in the instructions would let the read-only reviewer start developer.
 const SUBAGENTS = {
-  developer: ["e2e", "reviewer", "cix-pr-reviewer"],
+  developer: ["e2e", "comment-sicko", "reviewer", "cix-pr-reviewer"],
   reviewer: ["cix-pr-reviewer", "review-verifier"],
   "product-owner": ["product-explorer"],
   "tech-lead": ["product-explorer"],
+};
+// Lighter model tier for mechanical/read-only subagents so they don't inherit high/xhigh effort.
+const SUBAGENT_MODEL = {
+  "comment-sicko": "flash",
+  e2e: "flash",
+  "review-verifier": "flash",
+  "product-explorer": "flash",
 };
 // External plugin agents (e.g. inic-pr-review) allowed in `agents:` alongside local fleet agents.
 const EXTERNAL_SUBAGENTS = new Set(["cix-pr-reviewer"]);
@@ -106,7 +114,7 @@ function convertAgent(name, fleet) {
   const { data, body } = parseFrontmatter(fs.readFileSync(src, "utf8"));
   const tools = String(data.tools || "").split(",").map((t) => t.trim()).filter(Boolean);
   const out = ["---", `name: ${yamlStr(data.name || name)}`, `description: ${yamlStr(data.description || "")}`];
-  out.push("model: inherit");
+  out.push(`model: ${SUBAGENT_MODEL[name] || "inherit"}`);
   if (EXPLICIT_TOOLS[name]) {
     out.push(`tools: [${EXPLICIT_TOOLS[name].map((t) => `'${t}'`).join(", ")}]`);
   } else if (tools.length && !tools.some((t) => WRITE_TOOLS.has(t))) {

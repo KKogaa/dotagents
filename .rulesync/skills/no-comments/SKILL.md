@@ -22,6 +22,13 @@ exists, otherwise `main`. Never edit lines outside the scope.
 
 ## Steps
 
+0. **Fast pre-check (skip subagent when empty).** Run a quick grep over added non-Markdown
+   lines in the branch diff:
+   `git diff <base>...HEAD -- ':(exclude)*.md' | grep -E '^\+[[:space:]]*(//|/\*|\*|#|<!--)' || true`
+   - **0 matches**: report "no added comments in diff" and stop (do not spawn `comment-sicko`).
+   - **1–2 obvious narration comments** (and no checkstyle Javadoc changes): remove them
+     directly yourself and skip spawning `comment-sicko`.
+   - **Otherwise**: proceed to step 1.
 1. **Baseline.** Record the checkstyle warning count for the scope before any edit
    (in a Maven repo: `mvn -q checkstyle:check`, pointing at `checkstyle.xml` if the
    `pom.xml` does not; the project's `.claude/fleet.md` has the exact command).

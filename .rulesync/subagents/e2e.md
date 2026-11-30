@@ -9,7 +9,7 @@ description: >-
   the developer agent: design mode before implementing, run mode after the push
   deploys the branch.
 claudecode:
-  model: opus
+  model: sonnet
   tools: 'Read, Glob, Grep, Bash, Write'
   maxTurns: 60
 ---
