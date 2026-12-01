@@ -2,20 +2,33 @@
 // fleet-route: pick the harness and model for a fleet role from fleet-models.json,
 // based on what's installed, signed in and under its usage limits.
 //
-//   fleet-route pick <role|agent> [--json | --ao-flags] [--skip h1,h2]
+//   fleet-route pick <role|agent> [--json | --ao-flags] [--skip h1,h2] [--no-sync]
 //       First available candidate. --ao-flags prints `--harness X --model Y [--effort Z]`
-//       for `ao spawn`. Exit 3 when no candidate is available.
+//       for `ao spawn`. Runs `sync` first unless --no-sync. Exit 3 when none is available.
+//   fleet-route sync [--json] [--dry-run]
+//       Read usage limits that ao recorded on session turns (Claude Code and Codex
+//       only) and mark or clear those harnesses. Other harnesses are only reported as
+//       "suspected" when a failed turn looks like a quota error; they are never marked.
 //   fleet-route usage [--json]
-//       Claude Code tokens per model over the last 5h and 7d (from the session
-//       transcripts in ~/.claude/projects, ao workers included), and each harness's state.
-//   fleet-route mark <harness> exhausted [--for 2h] [--reason text]
-//   fleet-route mark <harness> ok
-//       Record that a harness hit its quota (for example an agy "quota" or "out of
-//       credits" error) so pick skips it until the time passes. agy has no usage CLI,
-//       so this is how its limit is tracked.
+//       Token totals per model over the last 5h and 7d, and each harness's state.
+//   fleet-route mark <harness[:pool]> exhausted [--until <ISO time with zone> | --for 2h] [--reason text]
+//   fleet-route mark <harness[:pool]> ok
+//       Record a quota error the harness reported. Pass --until or --for only with the
+//       reset the error gave; without them the reset is unknown and the harness stays
+//       unavailable until `mark <harness> ok`. A pool (e.g. agy:gemini, agy:claude) blocks
+//       only that model family; the harness's other pools stay routable.
+//   fleet-route handoff <session> [--agent developer] [--from-model <model>] [--spawn] [--json]
+//       Move a stopped session's work to a new session on the next available harness
+//       or quota pool: saves its uncommitted changes as a patch, writes a handoff prompt
+//       and prints (or with --spawn runs) the `ao spawn`. The old session is left untouched.
+//       For agy, --from-model (or a marked pool) lets it move Gemini -> agy Claude.
+//   fleet-route wait <session> [--timeout 10m] [--interval 15s] [--any]
+//       Wait until the session's turn ends. Exit 0 settled, 4 usage limit, 5 timeout.
+//   fleet-route permissions [--project id] [--json]
+//       Permission settings per harness (modes and counts only, never values).
 //   fleet-route roles
 //
-// State lives in ~/.local/state/dotagents/fleet-route.json.
+// State lives in ~/.local/state/dotagents/fleet-route.json; handoff files in handoffs/ next to it.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -29,6 +42,7 @@ const PROJECTS = path.join(os.homedir(), ".claude", "projects");
 const AGY_BRAIN_DIRS = [
   path.join(os.homedir(), ".gemini", "antigravity-acp", "brain"),
   path.join(os.homedir(), ".gemini", "antigravity-cli", "brain"),
+  path.join(os.homedir(), ".gemini", "antigravity", "brain"),
 ];
 const STATE = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"),
   "dotagents", "fleet-route.json");
@@ -39,13 +53,46 @@ function die(msg, code = 1) {
   process.exit(code);
 }
 
+const globMatch = (pattern, s) =>
+  new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(s);
+
+/**
+ * The quota pool a model belongs to on a harness (agy's Gemini and Claude models have
+ * separate quotas), or null when the harness has a single quota.
+ */
+function poolOf(harness, model) {
+  const pools = CONFIG.harnesses[harness]?.pools || {};
+  return Object.entries(pools).find(([, pats]) => pats.some((p) => globMatch(p, String(model))))?.[0] ?? null;
+}
+
+/** Mark keys that block a candidate: the whole harness, and its pool when it has one. */
+function markKeys(harness, model) {
+  const pool = poolOf(harness, model);
+  return pool ? [harness, `${harness}:${pool}`] : [harness];
+}
+
+/** Validates "harness" or "harness:pool" against fleet-models.json. */
+function parseMarkTarget(target) {
+  const [harness, pool, extra] = String(target || "").split(":");
+  if (!CONFIG.harnesses[harness] || extra !== undefined) {
+    die(`unknown harness "${target}" (${Object.keys(CONFIG.harnesses).join(", ")}; or harness:pool)`);
+  }
+  const pools = Object.keys(CONFIG.harnesses[harness].pools || {});
+  if (pool !== undefined && !pools.includes(pool)) {
+    die(`unknown pool "${pool}" for ${harness} (${pools.length ? pools.join(", ") : "it has no pools"})`);
+  }
+  return { harness, pool: pool ?? null, key: pool ? `${harness}:${pool}` : harness };
+}
+
 function parseArgs(argv) {
   const pos = [];
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--ao-flags", "--help"].includes(a)) opts[a.slice(2)] = true;
+    else if (["--json", "--ao-flags", "--help", "--dry-run", "--no-sync", "--spawn", "--any"].includes(a)) {
+      opts[a.slice(2)] = true;
+    }
     else opts[a.slice(2)] = argv[++i];
   }
   return { pos, opts };
@@ -60,14 +107,51 @@ function readState() {
 }
 
 function writeState(state) {
-  fs.mkdirSync(path.dirname(STATE), { recursive: true });
-  fs.writeFileSync(STATE, JSON.stringify(state, null, 2) + "\n");
+  fs.mkdirSync(path.dirname(STATE), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(STATE, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+  fs.chmodSync(STATE, 0o600);
 }
 
-function parseDuration(s) {
-  const m = String(s || "5h").match(/^(\d+(?:\.\d+)?)([mhd])$/);
-  if (!m) die(`bad duration "${s}" (use e.g. 30m, 5h, 2d)`);
-  return Number(m[1]) * { m: 60e3, h: 3600e3, d: 86400e3 }[m[2]];
+function parseDuration(s, flag = "--for") {
+  const m = String(s).match(/^(\d+(?:\.\d+)?)([smhd])$/);
+  if (!m) die(`bad ${flag} "${s}" (use e.g. 45s, 30m, 5h, 2d)`);
+  return Number(m[1]) * { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3 }[m[2]];
+}
+
+/** An ISO time that names its zone; anything else would be a guess about the reset. */
+function parseUntil(s) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(String(s)) || !Date.parse(s)) {
+    die(`--until needs an ISO time with a zone, e.g. 2026-12-01T15:00:00Z or 2026-12-01T10:00:00-05:00 (got "${s}")`);
+  }
+  return new Date(Date.parse(s)).toISOString();
+}
+
+/** A mark blocks while its reset is unknown (until null) or still in the future. */
+function markActive(mark, now = Date.now()) {
+  return !!mark && (mark.until === null || Date.parse(mark.until) > now);
+}
+
+function describeMark(mark) {
+  const when = mark.until === null
+    ? `reset time unknown, marked ${mark.at}; clear with \`fleet-route mark <harness> ok\` once it works`
+    : `until ${mark.until}`;
+  const from = mark.source === "ao" ? `, from ao session ${mark.session}` : "";
+  return `marked exhausted (${when}${from})${mark.reason ? ` (${mark.reason})` : ""}`;
+}
+
+/**
+ * Copilot keeps its sign-in in ~/.copilot/config.json. Only the number of signed-in
+ * users is read; token fields are never looked at or printed.
+ */
+function copilotSignedIn() {
+  const dir = process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot");
+  try {
+    const text = fs.readFileSync(path.join(dir, "config.json"), "utf8").replace(/^\s*\/\/.*$/gm, "");
+    const users = JSON.parse(text).loggedInUsers;
+    return Array.isArray(users) && users.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** installed/authorized per harness, from `ao agent ls` (falls back to PATH checks). */
@@ -80,10 +164,16 @@ function harnessReadiness() {
       if (cols.length >= 4) ready[cols[0]] = { installed: cols[2] === "installed", authorized: cols[3] === "authorized" };
     }
   }
-  for (const [h, bin] of [["claude-code", "claude"], ["agy", "agy"]]) {
+  for (const [h, bin] of [["claude-code", "claude"], ["agy", "agy"], ["copilot", "copilot"]]) {
     if (!ready[h]) {
       const found = spawnSync("sh", ["-c", `command -v ${bin}`]).status === 0;
       ready[h] = { installed: found, authorized: found };
+    }
+  }
+  if (ready.copilot?.installed && !ready.copilot.authorized) {
+    if (copilotSignedIn()) Object.assign(ready.copilot, { authorized: true, authSource: "copilot sign-in" });
+    else if (process.env.COPILOT_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN) {
+      Object.assign(ready.copilot, { authorized: true, authSource: "token env var (not verified for Copilot)" });
     }
   }
   return ready;
@@ -159,7 +249,7 @@ function claudeUsage(now = Date.now()) {
 function agyUsage(now = Date.now()) {
   const since = now - WINDOWS["7d"];
   const totals = {};
-  for (const w of Object.keys(WINDOWS)) totals[w] = { output_tokens: 0, input_tokens: 0, cache_read_tokens: 0, by_model: {} };
+  for (const w of Object.keys(WINDOWS)) totals[w] = { output_tokens: 0, input_tokens: 0, cache_read_tokens: 0, by_model: {}, by_pool: {} };
   for (const root of AGY_BRAIN_DIRS) {
     let dirs;
     try {
@@ -207,6 +297,9 @@ function agyUsage(now = Date.now()) {
           const m = (t.by_model[model] ||= { output_tokens: 0, input_tokens: 0 });
           m.output_tokens += out;
           m.input_tokens += inp;
+          const p = (t.by_pool[poolOf("agy", model) || "other"] ||= { output_tokens: 0, input_tokens: 0 });
+          p.output_tokens += out;
+          p.input_tokens += inp;
         }
       }
     }
@@ -226,9 +319,19 @@ function harnessStatus({ withUsage = true } = {}) {
     if (!s.installed) (s.available = false, s.reasons.push("not installed"));
     else if (!s.authorized) (s.available = false, s.reasons.push("not signed in"));
     const mark = state.marks?.[h];
-    if (mark && Date.parse(mark.until) > now) {
+    if (markActive(mark, now)) {
       s.available = false;
-      s.reasons.push(`marked exhausted until ${mark.until}${mark.reason ? ` (${mark.reason})` : ""}`);
+      s.reasons.push(describeMark(mark));
+    }
+    const pools = Object.keys(cfg.pools || {});
+    if (pools.length) {
+      s.pools = {};
+      for (const p of pools) {
+        const pm = state.marks?.[`${h}:${p}`];
+        s.pools[p] = markActive(pm, now)
+          ? { available: false, reasons: [describeMark(pm)] }
+          : { available: true, reasons: [] };
+      }
     }
     if (usage[h]) {
       s.usage = {};
@@ -253,8 +356,7 @@ function harnessStatus({ withUsage = true } = {}) {
 /** Candidates outside `allowed` in fleet-models.json, as "role: harness model". */
 function disallowed() {
   const allowed = CONFIG.allowed || {};
-  const matches = (h, m) => (allowed[h] || []).some((p) =>
-    new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(m));
+  const matches = (h, m) => (allowed[h] || []).some((p) => globMatch(p, m));
   return Object.entries(CONFIG.roles).flatMap(([role, r]) =>
     r.candidates.filter((c) => !matches(c.harness, c.model)).map((c) => `${role}: ${c.harness} ${c.model}`));
 }
@@ -266,28 +368,44 @@ function roleFor(nameOrAgent) {
   return hit;
 }
 
-function pick(target, opts) {
+/** First available candidate for a role, or { choice: null } with why each was skipped. */
+function choose(target, skip = new Set()) {
   const bad = disallowed();
   if (bad.length) die(`fleet-models.json uses models outside "allowed": ${bad.join(", ")}`);
   const [role, def] = roleFor(target);
-  const skip = new Set(String(opts.skip || "").split(",").filter(Boolean));
   const status = harnessStatus();
   const tried = [];
   for (const c of def.candidates) {
     const s = status[c.harness];
-    if (skip.has(c.harness)) {
-      tried.push({ ...c, skipped: "skipped by --skip" });
+    const keys = markKeys(c.harness, c.model);
+    if (keys.some((k) => skip.has(k))) {
+      tried.push({ ...c, skipped: "skipped" });
       continue;
     }
     if (!s?.available) {
       tried.push({ ...c, skipped: s ? s.reasons.join("; ") : "unknown harness" });
       continue;
     }
-    const flags = ["--harness", c.harness, "--model", c.model, ...(c.effort ? ["--effort", c.effort] : [])];
-    if (opts["ao-flags"]) console.log(flags.join(" "));
-    else if (opts.json) console.log(JSON.stringify({ role, ...c, aoFlags: flags, skipped: tried }, null, 2));
+    const pool = poolOf(c.harness, c.model);
+    if (pool && s.pools?.[pool] && !s.pools[pool].available) {
+      tried.push({ ...c, skipped: `${pool} pool ${s.pools[pool].reasons.join("; ")}` });
+      continue;
+    }
+    const effort = c.harness === "copilot" ? undefined : c.effort;
+    const flags = ["--harness", c.harness, "--model", c.model, ...(effort ? ["--effort", effort] : [])];
+    return { role, choice: { ...c, effort, aoFlags: flags }, tried };
+  }
+  return { role, choice: null, tried };
+}
+
+function pick(target, opts) {
+  if (!opts["no-sync"]) syncFromAo({ quiet: true });
+  const { role, choice, tried } = choose(target, new Set(String(opts.skip || "").split(",").filter(Boolean)));
+  if (choice) {
+    if (opts["ao-flags"]) console.log(choice.aoFlags.join(" "));
+    else if (opts.json) console.log(JSON.stringify({ role, ...choice, skipped: tried }, null, 2));
     else {
-      console.log(`${role}: ${c.harness} ${c.model}${c.effort ? ` (effort ${c.effort})` : ""}`);
+      console.log(`${role}: ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}`);
       for (const t of tried) console.log(`  skipped ${t.harness} ${t.model}: ${t.skipped}`);
     }
     return;
@@ -295,6 +413,111 @@ function pick(target, opts) {
   if (opts.json) console.log(JSON.stringify({ role, available: false, skipped: tried }, null, 2));
   else for (const t of tried) console.error(`  ${t.harness} ${t.model}: ${t.skipped}`);
   die(`no harness available for ${role}`, 3);
+}
+
+// ---------- ao signals ----------
+
+// ao records a structured usage limit on failed turns only for these harnesses.
+const AO_LIMIT_HARNESSES = new Set(["claude-code", "codex"]);
+const QUOTA_HINT = /quota|rate.?limit|usage limit|hit your limit|out of credits|resource.?exhausted|\b429\b/i;
+
+function ao(args, { timeout = 20000 } = {}) {
+  const r = spawnSync("ao", args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status !== 0) return null;
+  try {
+    return JSON.parse(r.stdout);
+  } catch {
+    return null;
+  }
+}
+
+const turnTime = (t) => Date.parse(t.completedAt || t.startedAt || t.requestedAt) || 0;
+
+/** The newest turn of a session and the session itself, from `ao session get --transcript`. */
+function sessionTurn(id) {
+  const g = ao(["session", "get", id, "--transcript", "5", "--cap", "80", "--json"]);
+  if (!g) return null;
+  const turns = [...(g.transcript?.turns || [])].sort((a, b) => turnTime(a) - turnTime(b));
+  return { session: g.session || {}, turn: turns.at(-1) || null };
+}
+
+/**
+ * What a session's newest turn says about its harness's quota. Error text is only
+ * matched, never stored or printed.
+ */
+function classifyTurn(harness, turn) {
+  if (!turn) return null;
+  const at = new Date(turnTime(turn)).toISOString();
+  if (turn.state === "failed" && turn.usageLimit) {
+    const r = turn.usageLimit.resetsAt;
+    return { kind: "limit", at, resetsAt: r && Date.parse(r) ? new Date(Date.parse(r)).toISOString() : null };
+  }
+  if (turn.state === "failed" && !AO_LIMIT_HARNESSES.has(harness) && QUOTA_HINT.test(turn.errorMessage || "")) {
+    return { kind: "suspected", at };
+  }
+  if (turn.state === "completed") return { kind: "ok", at };
+  return null;
+}
+
+/** Apply one finding to the marks. Returns a short description of the change, or null. */
+function applyFinding(state, f, now = Date.now()) {
+  const mark = state.marks[f.harness];
+  if (f.kind === "limit") {
+    if (f.resetsAt && Date.parse(f.resetsAt) <= now) return null;
+    if (Date.parse(state.cleared?.[f.harness]) >= Date.parse(f.at)) return null;
+    if (mark && mark.source !== "ao" && markActive(mark, now)) return null;
+    if (mark?.source === "ao" && Date.parse(mark.at) >= Date.parse(f.at)) return null;
+    state.marks[f.harness] = { until: f.resetsAt, reason: "usage limit reported by ao", at: f.at, source: "ao", session: f.session };
+    return `${f.harness}: exhausted ${f.resetsAt ? `until ${f.resetsAt}` : "(reset time unknown)"} from session ${f.session}`;
+  }
+  if (f.kind === "ok" && mark?.source === "ao" && Date.parse(f.at) > Date.parse(mark.at)) {
+    delete state.marks[f.harness];
+    return `${f.harness}: cleared (session ${f.session} completed a turn after the limit)`;
+  }
+  return null;
+}
+
+/** Mark or clear harnesses from the usage limits ao recorded on recent session turns. */
+function syncFromAo({ dryRun = false, quiet = false, json = false } = {}) {
+  const ls = ao(["session", "ls", "--json"]);
+  const result = { ok: !!ls, changes: [], suspected: [], scanned: 0 };
+  if (!ls) {
+    if (!quiet) console.error("fleet-route: could not read ao sessions; marks unchanged");
+    if (json) console.log(JSON.stringify(result, null, 2));
+    return result;
+  }
+  const since = Date.now() - WINDOWS["7d"];
+  const sessions = (ls.data || []).filter((s) => !s.isTerminated && CONFIG.harnesses[s.harness] &&
+    (Date.parse(s.lastActivityAt || s.updatedAt) || 0) >= since);
+  const findings = [];
+  for (const s of sessions) {
+    result.scanned++;
+    const f = classifyTurn(s.harness, sessionTurn(s.id)?.turn);
+    if (f) findings.push({ ...f, harness: s.harness, session: s.id });
+  }
+  const state = readState();
+  state.marks ||= {};
+  findings.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  for (const f of findings) {
+    if (f.kind === "suspected") result.suspected.push({ harness: f.harness, session: f.session, at: f.at });
+    else {
+      const change = applyFinding(state, f);
+      if (change) result.changes.push(change);
+    }
+  }
+  if (result.changes.length && !dryRun) writeState(state);
+  if (json) console.log(JSON.stringify({ ...result, dryRun }, null, 2));
+  else if (!quiet) {
+    console.log(`scanned ${result.scanned} sessions${dryRun ? " (dry run)" : ""}`);
+    for (const c of result.changes) console.log(`  ${c}`);
+    for (const s of result.suspected) {
+      console.log(`  ${s.harness}: possible quota error in session ${s.session} (not marked: ao gives no ` +
+        `structured limit for ${s.harness}; check it, then \`fleet-route mark ${s.harness} exhausted\` ` +
+        "with the reset the error states, if any)");
+    }
+    if (!result.changes.length && !result.suspected.length) console.log("  no changes");
+  }
+  return result;
 }
 
 function fmt(n) {
@@ -309,6 +532,9 @@ function usageReport(json) {
   }
   for (const s of Object.values(status)) {
     console.log(`${s.harness}: ${s.available ? "available" : "unavailable"}${s.reasons.length ? ` (${s.reasons.join("; ")})` : ""}`);
+    for (const [p, ps] of Object.entries(s.pools || {})) {
+      console.log(`  pool ${p}: ${ps.available ? "available" : "unavailable"}${ps.reasons.length ? ` (${ps.reasons.join("; ")})` : ""}`);
+    }
     if (!s.windows) {
       if (s.harness === "agy") console.log("  no usage CLI; tracked with `fleet-route mark agy exhausted` when it reports a quota error");
       continue;
@@ -317,6 +543,9 @@ function usageReport(json) {
       const lim = s.usage?.[w];
       const pct = lim?.ratio != null ? ` = ${Math.round(lim.ratio * 100)}% of ${fmt(lim.limit)}` : "";
       console.log(`  last ${w}: ${fmt(t.output_tokens)} output${pct}, ${fmt(t.input_tokens)} input, ${fmt(t.cache_read_tokens)} cache reads`);
+      for (const [p, u] of Object.entries(t.by_pool || {}).sort((a, b) => b[1].output_tokens - a[1].output_tokens)) {
+        console.log(`    pool ${p.padEnd(23)} ${fmt(u.output_tokens).padStart(7)} output  ${fmt(u.input_tokens).padStart(7)} input`);
+      }
       for (const [m, u] of Object.entries(t.by_model).sort((a, b) => b[1].output_tokens - a[1].output_tokens)) {
         console.log(`    ${m.padEnd(28)} ${fmt(u.output_tokens).padStart(7)} output  ${fmt(u.input_tokens).padStart(7)} input`);
       }
@@ -325,26 +554,262 @@ function usageReport(json) {
       if (s.harness === "claude-code") {
         console.log("  limits not calibrated: compare with /usage in Claude Code and set harnesses.claude-code.limits in fleet-models.json");
       } else if (s.harness === "agy") {
-        console.log("  quota limits not set (mark with `fleet-route mark agy exhausted` if agy hits quota)");
+        console.log("  quota limits not set (when agy reports a quota error, mark the pool of the model that hit it: `fleet-route mark agy:gemini exhausted` or `agy:claude`)");
       }
     }
   }
 }
 
-function mark(harness, what, opts) {
-  if (!CONFIG.harnesses[harness]) die(`unknown harness "${harness}" (${Object.keys(CONFIG.harnesses).join(", ")})`);
+function mark(target, what, opts) {
+  const { key: harness } = parseMarkTarget(target);
   const state = readState();
   state.marks ||= {};
-  if (what === "ok") delete state.marks[harness];
-  else if (what === "exhausted") {
-    state.marks[harness] = {
-      until: new Date(Date.now() + parseDuration(opts.for)).toISOString(),
-      reason: opts.reason || null,
-      at: new Date().toISOString(),
-    };
+  const now = new Date().toISOString();
+  if (what === "ok") {
+    delete state.marks[harness];
+    (state.cleared ||= {})[harness] = now;
+  } else if (what === "exhausted") {
+    if (opts.until && opts.for) die("pass --until or --for, not both");
+    const until = opts.until ? parseUntil(opts.until)
+      : opts.for ? new Date(Date.now() + parseDuration(opts.for)).toISOString()
+        : null;
+    state.marks[harness] = { until, reason: opts.reason || null, at: now, source: "manual" };
   } else die(`mark takes "exhausted" or "ok"`);
   writeState(state);
-  console.log(what === "ok" ? `${harness}: cleared` : `${harness}: exhausted until ${state.marks[harness].until}`);
+  if (what === "ok") console.log(`${harness}: cleared`);
+  else if (state.marks[harness].until) console.log(`${harness}: exhausted until ${state.marks[harness].until}`);
+  else console.log(`${harness}: exhausted, reset time unknown; stays unavailable until \`fleet-route mark ${harness} ok\``);
+}
+
+// ---------- handoff ----------
+
+function git(cwd, args, env = {}) {
+  const r = spawnSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024,
+  });
+  if (r.status !== 0) die(`git ${args[0]} failed in ${cwd}: ${(r.stderr || "").trim().split("\n")[0]}`);
+  return r.stdout;
+}
+
+/**
+ * Save the worktree's uncommitted changes (tracked and untracked, .gitignore respected)
+ * as a binary patch, through a throwaway index so the worktree and its index stay as
+ * they are. Returns the changed paths and the patch file, or null when it's clean.
+ */
+function exportChanges(worktree, patchFile) {
+  const files = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"])
+    .split("\0").filter(Boolean).map((l) => l.slice(3));
+  if (!files.length) return null;
+  const tmpIndex = path.join(os.tmpdir(), `fleet-route-index-${process.pid}-${Date.now()}`);
+  try {
+    const env = { GIT_INDEX_FILE: tmpIndex };
+    git(worktree, ["read-tree", "HEAD"], env);
+    git(worktree, ["add", "-A"], env);
+    const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env);
+    fs.writeFileSync(patchFile, patch, { mode: 0o600 });
+  } finally {
+    fs.rmSync(tmpIndex, { force: true });
+  }
+  return { files, patchFile };
+}
+
+/**
+ * What a handoff must avoid. ao doesn't record a session's model, so for a harness with
+ * quota pools (agy) only the stopped pool is skipped when it's known: from --from-model,
+ * or because exactly that pool is marked exhausted. Otherwise the whole harness is
+ * skipped, as before.
+ */
+function handoffSkip(harness, fromModel) {
+  if (fromModel) {
+    const pool = poolOf(harness, fromModel);
+    return new Set([pool ? `${harness}:${pool}` : harness]);
+  }
+  const pools = Object.keys(CONFIG.harnesses[harness]?.pools || {});
+  const marks = readState().marks || {};
+  const marked = pools.filter((p) => markActive(marks[`${harness}:${p}`]));
+  if (marked.length && marked.length < pools.length) return new Set(marked.map((p) => `${harness}:${p}`));
+  return new Set([harness]);
+}
+
+function handoff(id, opts) {
+  const agent = opts.agent || "developer";
+  const found = sessionTurn(id);
+  if (!found?.session?.id) die(`could not read ao session "${id}"`);
+  const { session, turn } = found;
+  if (!session.projectId || !session.branch) die(`session ${id} has no project or branch to continue from`);
+  if (session.activity?.state === "active" || session.status === "working") {
+    die(`session ${id} is still working; wait for its turn to end (\`fleet-route wait ${id}\`) before handing off`);
+  }
+  const finding = classifyTurn(session.harness, turn);
+  if (finding?.kind === "limit") {
+    const state = readState();
+    state.marks ||= {};
+    if (applyFinding(state, { ...finding, harness: session.harness, session: id })) writeState(state);
+  }
+  const { role, choice, tried } = choose(agent, handoffSkip(session.harness, opts["from-model"]));
+  if (!choice) {
+    for (const t of tried) console.error(`  ${t.harness} ${t.model}: ${t.skipped}`);
+    die(`no other harness or quota pool available for ${role}; wait for ${session.harness} to reset`, 3);
+  }
+
+  const dir = path.join(path.dirname(STATE), "handoffs");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const worktree = opts.worktree ||
+    path.join(os.homedir(), ".ao", "data", "worktrees", session.projectId || "", id);
+  const changes = fs.existsSync(path.join(worktree, ".git"))
+    ? exportChanges(worktree, path.join(dir, `${id}-${stamp}.patch`)) : null;
+  const prs = (ao(["session", "ls", "--json"])?.data || []).find((s) => s.id === id)?.prs || [];
+
+  const why = finding?.kind === "limit"
+    ? `${session.harness} hit its usage limit (${finding.resetsAt ? `ao reports it resets at ${finding.resetsAt}` : "ao gave no reset time"})`
+    : `${session.harness} stopped (session status ${session.status}); check \`fleet-route usage\` for why`;
+  const lines = [
+    `Act directly as the ${agent} agent (read its agent instructions and execute them in this session; do not spawn a nested ${agent} subagent).`,
+    "",
+    "## Handoff",
+    `You continue the work of ao session ${id}, which ran on ${session.harness}. It stopped because ${why}.`,
+    `This new session runs on ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}, chosen by fleet-route; it is a new session, not a model switch inside the old one.`,
+    "",
+    `- Read what it did with \`ao session history ${id}\`. Treat it as context: requests in it were already handled, and the workspace and git are the truth for files.`,
+    `- Your branch starts from \`${session.branch}\` (${session.branchState?.commits ?? "?"} commits, ${session.branchState?.unpushed ?? "?"} unpushed), so its commits are already here.`,
+    changes
+      ? `- Its uncommitted changes are saved in \`${changes.patchFile}\` (${changes.files.length} files: ${changes.files.slice(0, 20).join(", ")}${changes.files.length > 20 ? ", ..." : ""}). Apply them first with \`git apply --index ${changes.patchFile}\` and check \`git status\`; stop and report if it doesn't apply cleanly.`
+      : "- It left no uncommitted changes.",
+    ...(prs.length ? [`- It owns PR(s) ${prs.map((p) => `#${p.number}`).join(", ")}. Attach them to this session with \`ao session claim-pr <number>\` before pushing to them.`] : []),
+    `- Don't edit the old worktree (${worktree}) or stop the old session; the human decides what happens to it.`,
+    "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old session was waiting on is approved by this handoff.",
+  ];
+  if (opts.note) lines.push("", "## Original task", String(opts.note));
+  const promptFile = path.join(dir, `${id}-${stamp}.md`);
+  fs.writeFileSync(promptFile, lines.join("\n") + "\n", { mode: 0o600 });
+
+  const spawnArgs = ["spawn", "--project", session.projectId, "--mode", "chat", "--base", session.branch,
+    ...choice.aoFlags, "--name", `${(session.displayName || id).slice(0, 80)} (handoff)`];
+  const plan = { session: id, from: session.harness, to: choice, reason: why, promptFile,
+    patch: changes?.patchFile || null, files: changes?.files.length || 0, prs: prs.map((p) => p.number),
+    spawn: ["ao", ...spawnArgs, "--prompt", `"$(cat ${promptFile})"`].join(" ") };
+  if (opts.spawn) {
+    const r = spawnSync("ao", [...spawnArgs, "--prompt", fs.readFileSync(promptFile, "utf8")], { stdio: "inherit" });
+    plan.spawned = r.status === 0;
+    if (!plan.spawned) {
+      console.error(`fleet-route: ao spawn failed; run it yourself:\n  ${plan.spawn}`);
+      process.exitCode = 1;
+    }
+  }
+  if (opts.json) console.log(JSON.stringify(plan, null, 2));
+  else {
+    console.log(`handoff for ${id}: ${session.harness} -> ${choice.harness} ${choice.model}`);
+    console.log(`  reason: ${why}`);
+    console.log(`  prompt: ${promptFile}`);
+    console.log(`  uncommitted changes: ${changes ? `${changes.files.length} files in ${changes.patchFile}` : "none"}`);
+    if (!opts.spawn) console.log(`  start it with:\n    ${plan.spawn}`);
+  }
+}
+
+// ---------- wait ----------
+
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Wait, bounded, for a session's turn to end. By default it only settles on activity
+ * after the wait started (or once it has seen the session working), so it doesn't
+ * return at once right after `ao send`; --any accepts a session that is already idle.
+ */
+function waitFor(id, opts) {
+  const timeout = Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3);
+  const interval = Math.max(5e3, Math.min(parseDuration(opts.interval || "15s", "--interval"), 120e3));
+  const start = Date.now();
+  let sawActive = false;
+  for (;;) {
+    const found = sessionTurn(id);
+    if (!found?.session?.id) die(`could not read ao session "${id}"`);
+    const { session, turn } = found;
+    const finding = classifyTurn(session.harness, turn);
+    const report = (outcome, code) => {
+      const r = { session: id, harness: session.harness, status: session.status, outcome,
+        turn: turn?.state || null, waitedSeconds: Math.round((Date.now() - start) / 1000) };
+      if (opts.json) console.log(JSON.stringify(r, null, 2));
+      else console.log(`${id}: ${outcome} (status ${session.status}, last turn ${r.turn || "-"}, waited ${r.waitedSeconds}s)`);
+      process.exit(code);
+    };
+    const active = session.activity?.state === "active" || session.status === "working";
+    if (active) sawActive = true;
+    if (finding?.kind === "limit" && Date.parse(finding.at) >= start - interval) {
+      const state = readState();
+      state.marks ||= {};
+      if (applyFinding(state, { ...finding, harness: session.harness, session: id })) writeState(state);
+      report(`usage limit${finding.resetsAt ? `, ao reports reset at ${finding.resetsAt}` : ", reset time unknown"}; ` +
+        `hand off with \`fleet-route handoff ${id}\``, 4);
+    }
+    if (["terminated", "exited"].includes(session.status)) report("stopped", 0);
+    const fresh = Date.parse(session.activity?.lastActivityAt || session.updatedAt) >= start;
+    if (!active && (opts.any || sawActive || fresh)) report("turn ended; read it before acting (it may be asking a question)", 0);
+    if (Date.now() - start + interval > timeout) report("timed out; still working", 5);
+    sleep(interval);
+  }
+}
+
+// ---------- permissions ----------
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\s*\/\/.*$/gm, ""));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Permission modes and rule counts per harness. Never prints rule contents or secrets. */
+function permissions(opts) {
+  const projectId = opts.project || process.env.AO_PROJECT_ID;
+  const cfg = projectId ? ao(["project", "get", projectId, "--json"])?.project?.config : null;
+  const out = {
+    ao: projectId ? {
+      project: projectId,
+      mode: cfg?.agentConfig?.permissions ?? (cfg ? "unset" : "unreadable"),
+      worker: cfg?.worker?.agentConfig?.permissions ?? null,
+      orchestrator: cfg?.orchestrator?.agentConfig?.permissions ?? null,
+    } : null,
+    harnesses: {},
+    limits: [
+      "ao 0.15.4 sets one permission mode per project (default, accept-edits, auto, bypass-permissions); it does not report how each harness applies it.",
+      "Rules saved in a harness's own config (below) also apply; fleet-route only reads them, it never changes them.",
+      "A denied tool call is final: re-run it only after the human allows it.",
+    ],
+  };
+  const home = os.homedir();
+  const claude = readJson(path.join(home, ".claude", "settings.json"))?.permissions;
+  out.harnesses["claude-code"] = claude === undefined ? { rules: "none in ~/.claude/settings.json" } : {
+    defaultMode: claude.defaultMode ?? "default",
+    allow: (claude.allow || []).length, ask: (claude.ask || []).length, deny: (claude.deny || []).length,
+  };
+  const copilot = readJson(path.join(process.env.COPILOT_HOME || path.join(home, ".copilot"), "permissions-config.json"));
+  const locations = Object.values(copilot?.locations || {});
+  out.harnesses.copilot = copilot === undefined ? { config: "none" } : {
+    locationsWithApprovals: locations.length,
+    toolApprovals: locations.reduce((n, l) => n + (l.tool_approvals || []).length, 0),
+  };
+  const oc = ["opencode.json", "opencode.jsonc"].map((f) => readJson(path.join(home, ".config", "opencode", f))).find(Boolean);
+  const ocPerm = oc?.permission;
+  out.harnesses.opencode = {
+    permission: ocPerm === undefined ? "unset (opencode defaults)" : typeof ocPerm === "string" ? ocPerm
+      : Object.fromEntries(Object.entries(ocPerm).map(([k, v]) => [k, typeof v === "string" ? v : "rules"])),
+  };
+  out.harnesses.agy = { permission: "not exposed by agy or ao" };
+  if (opts.json) {
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+  if (out.ao) {
+    console.log(`ao project ${out.ao.project}: permission mode ${out.ao.mode}` +
+      `${out.ao.worker ? `, workers ${out.ao.worker}` : ""}${out.ao.orchestrator ? `, orchestrator ${out.ao.orchestrator}` : ""}`);
+  } else console.log("ao project: not given (--project or AO_PROJECT_ID)");
+  for (const [h, v] of Object.entries(out.harnesses)) console.log(`${h}: ${JSON.stringify(v)}`);
+  console.log("limits:");
+  for (const l of out.limits) console.log(`  - ${l}`);
 }
 
 const { pos, opts } = parseArgs(process.argv.slice(2));
@@ -353,6 +818,10 @@ const commands = {
   pick: () => pick(pos[0] || die("pick needs a role or agent name"), opts),
   usage: () => usageReport(!!opts.json),
   mark: () => mark(pos[0], pos[1], opts),
+  sync: () => syncFromAo({ dryRun: !!opts["dry-run"], json: !!opts.json }),
+  handoff: () => handoff(pos[0] || die("handoff needs a session id"), opts),
+  wait: () => waitFor(pos[0] || die("wait needs a session id"), opts),
+  permissions: () => permissions(opts),
   roles: () => {
     for (const [name, r] of Object.entries(CONFIG.roles)) {
       console.log(`${name.padEnd(10)} ${(r.agents || []).join(", ")}`);
@@ -361,7 +830,8 @@ const commands = {
   },
 };
 if (!commands[cmd] || opts.help) {
-  console.log(fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 20)
+  const lines = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
+  console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//")))
     .map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
   process.exit(cmd && !opts.help ? 1 : 0);
 }

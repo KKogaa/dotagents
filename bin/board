@@ -4,6 +4,7 @@
 // Uses the `gh` CLI (GraphQL); set GH_TOKEN to pick the account.
 //
 //   board status                      counts per column, plus who has what
+//   board ready                       every ready, unblocked story (for a parallel wave)
 //   board next                        the next story to work on
 //   board claim <issue>               assign yourself, move to In Progress
 //   board move <issue> <status>       todo | in-progress | in-review | done | <name>
@@ -227,6 +228,16 @@ function candidates(repo, project, all = items(project)) {
       a.number - b.number);
 }
 
+function cmdReady(repo, project, opts) {
+  const all = candidates(repo, project);
+  const ready = all.filter((x) => !x.blockedBy.length);
+  const blocked = all.filter((x) => x.blockedBy.length).map((x) => ({ number: x.number, title: x.title, blockedBy: x.blockedBy }));
+  const lines = ready.map((x) => `#${x.number} ${x.title} [${x.priority || "-"} ${x.size || "-"}]  ${x.url}`);
+  if (blocked.length) lines.push(`${blocked.length} blocked: ${blocked.map((b) => `#${b.number} (by #${b.blockedBy.join(", #")})`).join("; ")}`);
+  out(opts, { ready, blocked }, ready.length ? lines.join("\n") : `nothing ready.${blocked.length ? ` ${lines.at(-1)}` : ""}`);
+  if (!ready.length) process.exitCode = 2;
+}
+
 function cmdNext(repo, project, opts) {
   const all = candidates(repo, project);
   const ready = all.filter((x) => !x.blockedBy.length);
@@ -277,9 +288,11 @@ function cmdRelease(repo, project, num, opts) {
 
 const { pos, opts } = parseArgs(process.argv.slice(2));
 const [cmd, a1, a2] = pos;
-const USAGE = `Usage: board <status|next|claim|move|release> [args] [--repo owner/name] [--project owner/number] [--json]
+const USAGE = `Usage: board <status|ready|next|claim|move|release> [args] [--repo owner/name] [--project owner/number] [--json]
 
   status                      columns and who has what
+  ready                       every story next would consider, all unblocked; pick
+                              a parallel wave from it (exit code 2 when none)
   next                        the next ready story: open, in Todo/Ready, unassigned
                               (or yours), not epic/blocked/needs-decision, all
                               dependencies closed; P0 first, then smallest
@@ -294,12 +307,13 @@ if (!cmd || cmd === "help" || opts.help) {
   console.log(USAGE);
   process.exit(cmd ? 0 : 1);
 }
-if (!["status", "next", "claim", "move", "release"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
+if (!["status", "ready", "next", "claim", "move", "release"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
 const repo = currentRepo(opts);
 const project = resolveProject(repo, opts);
 if (["claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`${cmd} needs an issue number`);
 ({
   status: () => cmdStatus(repo, project, opts),
+  ready: () => cmdReady(repo, project, opts),
   next: () => cmdNext(repo, project, opts),
   claim: () => cmdClaim(repo, project, a1, opts),
   move: () => cmdMove(repo, project, a1, a2, opts),
