@@ -6,8 +6,9 @@ description: >-
   backlogs, tech-lead for project setup and technical decisions, developer
   (using pstack playbooks and skills inside the dotagents SDLC shell) to
   implement a story or task through to a PR, reviewer to review it. Also covers
-  running that work in Agent Orchestrator (ao) sessions, one per repo, with a
-  prompt that names the agent. Use whenever the user asks to plan, build,
+  running that work in Agent Orchestrator (ao) sessions — including parallel
+  sessions in isolated worktrees across repos or within a single repo when safe —
+  with a prompt that names the agent. Use whenever the user asks to plan, build,
   implement, change, fix or review software, to "use my agents / fleet /
   factory", or to run a task "in ao".
 targets:
@@ -29,8 +30,8 @@ don't substitute another workflow for it.
 | Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
 | Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Delegates to CIX's `inic-pr-review` (`cix-pr-reviewer` + `cix-pr-verifier`) for non-personal projects, and runs the built-in generic review (`review-verifier`) for personal projects (`origin` owned by `KKogaa`). Posts to the PR only after the human confirms. In non-personal projects, passing review **never** merges the PR into `develop` — merging always stays with the human. |
 
-The order for a new product is product-owner → tech-lead → developer (one story at a
-time, verified by `reviewer` before Done). For greenfield design and architectural
+The order for a new product is product-owner → tech-lead → developer (running ready
+independent stories in parallel when safe, each verified by `reviewer` before Done). For greenfield design and architectural
 health, use `grill-with-docs` (backed by `grilling` and `domain-modeling` for
 `GLOSSARY.md` + ADRs), `codebase-design`, and `improve-codebase-architecture`. For
 an existing repo, start at developer (or use the standalone pre-dev & craft skills
@@ -118,16 +119,35 @@ the agent you were given; don't spawn yourself again.
   are registered with the fleet rules; `ao-setup apply <repo-or-workspace>` registers
   them, sets the base branch (develop when the repo has one) and writes the rules. It
   is local and idempotent: run `apply` yourself when a repo isn't set up, and say so.
-- One worker per repo: `ao project ls` lists registered projects. A change across
-  repos gets one session per repo (spawned in parallel when independent), and every
-  prompt carries the same **cross-repo contract block** so producer and consumer stay
-  aligned:
-  ```markdown
-  ## Cross-repo contract
-  - Contract: <topic/queue/endpoint, payload fields, filter/subject, error/idempotency rules>
-  - Repos & merge order: 1. <consumer-repo> (PR #...) -> 2. <producer-repo> (PR #...)
-  - Review gate: each repo passes its own reviewer (`cix-pr-reviewer` in non-personal repos) before merge
-  ```
+- **Parallel sessions (across repos and within a single repo):** `ao project ls` lists
+  registered projects. Every `ao spawn` runs in its own isolated git worktree and
+  branch, so the fleet can run multiple `developer` sessions in parallel both across
+  repos **and within the same repo** when stories are safely independent:
+  1. **Identify ready independent stories:** run `~/.aiglobal/bin/board ready` to list
+     open, unassigned stories whose `dependsOn` prerequisites are already closed/merged
+     (`backlog plan <file>` shows the same as parallel waves before issues exist). One
+     worker per story; read each story's notes for its owned boundaries and contracts.
+  2. **Check parallel safety before fanning out in one repo:** run stories in parallel
+     only when they have no unresolved `dependsOn` between them, have disjoint
+     file/module ownership (or at most agreed additive hooks), and do not compete on
+     schema migrations, lockfile/dependency churn, or overlapping edits to shared core
+     files.
+  3. **Serialize or stack when stories overlap:** if stories share a schema migration,
+     core refactor, or evolving contract, land the prerequisite/contract PR first. Use
+     `ao spawn --base <upstream-branch>` to stack a dependent session only when the
+     upstream branch's contract is already stable.
+  4. **Coordinate boundaries, contracts, branches, PRs, and merge order:** every
+     parallel worker prompt (cross-repo or same-repo) carries the same **Coordination
+     contract** block so workers don't collide or drift:
+     ```markdown
+     ## Coordination contract
+     - Owned boundaries: <folders/modules/files this worker owns; sibling workers' areas not to edit>
+     - Shared contract: <topic/queue/endpoint/schema/interface, payload fields, error/idempotency rules>
+     - Board & branch: claim #<issue> before editing (`board claim <issue>`); one story per PR on its own branch
+     - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (rebase downstream PRs on base after upstream merges)
+     - Verification & review gate: every PR passes full checks, e2e (when configured), push gate, and its reviewer (`cix-pr-reviewer` in non-personal repos, `reviewer` in personal repos) before Done
+     ```
+     Never skip verification, push confirmation, or reviewer gates for parallel speed.
 - Pick the harness and model with `fleet-route` (see "Choosing the model" below), then
   spawn so the worker acts **directly** as the assigned agent (avoiding a nested
   wrapper subagent):
@@ -154,6 +174,21 @@ the agent you were given; don't spawn yourself again.
 - Follow up with `ao session ls`, `ao session history <id>` and `ao send --session <id> --message "..."`.
   Relay the worker's questions to the human; never answer a plan or approval gate on
   their behalf.
+- Waiting: workers' `ao report` checkpoints reach the orchestrator without polling, so
+  prefer them. When you must block on a session (right after `ao send`), use
+  `fleet-route wait <id> [--timeout 10m]` (bounded at 30m, checks every 15s) instead of
+  a sleep loop. Exit 0 means its turn ended: read it, since it may be asking a gate
+  question. Exit 4 means a usage limit (see below), 5 a timeout. ao 0.15.4 has no
+  event stream or wait command for session status.
+- Permissions: `fleet-route permissions [--project <id>]` shows the ao project mode and
+  each harness's own rule counts (never rule contents or env values). ao applies one
+  mode per project and doesn't say how each harness maps it, so behavior can differ
+  between harnesses. A denied tool call stays denied: ask the human; never retry it
+  another way or loosen a permission to get around it.
+- Credentials: never print, echo or pass token values in prompts, handoffs, reports or
+  command arguments. Inspect config by key names, counts or `jq 'keys'`; `GH_TOKEN=$(gh
+  auth token -u <login>) <cmd>` is fine because the value only reaches the child's
+  environment. Don't revoke, rotate or edit tokens; tell the human what needs rotating.
 - To see which agents are running inside each session (Claude Code and Antigravity),
   the human can run `ao-agents` (`~/.aiglobal/bin/ao-agents`, linked into `~/.local/bin`
   by `dotagents setup`) in a terminal or an ao terminal tab. Mention it when you start
@@ -161,10 +196,10 @@ the agent you were given; don't spawn yourself again.
 
 ## Choosing the model
 
-The fleet runs on two harnesses: **Claude Code** and **agy** (Antigravity CLI). Don't
-use other harnesses (OpenCode, Copilot, Codex) unless the human asks. Both have every
-fleet agent and skill: Claude Code through rulesync, agy through the `dotagents` plugin
-that `bin/agy-plugin` builds.
+The fleet runs primarily on **Claude Code** and **agy** (Antigravity CLI). GitHub
+Copilot is a backup when both are unavailable or exhausted, and OpenCode is the final
+fallback. Both primary harnesses have every fleet agent and skill: Claude Code through
+rulesync, agy through the `dotagents` plugin that `bin/agy-plugin` builds.
 
 `~/.aiglobal/fleet-models.json` lists, for each role, the harness and model to try in
 order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in
@@ -180,9 +215,25 @@ Top-level roles use flagship models tiered by effort (`developer` at `medium`,
 | `plan` | product-owner, tech-lead | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
 | `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
 | `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
+| `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium) |
 | `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low` |
 
-The file is the source of truth; this table is a summary. Core agents (`developer`,
+`light` is opt-in: spawn `developer` with `fleet-route pick light --ao-flags` (not
+`pick developer`) only for mechanical, low-risk tasks such as `no-comments` cleanup,
+docs, renames, formatting or dependency bumps. Anything with real logic, debugging or
+cross-repo changes stays on `implement`. Every gate (verification, push, reviewer)
+still applies.
+
+Don't respawn a task in a fresh session when its session stops or hits a limit, and
+don't run the same review on several harnesses at once: every new session re-reads the
+repo and instructions from scratch. Continue it with `fleet-route handoff <id>`.
+
+GitHub Copilot follows those candidates with Copilot Fusion Auto (`auto`) for every
+role. AO accepts `--model auto` as a per-session override, but Copilot effort flags are
+not supported by AO. The Copilot Auto routing profile (such as `balance`) can be
+forwarded through AO project environment settings, but that applies to all sessions in
+the project rather than only fleet-routed sessions; this routing does not set it. The
+file is the source of truth; this table is a summary. Core agents (`developer`,
 `reviewer`, `product-owner`, `tech-lead`) inherit the session's routed model in agy and
 run on Opus in Claude Code; helper subagents (`comment-sicko`, `e2e`, `review-verifier`,
 `product-explorer`) run on `flash` in agy and `sonnet` in Claude Code so they don't
@@ -195,10 +246,26 @@ burn flagship reasoning tokens on routine checks.
 - `fleet-route usage` shows Claude Code tokens per model over the last 5h and 7d, ao
   workers included. Claude's plan limits only show in `/usage` inside Claude Code; until
   the human sets them in `fleet-models.json`, usage is reported but doesn't block.
-- agy has no usage command. When an agy worker stops on a quota or "out of credits"
-  error, run `fleet-route mark agy exhausted --for 5h --reason "<the error>"`, then
-  start the work again with the next choice (`fleet-route pick <role> --skip agy`).
-  `fleet-route mark agy ok` clears it early. Do the same for Claude Code when it reports
-  a usage limit.
-- A session can't change harness. To move work to another harness, give the new session
-  the handoff plus what the stopped one already did (`ao session history <id>`).
+- Quota: ao records a structured usage limit (with the reset time it parsed) only for
+  Claude Code (and Codex) turns. `fleet-route pick` runs `fleet-route sync` first, which
+  marks those harnesses from it and clears the mark once a later turn on that harness
+  completes. agy, Copilot and OpenCode give ao no such signal: `sync` only lists a
+  failed turn that looks like a quota error as "suspected" and never marks it. When one
+  of them reports a quota error, mark it yourself:
+  `fleet-route mark <harness> exhausted --until <reset as ISO with zone> --reason "<short summary, no secrets>"`
+  (or `--for <duration>` when the error gives a duration). If the error states no reset,
+  or no time zone for it, leave `--until`/`--for` off: the harness then stays
+  unavailable until `fleet-route mark <harness> ok`. Never guess a reset time.
+- agy quota pools: agy's Gemini and Claude models have separate quotas, so mark the
+  pool of the model that hit the error (`agy:gemini` or `agy:claude`), not all of
+  `agy`. The other pool stays routable. `fleet-route usage` shows agy tokens per pool.
+- A session can't change harness, and a model is never switched inside a running
+  session. To move a stopped session's work, run `fleet-route handoff <id>` (after its
+  turn ended): it saves the old worktree's uncommitted changes as a patch without
+  touching that worktree, writes a handoff prompt naming the new harness and model,
+  and prints the `ao spawn` (based on the old branch) for the next available candidate.
+  ao doesn't record a session's model, so for agy pass `--from-model <model>` (or mark
+  the pool first) and the handoff can move from Gemini to agy Claude; without either it
+  skips all of agy.
+  Show the human the plan, then run it or pass `--spawn`. Leave the old session alone;
+  the human decides whether to kill it.

@@ -132,7 +132,27 @@ function validate(b) {
       }
     }
   }
+  if (!errs.length) {
+    const { cycle } = waves(b);
+    if (cycle.length) errs.push(`dependsOn has a cycle among: ${cycle.join(", ")}`);
+  }
   return errs;
+}
+
+// Parallel waves: wave 1 has no dependsOn, wave N depends only on earlier waves.
+// Stories in the same wave can be built in parallel unless their notes say they share
+// files or a contract. Stories left over form a dependency cycle.
+function waves(b) {
+  const stories = (b.epics || []).flatMap((e) => e.stories || []);
+  const wave = {};
+  let left = stories;
+  for (let n = 1; left.length; n++) {
+    const now = left.filter((s) => (s.dependsOn || []).every((d) => wave[d] && wave[d] < n));
+    if (!now.length) break;
+    for (const s of now) wave[s.id] = n;
+    left = left.filter((s) => !wave[s.id]);
+  }
+  return { wave, cycle: left.map((s) => s.id) };
 }
 
 function mustValidate(b) {
@@ -194,11 +214,11 @@ function findProject(b) {
   const owner = b.project.owner || b.repo.split("/")[0];
   if (b.project.number) {
     const p = gh(["project", "view", String(b.project.number), "--owner", owner, "--format", "json"], { json: true });
-    return { owner, ...p };
+    return { ...p, owner };
   }
   const list = gh(["project", "list", "--owner", owner, "--limit", "100", "--format", "json"], { json: true });
   const p = (list.projects || []).find((x) => x.title === b.project.title);
-  return p ? { owner, ...p } : { owner, missing: true, title: b.project.title };
+  return p ? { ...p, owner } : { owner, missing: true, title: b.project.title };
 }
 
 // ---------- commands ----------
@@ -207,11 +227,13 @@ function plan(b, { json = false } = {}) {
   mustValidate(b);
   const existing = existingIssues(b.repo);
   const project = findProject(b);
+  const { wave } = waves(b);
   const rows = [];
   for (const e of b.epics) {
     rows.push({ id: e.id, kind: "epic", title: e.title, issue: existing[e.id]?.number || null });
     for (const s of e.stories) {
-      rows.push({ id: s.id, kind: "story", title: s.title, priority: s.priority, size: s.size, epic: e.id, issue: existing[s.id]?.number || null });
+      rows.push({ id: s.id, kind: "story", title: s.title, priority: s.priority, size: s.size, epic: e.id,
+        wave: wave[s.id], dependsOn: s.dependsOn || [], issue: existing[s.id]?.number || null });
     }
   }
   const out = {
@@ -226,9 +248,15 @@ function plan(b, { json = false } = {}) {
   console.log(`Project: ${project.missing ? `create "${project.title}" under ${project.owner}` : `#${project.number} ${project.url}`}`);
   for (const r of rows) {
     const what = r.issue ? `exists #${r.issue}` : "create";
-    const meta = r.kind === "story" ? ` [${r.priority} ${r.size}]` : "";
+    const meta = r.kind === "story"
+      ? ` [${r.priority} ${r.size}] wave ${r.wave}${r.dependsOn.length ? ` after ${r.dependsOn.join(", ")}` : ""}`
+      : "";
     console.log(`  ${what.padEnd(12)} ${r.kind === "epic" ? "EPIC " : "  - "}${r.title}${meta}`);
   }
+  const byWave = {};
+  for (const r of rows) if (r.kind === "story") (byWave[r.wave] ||= []).push(r.id);
+  console.log("\nParallel waves (same wave = no dependency between them):");
+  for (const [n, ids] of Object.entries(byWave)) console.log(`  wave ${n}: ${ids.join(", ")}`);
   console.log(`\n${out.create} to create, ${out.existing} already on GitHub.`);
 }
 
@@ -242,7 +270,7 @@ function ensureLabels(repo) {
 function ensureProject(b) {
   let p = findProject(b);
   if (p.missing) {
-    p = { owner: p.owner, ...gh(["project", "create", "--owner", p.owner, "--title", p.title, "--format", "json"], { json: true }) };
+    p = { ...gh(["project", "create", "--owner", p.owner, "--title", p.title, "--format", "json"], { json: true }), owner: p.owner };
     console.log(`created project #${p.number} ${p.url}`);
   }
   gh(["project", "link", String(p.number), "--owner", p.owner, "--repo", b.repo], { allowFail: true });

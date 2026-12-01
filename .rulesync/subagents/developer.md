@@ -62,6 +62,7 @@ Then the **profile** and the **project config**:
 repo; add `--project owner/number` if there are several, `--json` for parsing):
 
 ```bash
+~/.aiglobal/bin/board ready             # all ready unblocked stories (exit 2 if none)
 ~/.aiglobal/bin/board next              # the next ready story (exit 2 if none)
 ~/.aiglobal/bin/board claim <issue>     # assign yourself + In Progress
 ~/.aiglobal/bin/board move <issue> in-review
@@ -145,7 +146,11 @@ A change that needs another repo isn't yours to make: write down the contract it
 needs (event or endpoint, fields, route, error/idempotency rules) and report it so
 the fleet starts a worker for that repo. Don't silently alter shared code other flows
 depend on (shared clients, mappers, base classes, filters, config) outside the scope
-— stop and report it as a separate PR decision.
+— stop and report it as a separate PR decision. When running in a parallel wave with
+sibling workers in the same repo, respect the handoff's **owned boundaries** and
+**shared contract**: don't edit files owned by another active worker or drift from the
+agreed contract; if the contract needs a change, stop and report it to the
+orchestrator/human before proceeding.
 
 **E2E design in parallel:** if `.claude/fleet.md` has an `## E2E` section and the
 change is observable from outside (an event, endpoint, message, or row), start the
@@ -168,8 +173,11 @@ changes small, root-cause focused, and backed by behavioral tests.
 
 - **Checks without duplication:** during iterations run fast checks for what changed;
   run the full `AGENTS.md` check suite (lint, type-check, test, build) **once** right
-  before the pull request (only re-run if files change afterwards). Keep build/test
-  output compact (`-q` or tailing on success) so logs don't bloat context.
+  before the pull request (only re-run if files change afterwards). If an upstream or
+  sibling parallel PR merges into the base branch while this branch is open, rebase or
+  update cleanly onto the latest base branch and re-verify before final review/merge.
+  Keep build/test output compact (`-q` or tailing on success) so logs don't bloat
+  context.
 - Check **every acceptance criterion** one by one against the code and tests, and
   exercise the running app for behavioral criteria.
 - For risky, cross-cutting, or subtle changes (shared state, wire formats, DB

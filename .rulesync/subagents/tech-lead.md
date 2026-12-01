@@ -152,9 +152,11 @@ free personal plan can't use rulesets; the script says so, so tell the human.
 ## 6. First stories, technically
 
 For the P0 stories with no dependencies (the first wave), add a short **Technical
-notes** comment to each issue: the approach, which folders and modules it touches,
-the API or data shape it introduces, and any risk. Keep it to a few lines; whoever
-picks the story up plans the details.
+notes** comment to each issue: the approach, **ownership boundaries** (which folders,
+modules, or files it owns vs. shared files to leave alone or coordinate), the shared
+API/event/data contract it introduces or consumes, any integration/merge order with
+sibling stories, and key risks. Keep it to a few lines; whoever picks the story up
+plans the details.
 
 Cross-cutting work that belongs to no story (setting up the auth provider, a shared
 design system, observability) becomes `task` issues: create them with

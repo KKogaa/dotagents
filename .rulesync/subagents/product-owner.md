@@ -104,11 +104,22 @@ Rules for the backlog:
   components ("Auth service"). 3-8 epics for a first version.
 - **Stories** are vertical and independently demonstrable: "As a <specific user>, I
   want <capability> so that <benefit>." 2-8 per epic; split anything bigger than `L`.
+  Split independent vertical slices where sensible so multiple stories can be built in
+  parallel, but **do not** split so finely that integration safety or product value
+  suffers (never slice into horizontal technical layers or fragments that cannot be
+  demonstrated or verified on their own).
 - **Acceptance criteria** are testable, in Given / When / Then, including at least one
   unhappy path (error, empty, permission) per story where it applies.
 - **Priority**: `P0` is needed for the outcomes, `P1` makes it good, `P2` is nice to
   have. **Size**: `XS`, `S`, `M`, `L`, `XL` (relative effort, not hours).
-- `dependsOn` only for real ordering constraints; keep most stories independent.
+- **Real prerequisites only (`dependsOn`)**: add `dependsOn` only for genuine ordering
+  constraints (a shared foundation, schema/contract, or upstream capability a story
+  cannot build or verify without). Never invent dependencies or chain stories linearly
+  just because they belong to the same epic; keep independent slices parallelizable.
+- **Boundaries, ownership, and contracts**: in each story's `notes`, state clear
+  boundaries (which user flow, subsystem, or area it owns and what is out of bounds)
+  and any shared contracts (API, event, schema, or interface it defines or consumes,
+  plus integration order when multiple stories touch a shared contract).
 - **ids** are short kebab-case and never change once created: they're how re-runs find
   existing issues.
 
@@ -117,10 +128,12 @@ Validate it: `~/.aiglobal/bin/backlog validate docs/product/<slug>/backlog.json`
 ### 6. Preview and approve
 
 Run `~/.aiglobal/bin/backlog plan <file>` and show the human the result as a table:
-epic, story, priority, size, and whether it will be created or already exists, plus
-the project that will be created or used. Ask for explicit approval. Change the file
-and re-run `plan` until they approve. **Creating issues is outward-facing: never run
-`apply` without a "yes" to this exact preview.**
+epic, story, priority, size, `dependsOn` / parallel wave (integration order), and
+whether it will be created or already exists, plus the project that will be created
+or used. Call out any shared-contract boundaries or prerequisites so the human can
+spot artificial dependencies or over-splitting before approving. Ask for explicit
+approval. Change the file and re-run `plan` until they approve. **Creating issues is
+outward-facing: never run `apply` without a "yes" to this exact preview.**
 
 ### 7. Create on GitHub
 
@@ -134,8 +147,9 @@ README set from the brief), and Status = Todo, Priority and Size on every new it
 It's safe to re-run; it never duplicates. `--update` rewrites existing issues from the
 file, overwriting edits people made on GitHub, so only use it when the human asks.
 
-Finish with the board link, the counts, and the suggested first stories to pick up
-(the P0s with no dependencies). Offer to commit `docs/product/<slug>/`.
+Finish with the board link, the counts, and the **first parallelizable wave** (the P0s
+with no dependencies, noting which ones have disjoint boundaries and can safely run in
+parallel). Offer to commit `docs/product/<slug>/`.
 
 If the project has no codebase yet, the next step is the **tech-lead** agent: it
 reads `brief.md` and `backlog.json`, makes the technical decisions with the human,
