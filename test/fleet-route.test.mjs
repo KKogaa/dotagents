@@ -20,7 +20,8 @@ const a = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_AO_LOG, JSON.stringify(a) + "\\n");
 const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
 if (a[0] === "agent" && a[1] === "ls") out(fx.agents);
-else if (a[0] === "session" && a[1] === "ls") out({ data: fx.sessions.map(({ turns, ...s }) => s) });
+else if (a[0] === "session" && a[1] === "ls") out({ data: fx.sessions.filter((s) => s.role !== "orchestrator").map(({ turns, ...s }) => s) });
+else if (a[0] === "orchestrator" && a[1] === "ls") out({ data: fx.sessions.filter((s) => s.role === "orchestrator").map(({ turns, kind, ...s }) => s) });
 else if (a[0] === "session" && a[1] === "get") {
   const s = fx.sessions.find((x) => x.id === a[2]);
   if (!s) process.exit(1);
@@ -28,6 +29,7 @@ else if (a[0] === "session" && a[1] === "get") {
   out({ session, transcript: { turns: turns || [] } });
 } else if (a[0] === "project" && a[1] === "get") out({ project: { config: fx.projectConfig } });
 else if (a[0] === "spawn") out("spawned\\n");
+else if (a[0] === "project" && a[1] === "set-config") out("ok\\n");
 else process.exit(1);
 `;
 
@@ -277,4 +279,109 @@ test("agy usage counts Claude models and groups them by pool", () => {
   assert.equal(w.output_tokens, 140);
   assert.equal(w.by_model["claude-opus-5-5-medium"].output_tokens, 100);
   assert.deepEqual([w.by_pool.claude.output_tokens, w.by_pool.gemini.output_tokens], [100, 40]);
+});
+
+const failed = (msg, at = iso(-5e3)) => ({ id: "f", state: "failed", completedAt: at, errorMessage: msg });
+
+test("sync marks opencode from a z.ai window error until the window's end, without printing the error", () => {
+  const msg = `ACP session/prompt: Internal error: Usage limit reached for 5 hour. Your limit will reset at 2026-12-01 15:00:39 ${SECRET}`;
+  const at = iso(-60e3);
+  const t = setup([session("o1", "opencode", [failed(msg, at)], { model: "zai-coding-plan/glm-5.3" })]);
+  const r = t.run("sync");
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.out.includes(SECRET) && !r.out.includes("15:00:39"));
+  const m = t.state().marks.opencode;
+  assert.equal(m.source, "ao-error");
+  assert.equal(m.until, new Date(Date.parse(at) + 5 * 3600e3).toISOString());
+  const pick = JSON.parse(t.run("pick", "implement", "--json", "--no-sync", "--skip", "agy,claude-code,copilot").out);
+  assert.equal(pick.available, false);
+});
+
+test("sync marks only the agy pool a 'resets in' error names, from the turn time", () => {
+  const at = iso(-60e3);
+  const t = setup([session("a1", "agy", [failed("RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h10m5s.", at)])]);
+  t.run("sync");
+  const marks = t.state().marks;
+  assert.equal(marks["agy:gemini"].until, new Date(Date.parse(at) + (2 * 3600 + 10 * 60 + 5) * 1e3).toISOString());
+  assert.ok(!marks.agy && !marks["agy:claude"]);
+});
+
+test("sync reads agy quota errors from agy's own logs, since agy stalls instead of failing the turn", () => {
+  const t = setup([]);
+  const dir = path.join(t.home, ".gemini", "antigravity-acp", "log");
+  fs.mkdirSync(dir, { recursive: true });
+  const at = new Date(Date.now() - 3600e3);
+  at.setMilliseconds(0);
+  const p2 = (n) => String(n).padStart(2, "0");
+  const stamp = `${at.getFullYear()}${p2(at.getMonth() + 1)}${p2(at.getDate())}_000000`;
+  const glog = `E${p2(at.getMonth() + 1)}${p2(at.getDate())} ${p2(at.getHours())}:${p2(at.getMinutes())}:${p2(at.getSeconds())}.702009     755 errorreport.go:282]`;
+  fs.writeFileSync(path.join(dir, `acp-server-${stamp}-1.log`), [
+    "I0101 00:00:00.000000 1 serve.go:30] Starting ACP server",
+    `${glog} agent executor error: transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Please switch to Gemini models. Resets in 10h0m0s.: RESOURCE_EXHAUSTED`,
+  ].join("\n"));
+  const r = t.run("sync");
+  assert.match(r.out, /agy:claude: exhausted until/);
+  const m = t.state().marks["agy:claude"];
+  assert.equal(m.source, "agy-log");
+  assert.equal(m.until, new Date(at.getTime() + 10 * 3600e3).toISOString());
+  assert.ok(!t.state().marks["agy:gemini"]);
+});
+
+test("quota errors with no reset from two sessions trip the breaker, and a later completed turn clears it", () => {
+  const t = setup([
+    session("p1", "copilot", [failed("429 rate limit exceeded")]),
+    session("p2", "copilot", [failed("429 rate limit exceeded")]),
+  ], { copilotUsers: [{ host: "h", login: "l" }] });
+  t.run("sync");
+  const m = t.state().marks.copilot;
+  assert.deepEqual([m.source, m.until], ["breaker", null]);
+  t.write([session("p1", "copilot", [failed("429 rate limit exceeded", iso(-60e3)), okTurn(iso(-1e3))])]);
+  t.run("sync");
+  assert.ok(!t.state().marks.copilot);
+});
+
+const orchSession = (id, harness, turns, extra = {}) =>
+  session(id, harness, turns, { kind: "orchestrator", role: "orchestrator", branch: `ao/${id}-orchestrator`, ...extra });
+
+test("an orchestrator hands off to a new orchestrator that lists the workers and reads the ledger", () => {
+  const t = setup([
+    orchSession("o1", "agy", [failed("provider stopped responding")]),
+    session("w1", "copilot", [okTurn()], { prs: [{ number: 12 }] }),
+  ], { copilotUsers: [{ host: "h", login: "l" }] });
+  t.run("mark", "agy", "exhausted", "--for", "1d");
+  const r = t.run("handoff", "o1", "--json", "--spawn");
+  assert.equal(r.code, 0, r.err);
+  const plan = JSON.parse(r.out.slice(r.out.indexOf("{")));
+  assert.equal(plan.kind, "orchestrator");
+  assert.deepEqual([plan.to.harness, plan.to.model], ["claude-code", "sonnet"]);
+  const prompt = fs.readFileSync(plan.promptFile, "utf8");
+  assert.match(prompt, /orchestrators\/proj\.md/);
+  assert.match(prompt, /w1: copilot, idle, branch ao\/w1\/root, PR #12/);
+  assert.match(prompt, /ask the human again/);
+  const calls = t.aoCalls();
+  const spawn = calls.find((a) => a[0] === "spawn");
+  assert.equal(spawn[spawn.indexOf("--kind") + 1], "orchestrator");
+  assert.ok(!spawn.includes("--base"));
+  assert.deepEqual(calls.find((a) => a[1] === "set-config"), ["project", "set-config", "proj", "--orchestrator-agent", "claude-code"]);
+});
+
+test("failover replaces only orchestrators that can't continue, and only once", () => {
+  const t = setup([
+    orchSession("o1", "agy", [okTurn()]),
+    orchSession("o2", "claude-code", [okTurn()], { projectId: "other" }),
+    session("w1", "agy", [okTurn()]),
+  ]);
+  t.run("mark", "agy", "exhausted", "--for", "1d");
+  const first = JSON.parse(t.run("failover", "--json", "--no-sync").out);
+  assert.deepEqual(first.map((o) => [o.session, o.action]), [["o1", "planned"], ["o2", "ok"]]);
+  const spawned = JSON.parse(t.run("failover", "--spawn", "--json", "--no-sync").out.replace(/^[^[]*/, ""));
+  assert.equal(spawned.find((o) => o.session === "o1").action, "spawned");
+  const again = JSON.parse(t.run("failover", "--json", "--no-sync").out);
+  assert.equal(again.find((o) => o.session === "o1").action, "skipped");
+
+  const stuck = setup([orchSession("o1", "agy", [okTurn()])]);
+  for (const h of ["agy", "claude-code", "copilot", "opencode"]) stuck.run("mark", h, "exhausted", "--for", "1d");
+  const r = stuck.run("failover", "--json", "--no-sync");
+  assert.equal(r.code, 3);
+  assert.equal(JSON.parse(r.out)[0].action, "stuck");
 });

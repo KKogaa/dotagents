@@ -216,8 +216,9 @@ bin/ao-setup check ~/projects/acme     # read-only: what's registered, what's mi
 bin/ao-setup apply ~/projects/acme     # register + configure (idempotent)
 ```
 
-`apply` registers each repo as an ao project, sets the worker and orchestrator harness
-(`--agent`, default `claude-code`), sets the base branch for new worktrees (`--base`:
+`apply` registers each repo as an ao project, sets the worker harness (`--agent`,
+default: `fleet-route`'s pick for `plan`) and the orchestrator harness
+(`--orchestrator-agent`, default: its pick for the light `orchestrate` role), sets the base branch for new worktrees (`--base`:
 `auto` picks `develop` when the repo has one), and writes a managed block into the
 project's standing rules that points sessions at the `fleet` skill. For a repo inside a
 workspace, the block also names the workspace folder: ao worktrees live outside it, so
@@ -252,12 +253,23 @@ fleet-route roles                          # the table
 fleet-route pick developer --ao-flags      # --harness agy --model gemini-4-neon-high
 fleet-route usage                          # Claude Code tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
+fleet-route sync                           # mark quotas from ao turns, agy logs, repeated errors
+fleet-route failover --spawn               # replace orchestrators whose harness ran out
 ```
+
+`sync` (run by every `pick`) marks a harness from the limits ao records for Claude
+Code, quota errors whose reset the error pins down on other harnesses, agy's own logs
+(agy stalls instead of failing the turn), and a circuit breaker when 2+ sessions on one
+harness fail with quota errors within an hour. Orchestrators keep a ledger in
+`~/.local/state/dotagents/orchestrators/<project>.md`; `failover` hands a stopped one to
+a new orchestrator on the next `orchestrate` candidate with that ledger and the live
+worker list. To run it unattended, schedule it, for example from cron:
+`*/15 * * * * ~/.aiglobal/bin/fleet-route failover --spawn >/dev/null`.
 
 Claude Code usage comes from the session transcripts (ao workers included); its plan
 limits only show in `/usage`, so set `harnesses.claude-code.limits` in
-`fleet-models.json` once you've compared the two. agy has no usage command, so a quota
-error is recorded with `mark`. Inside a session, every agent runs on Opus in Claude Code and inherits the session's
+`fleet-models.json` once you've compared the two. agy has no usage command; its quota
+errors are read from its logs by `sync`, and anything `sync` can't read is recorded with `mark`. Inside a session, every agent runs on Opus in Claude Code and inherits the session's
 model in agy.
 
 ## Adding external skills and agents

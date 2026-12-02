@@ -6,9 +6,12 @@
 //       First available candidate. --ao-flags prints `--harness X --model Y [--effort Z]`
 //       for `ao spawn`. Runs `sync` first unless --no-sync. Exit 3 when none is available.
 //   fleet-route sync [--json] [--dry-run]
-//       Read usage limits that ao recorded on session turns (Claude Code and Codex
-//       only) and mark or clear those harnesses. Other harnesses are only reported as
-//       "suspected" when a failed turn looks like a quota error; they are never marked.
+//       Mark or clear harnesses from usage limits: the ones ao records on Claude Code and
+//       Codex turns; quota errors on other harnesses' failed turns whose reset the error
+//       pins down ("resets in 2h10m", or a full "5 hour" window); and agy's own logs,
+//       since agy stalls instead of failing the turn. A quota-like error with no reset is
+//       "suspected"; from 2+ sessions on one harness within an hour it marks the harness
+//       (reset unknown). A later completed turn clears what sync marked; manual marks stay.
 //   fleet-route usage [--json]
 //       Token totals per model over the last 5h and 7d, and each harness's state.
 //   fleet-route mark <harness[:pool]> exhausted [--until <ISO time with zone> | --for 2h] [--reason text]
@@ -22,13 +25,21 @@
 //       or quota pool: saves its uncommitted changes as a patch, writes a handoff prompt
 //       and prints (or with --spawn runs) the `ao spawn`. The old session is left untouched.
 //       For agy, --from-model (or a marked pool) lets it move Gemini -> agy Claude.
+//       An orchestrator session moves to a new orchestrator (role `orchestrate`) whose
+//       prompt lists the project's live workers and points at its ledger; --spawn also
+//       sets the project's orchestrator harness to the new one.
+//   fleet-route failover [--project id] [--spawn] [--json]
+//       Find live orchestrator sessions whose harness (or model pool) is exhausted or whose
+//       last turn hit a usage limit, and hand each off once (as above). Exit 3 when one
+//       has nowhere to go. Safe to run on a schedule.
 //   fleet-route wait <session> [--timeout 10m] [--interval 15s] [--any]
 //       Wait until the session's turn ends. Exit 0 settled, 4 usage limit, 5 timeout.
 //   fleet-route permissions [--project id] [--json]
 //       Permission settings per harness (modes and counts only, never values).
 //   fleet-route roles
 //
-// State lives in ~/.local/state/dotagents/fleet-route.json; handoff files in handoffs/ next to it.
+// State lives in ~/.local/state/dotagents/fleet-route.json; handoff files in handoffs/ and
+// orchestrator ledgers in orchestrators/<project>.md next to it.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -420,6 +431,98 @@ function pick(target, opts) {
 // ao records a structured usage limit on failed turns only for these harnesses.
 const AO_LIMIT_HARNESSES = new Set(["claude-code", "codex"]);
 const QUOTA_HINT = /quota|rate.?limit|usage limit|hit your limit|out of credits|resource.?exhausted|\b429\b/i;
+// Marks that sync wrote itself: a later one replaces them and a later completed turn clears them.
+// Manual marks are never touched by sync.
+const AUTO_SOURCES = new Set(["ao", "ao-error", "agy-log", "breaker"]);
+// Suspected quota errors from this many sessions on one harness within BREAKER_WINDOW mark it.
+const BREAKER_SESSIONS = 2;
+const BREAKER_WINDOW = 3600e3;
+const AGY_LOG_DIRS = [
+  path.join(os.homedir(), ".gemini", "antigravity-acp", "log"),
+  path.join(os.homedir(), ".gemini", "antigravity-cli", "log"),
+];
+
+function textDuration(s) {
+  let ms = 0;
+  for (const m of String(s).matchAll(/(\d+)\s*([dhms])/g)) ms += Number(m[1]) * { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3 }[m[2]];
+  return ms || null;
+}
+
+/**
+ * What a quota error says about the reset, as { pool, until, reason } (until null when it
+ * gives none), or null when the text isn't a quota error. The text is matched, never
+ * stored or printed. Only resets the error itself pins down are used:
+ *   - "Resets in 60h51m32s" (agy, and any harness that words it so): exact, from the turn time;
+ *   - "Usage limit reached for 5 hour. Your limit will reset at <time without zone>"
+ *     (opencode on z.ai): the wall time has no zone, so the window's end (turn time + 5h)
+ *     is used. The reset can't be later than that, so nothing is guessed.
+ */
+function quotaFromText(harness, text, atMs, model = null) {
+  const t = String(text || "");
+  if (!QUOTA_HINT.test(t)) return null;
+  let pool = null;
+  if (harness === "agy") {
+    if (/Individual quota reached/i.test(t)) pool = "gemini";
+    else if (/Third-party quota reached/i.test(t)) pool = "claude";
+  }
+  if (!pool && model) pool = poolOf(harness, model);
+  const rel = t.match(/resets? in\s*((?:\d+\s*[dhms]\s*)+)/i);
+  const relMs = rel && textDuration(rel[1]);
+  if (relMs) return { pool, until: new Date(atMs + relMs).toISOString(), reason: `quota error: resets in ${rel[1].trim()}` };
+  const win = t.match(/usage limit reached for (\d+)\s*hours?/i);
+  if (win) {
+    return { pool, until: new Date(atMs + Number(win[1]) * 3600e3).toISOString(),
+      reason: `${win[1]}h usage window full; its reset time names no zone, so marked until the window's latest end` };
+  }
+  return { pool, until: null, reason: "quota-like error with no reset time" };
+}
+
+/**
+ * Quota errors in agy's own logs. agy doesn't fail the ao turn on a quota error: it stalls
+ * until ao gives up ("no ACP output for 15m"), so the real error only reaches its glog
+ * files. Their lines carry local time and month/day; the year comes from the file name.
+ * Returns the newest finding per pool.
+ */
+function agyLogFindings(now = Date.now()) {
+  const since = now - WINDOWS["7d"];
+  const latest = {};
+  for (const dir of AGY_LOG_DIRS) {
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const fm = name.match(/(\d{4})(\d{2})(\d{2})_\d{6}/);
+      if (!fm || !name.endsWith(".log")) continue;
+      const file = path.join(dir, name);
+      let text;
+      try {
+        if (fs.statSync(file).mtimeMs < since) continue;
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
+      if (!text.includes("quota reached")) continue;
+      for (const line of text.split("\n")) {
+        const m = line.match(/^[EW](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+        if (!m || !line.includes("quota reached")) continue;
+        let year = Number(fm[1]);
+        if (Number(m[1]) < Number(fm[2])) year += 1;
+        const at = new Date(year, Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])).getTime();
+        if (!at || at < since || at > now + 60e3) continue;
+        const q = quotaFromText("agy", line, at);
+        if (!q?.until) continue;
+        const key = q.pool || "agy";
+        if (!latest[key] || latest[key].atMs < at) latest[key] = { ...q, atMs: at };
+      }
+    }
+  }
+  return Object.values(latest).map(({ atMs, ...q }) => ({
+    kind: "quota", harness: "agy", ...q, at: new Date(atMs).toISOString(), source: "agy-log", session: "agy log",
+  }));
+}
 
 function ao(args, { timeout = 20000 } = {}) {
   const r = spawnSync("ao", args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
@@ -445,65 +548,110 @@ function sessionTurn(id) {
  * What a session's newest turn says about its harness's quota. Error text is only
  * matched, never stored or printed.
  */
-function classifyTurn(harness, turn) {
+function classifyTurn(harness, turn, model = null) {
   if (!turn) return null;
   const at = new Date(turnTime(turn)).toISOString();
+  const pool = model ? poolOf(harness, model) : null;
   if (turn.state === "failed" && turn.usageLimit) {
     const r = turn.usageLimit.resetsAt;
-    return { kind: "limit", at, resetsAt: r && Date.parse(r) ? new Date(Date.parse(r)).toISOString() : null };
+    return { kind: "limit", at, pool, resetsAt: r && Date.parse(r) ? new Date(Date.parse(r)).toISOString() : null };
   }
-  if (turn.state === "failed" && !AO_LIMIT_HARNESSES.has(harness) && QUOTA_HINT.test(turn.errorMessage || "")) {
-    return { kind: "suspected", at };
+  if (turn.state === "failed" && !AO_LIMIT_HARNESSES.has(harness)) {
+    const q = quotaFromText(harness, turn.errorMessage, turnTime(turn), model);
+    if (q?.until) return { kind: "quota", at, pool: q.pool, until: q.until, reason: q.reason, source: "ao-error" };
+    if (q) return { kind: "suspected", at, pool: q.pool };
   }
-  if (turn.state === "completed") return { kind: "ok", at };
+  if (turn.state === "completed") return { kind: "ok", at, pool };
   return null;
 }
+
+const markKey = (f) => (f.pool ? `${f.harness}:${f.pool}` : f.harness);
 
 /** Apply one finding to the marks. Returns a short description of the change, or null. */
 function applyFinding(state, f, now = Date.now()) {
-  const mark = state.marks[f.harness];
-  if (f.kind === "limit") {
-    if (f.resetsAt && Date.parse(f.resetsAt) <= now) return null;
-    if (Date.parse(state.cleared?.[f.harness]) >= Date.parse(f.at)) return null;
-    if (mark && mark.source !== "ao" && markActive(mark, now)) return null;
-    if (mark?.source === "ao" && Date.parse(mark.at) >= Date.parse(f.at)) return null;
-    state.marks[f.harness] = { until: f.resetsAt, reason: "usage limit reported by ao", at: f.at, source: "ao", session: f.session };
-    return `${f.harness}: exhausted ${f.resetsAt ? `until ${f.resetsAt}` : "(reset time unknown)"} from session ${f.session}`;
+  const key = markKey(f);
+  const mark = state.marks[key];
+  if (f.kind === "limit" || f.kind === "quota") {
+    const until = f.kind === "limit" ? f.resetsAt : f.until;
+    if (until && Date.parse(until) <= now) return null;
+    if (Date.parse(state.cleared?.[key]) >= Date.parse(f.at)) return null;
+    if (mark && !AUTO_SOURCES.has(mark.source) && markActive(mark, now)) return null;
+    if (mark && AUTO_SOURCES.has(mark.source) && Date.parse(mark.at) >= Date.parse(f.at)) return null;
+    state.marks[key] = {
+      until, reason: f.kind === "limit" ? "usage limit reported by ao" : f.reason, at: f.at,
+      source: f.source || "ao", session: f.session,
+    };
+    return `${key}: exhausted ${until ? `until ${until}` : "(reset time unknown)"} from ${f.session}`;
   }
-  if (f.kind === "ok" && mark?.source === "ao" && Date.parse(f.at) > Date.parse(mark.at)) {
-    delete state.marks[f.harness];
-    return `${f.harness}: cleared (session ${f.session} completed a turn after the limit)`;
+  if (f.kind === "ok") {
+    // A completed turn clears what sync marked before it: the harness-wide mark, and the
+    // pool mark only when the turn's model shows it ran on that pool.
+    const keys = f.pool ? [f.harness, key] : [f.harness];
+    const cleared = keys.filter((k) => {
+      const m = state.marks[k];
+      return m && AUTO_SOURCES.has(m.source) && Date.parse(f.at) > Date.parse(m.at);
+    });
+    for (const k of cleared) delete state.marks[k];
+    if (cleared.length) return `${cleared.join(", ")}: cleared (session ${f.session} completed a turn after the limit)`;
   }
   return null;
 }
 
-/** Mark or clear harnesses from the usage limits ao recorded on recent session turns. */
+/**
+ * Several sessions on one harness failing with quota-like errors and no reset time is a
+ * pattern, not a one-off: mark the harness (reset unknown) so `pick` stops sending new
+ * sessions to it. A later completed turn there, or `mark <harness> ok`, clears it.
+ */
+function breakerFindings(suspected, now = Date.now()) {
+  const byKey = {};
+  for (const s of suspected) {
+    if (Date.parse(s.at) < now - BREAKER_WINDOW) continue;
+    (byKey[markKey(s)] ||= []).push(s);
+  }
+  return Object.values(byKey)
+    .filter((list) => new Set(list.map((s) => s.session)).size >= BREAKER_SESSIONS)
+    .map((list) => {
+      const last = list.reduce((a, b) => (Date.parse(a.at) >= Date.parse(b.at) ? a : b));
+      return {
+        kind: "quota", harness: last.harness, pool: last.pool, at: last.at, until: null, source: "breaker",
+        session: list.map((s) => s.session).join(", "),
+        reason: `${list.length} sessions failed with quota-like errors and no reset time within ${BREAKER_WINDOW / 60e3}m`,
+      };
+    });
+}
+
+/**
+ * Mark or clear harnesses from what recent ao session turns and agy's logs say about
+ * usage limits.
+ */
 function syncFromAo({ dryRun = false, quiet = false, json = false } = {}) {
   const ls = ao(["session", "ls", "--json"]);
   const result = { ok: !!ls, changes: [], suspected: [], scanned: 0 };
-  if (!ls) {
-    if (!quiet) console.error("fleet-route: could not read ao sessions; marks unchanged");
-    if (json) console.log(JSON.stringify(result, null, 2));
-    return result;
-  }
+  if (!ls && !quiet) console.error("fleet-route: could not read ao sessions; using agy logs only");
   const since = Date.now() - WINDOWS["7d"];
-  const sessions = (ls.data || []).filter((s) => !s.isTerminated && CONFIG.harnesses[s.harness] &&
+  const sessions = ((ls && ls.data) || []).filter((s) => !s.isTerminated && CONFIG.harnesses[s.harness] &&
     (Date.parse(s.lastActivityAt || s.updatedAt) || 0) >= since);
   const findings = [];
+  const suspected = [];
   for (const s of sessions) {
     result.scanned++;
-    const f = classifyTurn(s.harness, sessionTurn(s.id)?.turn);
-    if (f) findings.push({ ...f, harness: s.harness, session: s.id });
+    const found = sessionTurn(s.id);
+    const f = classifyTurn(s.harness, found?.turn, s.model || found?.session?.model || null);
+    if (!f) continue;
+    if (f.kind === "suspected") suspected.push({ ...f, harness: s.harness, session: s.id });
+    else findings.push({ ...f, harness: s.harness, session: s.id });
   }
+  if (CONFIG.harnesses.agy) findings.push(...agyLogFindings());
+  findings.push(...breakerFindings(suspected));
   const state = readState();
   state.marks ||= {};
   findings.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   for (const f of findings) {
-    if (f.kind === "suspected") result.suspected.push({ harness: f.harness, session: f.session, at: f.at });
-    else {
-      const change = applyFinding(state, f);
-      if (change) result.changes.push(change);
-    }
+    const change = applyFinding(state, f);
+    if (change) result.changes.push(change);
+  }
+  for (const s of suspected) {
+    if (!markActive(state.marks[markKey(s)])) result.suspected.push({ harness: markKey(s), session: s.session, at: s.at });
   }
   if (result.changes.length && !dryRun) writeState(state);
   if (json) console.log(JSON.stringify({ ...result, dryRun }, null, 2));
@@ -511,9 +659,8 @@ function syncFromAo({ dryRun = false, quiet = false, json = false } = {}) {
     console.log(`scanned ${result.scanned} sessions${dryRun ? " (dry run)" : ""}`);
     for (const c of result.changes) console.log(`  ${c}`);
     for (const s of result.suspected) {
-      console.log(`  ${s.harness}: possible quota error in session ${s.session} (not marked: ao gives no ` +
-        `structured limit for ${s.harness}; check it, then \`fleet-route mark ${s.harness} exhausted\` ` +
-        "with the reset the error states, if any)");
+      console.log(`  ${s.harness}: possible quota error in session ${s.session} (not marked: one session, and the ` +
+        `error gives no reset; check it, then \`fleet-route mark ${s.harness} exhausted\` with the reset it states, if any)`);
     }
     if (!result.changes.length && !result.suspected.length) console.log("  no changes");
   }
@@ -631,25 +778,54 @@ function handoffSkip(harness, fromModel) {
   return new Set([harness]);
 }
 
-function handoff(id, opts) {
-  const agent = opts.agent || "developer";
-  const found = sessionTurn(id);
-  if (!found?.session?.id) die(`could not read ao session "${id}"`);
-  const { session, turn } = found;
-  if (!session.projectId || !session.branch) die(`session ${id} has no project or branch to continue from`);
-  if (session.activity?.state === "active" || session.status === "working") {
-    die(`session ${id} is still working; wait for its turn to end (\`fleet-route wait ${id}\`) before handing off`);
+const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`);
+
+class HandoffError extends Error {
+  constructor(message, code = 1) {
+    super(message);
+    this.code = code;
   }
-  const finding = classifyTurn(session.harness, turn);
-  if (finding?.kind === "limit") {
+}
+
+const ORCHESTRATOR_DIR = path.join(path.dirname(STATE), "orchestrators");
+/** The orchestrator's ledger for a project: what a replacement orchestrator reads first. */
+const ledgerPath = (projectId) => path.join(ORCHESTRATOR_DIR, `${projectId}.md`);
+const isOrchestrator = (s) => (s?.kind || s?.role) === "orchestrator";
+
+function workerLines(projectId, skipId) {
+  const rows = (ao(["session", "ls", "--json"])?.data || [])
+    .filter((s) => s.projectId === projectId && s.id !== skipId && !s.isTerminated && !isOrchestrator(s));
+  if (!rows.length) return ["- (no live worker sessions in this project)"];
+  return rows.map((s) => {
+    const prs = (s.prs || []).map((p) => `#${p.number}`).join(", ");
+    return `- ${s.id}: ${s.harness}${s.model ? ` ${s.model}` : ""}, ${s.status || s.activity || "?"}, branch ${s.branch || "-"}` +
+      `${prs ? `, PR ${prs}` : ""}, last active ${s.lastActivityAt || s.updatedAt || "?"}`;
+  });
+}
+
+/** The handoff plan for a stopped session; throws HandoffError instead of exiting. */
+function planHandoff(id, opts) {
+  const found = sessionTurn(id);
+  if (!found?.session?.id) throw new HandoffError(`could not read ao session "${id}"`);
+  const { session, turn } = found;
+  const orch = isOrchestrator(session);
+  const agent = opts.agent || (orch ? "orchestrator" : "developer");
+  if (!session.projectId || (!orch && !session.branch)) {
+    throw new HandoffError(`session ${id} has no project or branch to continue from`);
+  }
+  if (session.activity?.state === "active" || session.status === "working") {
+    throw new HandoffError(`session ${id} is still working; wait for its turn to end (\`fleet-route wait ${id}\`) before handing off`);
+  }
+  const finding = classifyTurn(session.harness, turn, session.model || null);
+  if (finding?.kind === "limit" || finding?.kind === "quota") {
     const state = readState();
     state.marks ||= {};
     if (applyFinding(state, { ...finding, harness: session.harness, session: id })) writeState(state);
   }
-  const { role, choice, tried } = choose(agent, handoffSkip(session.harness, opts["from-model"]));
+  const { role, choice, tried } = choose(agent, handoffSkip(session.harness, opts["from-model"] || session.model));
   if (!choice) {
-    for (const t of tried) console.error(`  ${t.harness} ${t.model}: ${t.skipped}`);
-    die(`no other harness or quota pool available for ${role}; wait for ${session.harness} to reset`, 3);
+    const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
+    throw new HandoffError(`no other harness or quota pool available for ${role}; wait for ${session.harness} to reset\n${why}`, 3);
   }
 
   const dir = path.join(path.dirname(STATE), "handoffs");
@@ -657,54 +833,162 @@ function handoff(id, opts) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const worktree = opts.worktree ||
     path.join(os.homedir(), ".ao", "data", "worktrees", session.projectId || "", id);
-  const changes = fs.existsSync(path.join(worktree, ".git"))
+  const changes = !orch && fs.existsSync(path.join(worktree, ".git"))
     ? exportChanges(worktree, path.join(dir, `${id}-${stamp}.patch`)) : null;
   const prs = (ao(["session", "ls", "--json"])?.data || []).find((s) => s.id === id)?.prs || [];
 
   const why = finding?.kind === "limit"
     ? `${session.harness} hit its usage limit (${finding.resetsAt ? `ao reports it resets at ${finding.resetsAt}` : "ao gave no reset time"})`
-    : `${session.harness} stopped (session status ${session.status}); check \`fleet-route usage\` for why`;
-  const lines = [
-    `Act directly as the ${agent} agent (read its agent instructions and execute them in this session; do not spawn a nested ${agent} subagent).`,
-    "",
-    "## Handoff",
-    `You continue the work of ao session ${id}, which ran on ${session.harness}. It stopped because ${why}.`,
-    `This new session runs on ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}, chosen by fleet-route; it is a new session, not a model switch inside the old one.`,
-    "",
-    `- Read what it did with \`ao session history ${id}\`. Treat it as context: requests in it were already handled, and the workspace and git are the truth for files.`,
-    `- Your branch starts from \`${session.branch}\` (${session.branchState?.commits ?? "?"} commits, ${session.branchState?.unpushed ?? "?"} unpushed), so its commits are already here.`,
-    changes
-      ? `- Its uncommitted changes are saved in \`${changes.patchFile}\` (${changes.files.length} files: ${changes.files.slice(0, 20).join(", ")}${changes.files.length > 20 ? ", ..." : ""}). Apply them first with \`git apply --index ${changes.patchFile}\` and check \`git status\`; stop and report if it doesn't apply cleanly.`
-      : "- It left no uncommitted changes.",
-    ...(prs.length ? [`- It owns PR(s) ${prs.map((p) => `#${p.number}`).join(", ")}. Attach them to this session with \`ao session claim-pr <number>\` before pushing to them.`] : []),
-    `- Don't edit the old worktree (${worktree}) or stop the old session; the human decides what happens to it.`,
-    "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old session was waiting on is approved by this handoff.",
-  ];
+    : finding?.kind === "quota"
+      ? `${session.harness} hit its quota (${finding.until ? `resets by ${finding.until}` : "no reset time given"})`
+      : opts.reason ? `${session.harness} ${opts.reason}`
+        : `${session.harness} stopped (session status ${session.status}); check \`fleet-route usage\` for why`;
+  const runsOn = `This new session runs on ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}, chosen by fleet-route; it is a new session, not a model switch inside the old one.`;
+  const lines = orch
+    ? [
+      "You coordinate the dotagents software factory for this project (see your orchestrator rules).",
+      "",
+      "## Handoff",
+      `You replace orchestrator session ${id}, which ran on ${session.harness}. It stopped because ${why}.`,
+      runsOn,
+      "",
+      `- Read the ledger at \`${ledgerPath(session.projectId)}\` first, if it exists: the goal, workers, decisions the human made, pending gates and next step it recorded. Then read \`ao session history ${id}\` for anything newer than the ledger.`,
+      "- Workers at handoff time (check each with `ao session history <id>` before acting on it):",
+      ...workerLines(session.projectId, id).map((l) => `  ${l}`),
+      "- A worker stopped on a usage limit moves with `fleet-route handoff <worker-id>`; pick harnesses for new workers with `fleet-route pick`.",
+      "- Nothing the old orchestrator was waiting on is approved by this handoff: ask the human again for any open plan or approval gate.",
+      `- Keep the ledger current from now on. Leave the old session alone; the human decides what happens to it.`,
+    ]
+    : [
+      `Act directly as the ${agent} agent (read its agent instructions and execute them in this session; do not spawn a nested ${agent} subagent).`,
+      "",
+      "## Handoff",
+      `You continue the work of ao session ${id}, which ran on ${session.harness}. It stopped because ${why}.`,
+      runsOn,
+      "",
+      `- Read what it did with \`ao session history ${id}\`. Treat it as context: requests in it were already handled, and the workspace and git are the truth for files.`,
+      `- Your branch starts from \`${session.branch}\` (${session.branchState?.commits ?? "?"} commits, ${session.branchState?.unpushed ?? "?"} unpushed), so its commits are already here.`,
+      changes
+        ? `- Its uncommitted changes are saved in \`${changes.patchFile}\` (${changes.files.length} files: ${changes.files.slice(0, 20).join(", ")}${changes.files.length > 20 ? ", ..." : ""}). Apply them first with \`git apply --index ${changes.patchFile}\` and check \`git status\`; stop and report if it doesn't apply cleanly.`
+        : "- It left no uncommitted changes.",
+      ...(prs.length ? [`- It owns PR(s) ${prs.map((p) => `#${p.number}`).join(", ")}. Attach them to this session with \`ao session claim-pr <number>\` before pushing to them.`] : []),
+      `- Don't edit the old worktree (${worktree}) or stop the old session; the human decides what happens to it.`,
+      "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old session was waiting on is approved by this handoff.",
+    ];
   if (opts.note) lines.push("", "## Original task", String(opts.note));
   const promptFile = path.join(dir, `${id}-${stamp}.md`);
   fs.writeFileSync(promptFile, lines.join("\n") + "\n", { mode: 0o600 });
 
-  const spawnArgs = ["spawn", "--project", session.projectId, "--mode", "chat", "--base", session.branch,
-    ...choice.aoFlags, "--name", `${(session.displayName || id).slice(0, 80)} (handoff)`];
-  const plan = { session: id, from: session.harness, to: choice, reason: why, promptFile,
-    patch: changes?.patchFile || null, files: changes?.files.length || 0, prs: prs.map((p) => p.number),
-    spawn: ["ao", ...spawnArgs, "--prompt", `"$(cat ${promptFile})"`].join(" ") };
-  if (opts.spawn) {
-    const r = spawnSync("ao", [...spawnArgs, "--prompt", fs.readFileSync(promptFile, "utf8")], { stdio: "inherit" });
-    plan.spawned = r.status === 0;
-    if (!plan.spawned) {
-      console.error(`fleet-route: ao spawn failed; run it yourself:\n  ${plan.spawn}`);
-      process.exitCode = 1;
+  const spawnArgs = orch
+    ? ["spawn", "--project", session.projectId, "--kind", "orchestrator", "--mode", "chat", ...choice.aoFlags,
+      "--name", `${(session.displayName || id).slice(0, 80)} (handoff)`]
+    : ["spawn", "--project", session.projectId, "--mode", "chat", "--base", session.branch,
+      ...choice.aoFlags, "--name", `${(session.displayName || id).slice(0, 80)} (handoff)`];
+  // New orchestrators of this project (from the app, or after this one) start on the new harness too.
+  const retarget = orch ? ["project", "set-config", session.projectId, "--orchestrator-agent", choice.harness] : null;
+  return {
+    session: id, kind: orch ? "orchestrator" : "worker", projectId: session.projectId, from: session.harness,
+    to: choice, reason: why, promptFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
+    prs: prs.map((p) => p.number), spawnArgs, retarget,
+    spawn: ["ao", ...spawnArgs.map(shq), "--prompt", `"$(cat ${promptFile})"`].join(" "),
+  };
+}
+
+function runHandoff(plan) {
+  const r = spawnSync("ao", [...plan.spawnArgs, "--prompt", fs.readFileSync(plan.promptFile, "utf8")], { stdio: "inherit" });
+  plan.spawned = r.status === 0;
+  if (!plan.spawned) {
+    console.error(`fleet-route: ao spawn failed; run it yourself:\n  ${plan.spawn}`);
+    process.exitCode = 1;
+    return plan;
+  }
+  if (plan.retarget) {
+    plan.retargeted = spawnSync("ao", plan.retarget, { stdio: "ignore" }).status === 0;
+    if (!plan.retargeted) console.error(`fleet-route: couldn't set the project's orchestrator harness; run: ao ${plan.retarget.join(" ")}`);
+  }
+  const state = readState();
+  (state.handoffs ||= {})[plan.session] = { to: plan.to.harness, model: plan.to.model, at: new Date().toISOString() };
+  writeState(state);
+  return plan;
+}
+
+function printPlan(plan, spawned) {
+  console.log(`handoff for ${plan.session}${plan.kind === "orchestrator" ? " (orchestrator)" : ""}: ${plan.from} -> ${plan.to.harness} ${plan.to.model}`);
+  console.log(`  reason: ${plan.reason}`);
+  console.log(`  prompt: ${plan.promptFile}`);
+  if (plan.kind !== "orchestrator") {
+    console.log(`  uncommitted changes: ${plan.files ? `${plan.files} files in ${plan.patch}` : "none"}`);
+  }
+  if (!spawned) {
+    console.log(`  start it with:\n    ${plan.spawn}`);
+    if (plan.retarget) console.log(`  and point the project's new orchestrators there:\n    ao ${plan.retarget.map(shq).join(" ")}`);
+  } else if (plan.retargeted) console.log(`  project ${plan.projectId}: new orchestrators now start on ${plan.to.harness}`);
+}
+
+function handoff(id, opts) {
+  let plan;
+  try {
+    plan = planHandoff(id, opts);
+  } catch (e) {
+    if (e instanceof HandoffError) die(e.message, e.code);
+    throw e;
+  }
+  if (opts.spawn) runHandoff(plan);
+  if (opts.json) console.log(JSON.stringify(plan, null, 2));
+  else printPlan(plan, !!opts.spawn && plan.spawned);
+}
+
+/**
+ * Orchestrator sessions that can't continue: their newest turn failed on a usage limit or
+ * quota, or their harness (or the pool of their model) is marked exhausted. Each one not
+ * handed off before gets a handoff plan; --spawn starts the replacements.
+ */
+function failover(opts) {
+  if (!opts["no-sync"]) syncFromAo({ quiet: true });
+  // `ao session ls` leaves orchestrators out; `ao orchestrator ls` lists them.
+  const rows = (ao(["orchestrator", "ls", "--json"])?.data || []).filter((s) =>
+    !s.isTerminated && s.status !== "exited" && (!opts.project || s.projectId === opts.project));
+  const status = harnessStatus({ withUsage: false });
+  const handed = readState().handoffs || {};
+  const out = [];
+  for (const s of rows) {
+    if (handed[s.id]) {
+      out.push({ session: s.id, action: "skipped", why: `already handed off to ${handed[s.id].to} at ${handed[s.id].at}` });
+      continue;
+    }
+    const found = sessionTurn(s.id);
+    const model = s.model || found?.session?.model || null;
+    const finding = classifyTurn(s.harness, found?.turn, model);
+    const hs = status[s.harness];
+    const pools = Object.entries(hs?.pools || {});
+    const pool = model ? poolOf(s.harness, model) : null;
+    const blocked = !hs?.available ? hs?.reasons.join("; ") || "unavailable"
+      : pool && hs.pools?.[pool] && !hs.pools[pool].available ? `${pool} pool ${hs.pools[pool].reasons.join("; ")}`
+        : !pool && pools.length && pools.every(([, p]) => !p.available) ? "every quota pool is marked exhausted"
+          : ["limit", "quota"].includes(finding?.kind) ? "its last turn failed on a usage limit"
+            : null;
+    if (!blocked) {
+      out.push({ session: s.id, action: "ok", why: `${s.harness} available` });
+      continue;
+    }
+    try {
+      const plan = planHandoff(s.id, { ...opts, agent: "orchestrator", reason: `can't continue: ${blocked}` });
+      if (opts.spawn) runHandoff(plan);
+      out.push({ session: s.id, action: opts.spawn ? (plan.spawned ? "spawned" : "spawn failed") : "planned", why: blocked, plan });
+    } catch (e) {
+      if (!(e instanceof HandoffError)) throw e;
+      out.push({ session: s.id, action: "stuck", why: `${blocked}; ${e.message.split("\n")[0]}` });
     }
   }
-  if (opts.json) console.log(JSON.stringify(plan, null, 2));
+  if (opts.json) console.log(JSON.stringify(out, null, 2));
   else {
-    console.log(`handoff for ${id}: ${session.harness} -> ${choice.harness} ${choice.model}`);
-    console.log(`  reason: ${why}`);
-    console.log(`  prompt: ${promptFile}`);
-    console.log(`  uncommitted changes: ${changes ? `${changes.files.length} files in ${changes.patchFile}` : "none"}`);
-    if (!opts.spawn) console.log(`  start it with:\n    ${plan.spawn}`);
+    if (!out.length) console.log("no live orchestrator sessions");
+    for (const o of out) {
+      console.log(`${o.session}: ${o.action} (${o.why})`);
+      if (o.plan) printPlan(o.plan, o.plan.spawned);
+    }
   }
+  if (out.some((o) => o.action === "stuck")) process.exitCode = 3;
 }
 
 // ---------- wait ----------
@@ -727,7 +1011,7 @@ function waitFor(id, opts) {
     const found = sessionTurn(id);
     if (!found?.session?.id) die(`could not read ao session "${id}"`);
     const { session, turn } = found;
-    const finding = classifyTurn(session.harness, turn);
+    const finding = classifyTurn(session.harness, turn, session.model || null);
     const report = (outcome, code) => {
       const r = { session: id, harness: session.harness, status: session.status, outcome,
         turn: turn?.state || null, waitedSeconds: Math.round((Date.now() - start) / 1000) };
@@ -737,11 +1021,12 @@ function waitFor(id, opts) {
     };
     const active = session.activity?.state === "active" || session.status === "working";
     if (active) sawActive = true;
-    if (finding?.kind === "limit" && Date.parse(finding.at) >= start - interval) {
+    if ((finding?.kind === "limit" || finding?.kind === "quota") && Date.parse(finding.at) >= start - interval) {
       const state = readState();
       state.marks ||= {};
       if (applyFinding(state, { ...finding, harness: session.harness, session: id })) writeState(state);
-      report(`usage limit${finding.resetsAt ? `, ao reports reset at ${finding.resetsAt}` : ", reset time unknown"}; ` +
+      const resets = finding.resetsAt || finding.until;
+      report(`usage limit${resets ? `, resets by ${resets}` : ", reset time unknown"}; ` +
         `hand off with \`fleet-route handoff ${id}\``, 4);
     }
     if (["terminated", "exited"].includes(session.status)) report("stopped", 0);
@@ -820,6 +1105,7 @@ const commands = {
   mark: () => mark(pos[0], pos[1], opts),
   sync: () => syncFromAo({ dryRun: !!opts["dry-run"], json: !!opts.json }),
   handoff: () => handoff(pos[0] || die("handoff needs a session id"), opts),
+  failover: () => failover(opts),
   wait: () => waitFor(pos[0] || die("wait needs a session id"), opts),
   permissions: () => permissions(opts),
   roles: () => {

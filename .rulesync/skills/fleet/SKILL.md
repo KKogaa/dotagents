@@ -215,6 +215,7 @@ Top-level roles use flagship models tiered by effort (`developer` at `medium`,
 | `plan` | product-owner, tech-lead | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
 | `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
 | `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
+| `orchestrate` | the ao orchestrator session | Claude Code `sonnet` (low) | agy `gemini-4-neon-low`, Copilot `auto`, OpenCode flash, agy `claude-opus-5-5-low` |
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium) |
 | `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low` |
 
@@ -246,12 +247,17 @@ burn flagship reasoning tokens on routine checks.
 - `fleet-route usage` shows Claude Code tokens per model over the last 5h and 7d, ao
   workers included. Claude's plan limits only show in `/usage` inside Claude Code; until
   the human sets them in `fleet-models.json`, usage is reported but doesn't block.
-- Quota: ao records a structured usage limit (with the reset time it parsed) only for
-  Claude Code (and Codex) turns. `fleet-route pick` runs `fleet-route sync` first, which
-  marks those harnesses from it and clears the mark once a later turn on that harness
-  completes. agy, Copilot and OpenCode give ao no such signal: `sync` only lists a
-  failed turn that looks like a quota error as "suspected" and never marks it. When one
-  of them reports a quota error, mark it yourself:
+- Quota: `fleet-route pick` runs `fleet-route sync` first, which marks exhausted
+  harnesses from: the usage limit ao records on Claude Code (and Codex) turns; quota
+  errors on other harnesses' failed turns when the error pins the reset down ("Resets in
+  2h10m", or OpenCode/z.ai's "Usage limit reached for 5 hour", marked until that window's
+  end because its reset time names no zone); and agy's own logs
+  (`~/.gemini/antigravity-acp/log`), since agy stalls ("no ACP output for 15m") instead
+  of failing the turn. Quota-like errors with no reset from 2+ sessions on one harness
+  within an hour mark it with the reset unknown (circuit breaker), so new workers stop
+  landing on a dead plan. A later completed turn clears what `sync` marked; manual marks
+  are never touched. A single unexplained quota-like error is only "suspected". When a
+  harness reports a quota error `sync` can't read, mark it yourself:
   `fleet-route mark <harness> exhausted --until <reset as ISO with zone> --reason "<short summary, no secrets>"`
   (or `--for <duration>` when the error gives a duration). If the error states no reset,
   or no time zone for it, leave `--until`/`--for` off: the harness then stays
@@ -269,3 +275,14 @@ burn flagship reasoning tokens on routine checks.
   skips all of agy.
   Show the human the plan, then run it or pass `--spawn`. Leave the old session alone;
   the human decides whether to kill it.
+- The orchestrator runs out too. ao-setup gives each project's orchestrator the light
+  `orchestrate` role, whose first choice is a different quota from the developers'
+  first choice, and the orchestrator keeps a ledger at
+  `~/.local/state/dotagents/orchestrators/<project-id>.md` (goal, workers, the human's
+  decisions, pending gates, next step). When it stops, `fleet-route failover [--project
+  <id>]` finds orchestrators whose harness or pool is exhausted (or whose last turn hit
+  a limit) and plans one replacement each: a new `--kind orchestrator` session on the
+  next `orchestrate` candidate, whose prompt lists the project's live workers and points
+  at the ledger. `--spawn` starts it and sets the project's orchestrator harness to the
+  new one; `fleet-route handoff <orchestrator-id>` does the same for one session. Exit 3
+  means nowhere to go. Pending gates are never carried over as approved.
