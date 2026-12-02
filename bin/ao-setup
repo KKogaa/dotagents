@@ -11,9 +11,13 @@
 //
 // For each repo, apply:
 //   - registers it with `ao project add` if no ao project points at it;
-//   - sets the worker harness (--agent: by default fleet-route's pick for the `plan`
-//     role) and the orchestrator harness (--orchestrator-agent: by default its pick for
-//     the light `orchestrate` role, so the coordinator doesn't share the flagship quota);
+//   - sets the worker harness and model (--agent / --model: by default fleet-route's pick
+//     for the `implement` role, the developer's) and the orchestrator harness and model
+//     (--orchestrator-agent / --orchestrator-model: by default its pick for the light
+//     `orchestrate` role, so the coordinator doesn't share the flagship quota). The model
+//     and effort are stored per role in the project config (worker.agentConfig and
+//     orchestrator.agentConfig), so new, restarted and resumed sessions keep them; without
+//     one, agy falls back to its own default model (Gemini 4 Neon High);
 //   - sets the base branch for new worktrees (--base: "auto" picks develop when
 //     origin/develop exists and otherwise leaves ao's default; "keep" changes nothing);
 //   - writes the fleet routing block into the project's worker and orchestrator
@@ -21,7 +25,8 @@
 //     workspace, the block also names the workspace folder, because ao worktrees
 //     live outside it and its AGENTS.md / .claude config isn't found otherwise.
 //
-// Options: --agent <harness>  --orchestrator-agent <harness>  --base <auto|keep|branch>
+// Options: --agent <harness>  --model <auto|keep|model>  --orchestrator-agent <harness>
+//          --orchestrator-model <auto|keep|model>  --base <auto|keep|branch>
 //          --permission <mode|keep>  --dry-run  --json
 
 import { spawnSync } from "node:child_process";
@@ -38,7 +43,9 @@ const AGY_AGENTS_MD_LIMIT = 24000;
 
 const USAGE = `Usage:
   ao-setup check [PATH...] [--json]
-  ao-setup apply [PATH...] [--agent auto|<harness>] [--orchestrator-agent auto|<harness>] [--base auto|keep|<branch>] [--permission auto|keep|<mode>] [--dry-run]
+  ao-setup apply [PATH...] [--agent auto|<harness>] [--model auto|keep|<model>]
+                 [--orchestrator-agent auto|<harness>] [--orchestrator-model auto|keep|<model>]
+                 [--base auto|keep|<branch>] [--permission auto|keep|<mode>] [--dry-run]
 
 PATH is a git repo or a folder of git repos (default: current directory).`;
 
@@ -189,17 +196,61 @@ function projectsByPath() {
   return byPath;
 }
 
-function defaultAgent(role = "plan") {
+/** fleet-route's pick for a role: { harness, model, effort } (model/effort may be missing). */
+function routePick(role) {
   const r = run(path.join(ROOT, "bin", "fleet-route"), ["pick", role, "--json"], { allowFail: true });
   if (r) {
     try {
-      const picked = JSON.parse(r).harness;
-      if (picked) return picked;
+      const { harness, model, effort } = JSON.parse(r);
+      if (harness) return { harness, model, effort };
     } catch {
       /* fall through */
     }
   }
-  return "claude-code";
+  return { harness: "claude-code" };
+}
+
+/**
+ * The harness, model and effort one session kind should run with. `agentOpt` and `modelOpt`
+ * are the --agent/--model style options ("auto" or missing = fleet-route's pick). An explicit
+ * harness that differs from the pick gets no model from it (the pick's model may not exist
+ * there): pass --model too. `model: null` means leave the stored model alone ("keep").
+ */
+function target(role, agentOpt, modelOpt, current, currentHarness) {
+  const pick = routePick(role);
+  const harness = (!agentOpt || agentOpt === "auto") ? pick.harness : agentOpt;
+  if (modelOpt === "keep") return { harness, model: null };
+  if (modelOpt && modelOpt !== "auto") return { harness, model: modelOpt, effort: current?.effort };
+  if (harness !== pick.harness || !pick.model) {
+    // A stored model belongs to the old harness: clear it so the new one uses its default.
+    const clear = !!current?.model && !!currentHarness && currentHarness !== harness;
+    return { harness, model: null, clear };
+  }
+  return { harness, model: pick.model, effort: pick.effort };
+}
+
+/** "model (effort)" for reports. */
+function modelLabel(t) {
+  if (!t.model) return "harness default";
+  return t.effort ? `${t.model} (${t.effort})` : t.model;
+}
+
+/** True when the stored agentConfig differs from the wanted model/effort. */
+function modelDiffers(agentConfig, t) {
+  if (t.clear) return true;
+  if (!t.model) return false;
+  const cur = agentConfig || {};
+  return cur.model !== t.model || (cur.effort || undefined) !== (t.effort || undefined);
+}
+
+/** agentConfig with the wanted model and effort (effort removed when the pick has none). */
+function withModel(agentConfig, t) {
+  const next = { ...(agentConfig || {}) };
+  delete next.model;
+  delete next.effort;
+  if (t.model) next.model = t.model;
+  if (t.model && t.effort) next.effort = t.effort;
+  return next;
 }
 
 function hasWatchCue(projectId) {
@@ -227,15 +278,17 @@ function plan(repos, opts) {
   const status = aoJson(["status"]);
   if (status.state !== "ready") die(`the ao daemon is ${status.state || "not running"}: start the Agent Orchestrator app (ao start)`);
   const byPath = projectsByPath();
-  const agent = (!opts.agent || opts.agent === "auto") ? defaultAgent() : opts.agent;
-  const orchAgent = (!opts["orchestrator-agent"] || opts["orchestrator-agent"] === "auto")
-    ? defaultAgent("orchestrate") : opts["orchestrator-agent"];
   const baseOpt = opts.base || "auto";
   const permOpt = opts.permission || "auto";
 
   return repos.map(({ repo, workspace }) => {
     const project = byPath.get(fs.realpathSync(repo)) || null;
     const cfg = project?.config || {};
+    const worker = target("implement", opts.agent, opts.model, cfg.worker?.agentConfig, cfg.worker?.agent);
+    const orch = target("orchestrate", opts["orchestrator-agent"], opts["orchestrator-model"],
+      cfg.orchestrator?.agentConfig, cfg.orchestrator?.agent);
+    const agent = worker.harness;
+    const orchAgent = orch.harness;
     const base = baseOpt === "keep" ? null : baseOpt === "auto" ? autoBase(repo) : baseOpt;
     const permission = permOpt === "keep" ? null : permOpt;
     const workerRules = mergeRules(cfg.agentRules, fleetBlock("worker", workspace));
@@ -250,6 +303,10 @@ function plan(repos, opts) {
     if (!project) changes.push("register");
     if (!project || cfg.worker?.agent !== agent) changes.push(`worker agent -> ${agent}`);
     if (!project || cfg.orchestrator?.agent !== orchAgent) changes.push(`orchestrator agent -> ${orchAgent}`);
+    const workerModelChange = modelDiffers(cfg.worker?.agentConfig, worker);
+    const orchModelChange = modelDiffers(cfg.orchestrator?.agentConfig, orch);
+    if (workerModelChange) changes.push(`worker model -> ${modelLabel(worker)}`);
+    if (orchModelChange) changes.push(`orchestrator model -> ${modelLabel(orch)}`);
     if (base && (cfg.defaultBranch || project?.defaultBranch) !== base) changes.push(`base -> ${base}`);
     if (permission && cfg.agentConfig?.permissions !== permission) changes.push(`permission -> ${permission}`);
     if ((cfg.agentRules || "") !== workerRules) changes.push("worker fleet rules");
@@ -258,7 +315,8 @@ function plan(repos, opts) {
     return {
       repo, workspace, id: project?.id || null, registered: !!project,
       base: cfg.defaultBranch || project?.defaultBranch || null, wantBase: base,
-      permission, agent, orchAgent, workerRules, orchRules, cuePresent, warnings, changes,
+      permission, agent, orchAgent, worker, orch, workerModelChange, orchModelChange,
+      workerRules, orchRules, cuePresent, warnings, changes,
     };
   });
 }
@@ -276,6 +334,32 @@ function report(items, json) {
   }
   const todo = items.filter((i) => i.changes.length).length;
   console.log(`\n${items.length} repo(s), ${todo} to change.`);
+}
+
+/**
+ * Store the worker and orchestrator model/effort. `ao project set-config` has no per-role
+ * model flag (--model is project-wide, so a Gemini model would also reach a Claude Code
+ * orchestrator) and --config-json replaces the whole config, so read the config fresh, change
+ * only the two agentConfig entries and send all of it back. The config can hold env secrets:
+ * never print it or the arguments, even on failure.
+ */
+function setModels(id, it) {
+  const project = aoJson(["project", "get", id]).project;
+  const cfg = structuredClone(project?.config || {});
+  if (it.workerModelChange) {
+    cfg.worker = { ...(cfg.worker || {}), agent: it.agent };
+    cfg.worker.agentConfig = withModel(cfg.worker.agentConfig, it.worker);
+  }
+  if (it.orchModelChange) {
+    cfg.orchestrator = { ...(cfg.orchestrator || {}), agent: it.orchAgent };
+    cfg.orchestrator.agentConfig = withModel(cfg.orchestrator.agentConfig, it.orch);
+  }
+  const r = spawnSync("ao", ["project", "set-config", id, "--config-json", JSON.stringify(cfg), "--json"],
+    { encoding: "utf8" });
+  if (r.error || r.status !== 0) {
+    die(`ao project set-config ${id} --config-json <redacted> failed (exit ${r.status ?? r.error?.code}); `
+      + "the project's worker/orchestrator models were not changed");
+  }
 }
 
 function apply(items, opts) {
@@ -299,6 +383,7 @@ function apply(items, opts) {
     if (it.wantBase) args.push("--default-branch", it.wantBase);
     if (it.permission) args.push("--permission", it.permission);
     run("ao", args);
+    if (it.workerModelChange || it.orchModelChange) setModels(id, it);
     if (!it.cuePresent) {
       run("ao", ["cue", "create", "--project", id, "--name", WATCH_CUE_NAME, "--command", WATCH_CUE_CMD, "--json"],
         { allowFail: true });

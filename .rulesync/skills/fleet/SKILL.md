@@ -117,8 +117,11 @@ the agent you were given; don't spawn yourself again.
 
 - Setup: `~/.aiglobal/bin/ao-setup check <repo-or-workspace>` shows whether the repos
   are registered with the fleet rules; `ao-setup apply <repo-or-workspace>` registers
-  them, sets the base branch (develop when the repo has one) and writes the rules. It
-  is local and idempotent: run `apply` yourself when a repo isn't set up, and say so.
+  them, sets the base branch (develop when the repo has one), stores the worker's
+  harness and model from the `implement` role and the orchestrator's from `orchestrate`
+  (so restarted sessions keep them; without a stored model agy falls back to Neon High),
+  and writes the rules. It is local and idempotent: run `apply` yourself when a repo
+  isn't set up or `check` reports a model change, and say so.
 - **Parallel sessions (across repos and within a single repo):** `ao project ls` lists
   registered projects. Every `ao spawn` runs in its own isolated git worktree and
   branch, so the fleet can run multiple `developer` sessions in parallel both across
