@@ -287,12 +287,37 @@ function matchesIssueNum(text, num) {
   return new RegExp(`(?<!\\w)#${num}\\b`).test(s) || new RegExp(`(?:^|[/\\-_])${num}(?:$|[/\\-_])`).test(s);
 }
 
-function liveAoSessions() {
+function projectIdsForRepo(repo) {
+  const repoName = repo.split("/")[1]?.toLowerCase();
+  const r = spawnSync("ao", ["project", "ls", "--json"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status !== 0) return repoName ? new Set([repoName]) : null;
+  try {
+    const projects = JSON.parse(r.stdout || "{}").projects || [];
+    const ids = new Set();
+    for (const p of projects) {
+      const g = spawnSync("ao", ["project", "get", p.id, "--json"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
+      const proj = g.status === 0 ? JSON.parse(g.stdout || "{}").project : null;
+      const m = String(proj?.repo || "").match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+      const slug = m ? `${m[1]}/${m[2]}` : null;
+      if (slug && slug.toLowerCase() === repo.toLowerCase()) ids.add(p.id);
+      else if (!slug && p.id?.toLowerCase() === repoName) ids.add(p.id);
+    }
+    return ids;
+  } catch {
+    return repoName ? new Set([repoName]) : null;
+  }
+}
+
+function liveAoSessions(repo) {
   const r = spawnSync("ao", ["session", "ls", "--json"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
   if (r.error || r.status !== 0) return [];
   try {
     const parsed = JSON.parse(r.stdout || "{}");
-    return (parsed.data || []).filter((s) => !s.isTerminated && !["terminated", "exited"].includes(s.status));
+    const projectIds = projectIdsForRepo(repo);
+    return (parsed.data || []).filter((s) =>
+      !s.isTerminated &&
+      !["terminated", "exited"].includes(s.status) &&
+      (!projectIds || !s.projectId || projectIds.has(s.projectId)));
   } catch {
     return [];
   }
@@ -306,11 +331,10 @@ function cmdStale(repo, project, opts) {
     return;
   }
   const openPrs = gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "100",
-    "--json", "number,headRefName,title,body"], { json: true, allowFail: true }) || [];
-  const rawBranches = gh(["api", `repos/${repo}/branches?per_page=100`, "--paginate", "--jq", ".[].name"],
-    { allowFail: true }) || "";
+    "--json", "number,headRefName,title,body"], { json: true }) || [];
+  const rawBranches = gh(["api", `repos/${repo}/branches?per_page=100`, "--paginate", "--jq", ".[].name"]) || "";
   const branches = rawBranches.split("\n").map((b) => b.trim()).filter((b) => b && !["main", "master", "develop"].includes(b));
-  const sessions = liveAoSessions();
+  const sessions = liveAoSessions(repo);
 
   const stale = [];
   for (const it of inProgress) {
@@ -320,7 +344,7 @@ function cmdStale(repo, project, opts) {
     const hasBranch = branches.some((b) => new RegExp(`(?:^|[/\\-_])${it.number}(?:$|[/\\-_])`).test(b));
     if (hasBranch) continue;
     const hasSession = sessions.some((s) =>
-      matchesIssueNum(s.displayName, it.number) || matchesIssueNum(s.branch, it.number) || matchesIssueNum(s.id, it.number));
+      matchesIssueNum(s.displayName, it.number) || (!String(s.branch || "").startsWith("ao/") && matchesIssueNum(s.branch, it.number)));
     if (hasSession) continue;
     stale.push({
       number: it.number,

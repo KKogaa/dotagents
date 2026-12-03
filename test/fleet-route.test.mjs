@@ -583,3 +583,71 @@ test("cleanup uses active gh account for non-personal repos and cleans up review
   assert.ok(!t.ghCalls().some((c) => c.args[0] === "auth" && c.args[1] === "token"), "non-personal repo must not request KKogaa token");
   assert.ok(t.ghCalls().every((c) => !c.hasToken));
 });
+
+test("cleanup skips releasing board claims for handed-off or sibling-owned issues, and refuses to kill when commitsAhead is unknown", () => {
+  const projects = {
+    toktop: { id: "toktop", repo: "https://github.com/KKogaa/toktop.git", defaultBranch: "main" },
+  };
+  const boardItems = [19, 20].map((num) => ({
+    id: `ITEM_${num}`,
+    fieldValues: { nodes: [{ name: "In Progress", field: { name: "Status" } }] },
+    content: {
+      number: num, title: `Story ${num}`, url: `https://github.com/KKogaa/toktop/issues/${num}`,
+      state: "OPEN", body: "", repository: { nameWithOwner: "KKogaa/toktop" },
+      assignees: { nodes: [{ login: "KKogaa" }] }, labels: { nodes: [] },
+    },
+  }));
+  const t = setup([], {
+    projects,
+    gh: {
+      tokens: { KKogaa: SECRET },
+      boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }],
+      boardItems,
+      prs: [
+        { number: 201, state: "CLOSED", headRefName: "feat/30-unknown", headRefOid: "deadbeef", url: "https://github.com/KKogaa/toktop/pull/201" },
+      ],
+    },
+  });
+  worktreeWithCommit(t, "toktop", "w-handed", "ao/w-handed/root", { extraCommits: 0 });
+  worktreeWithCommit(t, "toktop", "w-dead-sib", "ao/w-dead-sib/root", { extraCommits: 0 });
+  const wtUnknown = path.join(t.home, ".ao", "data", "worktrees", "toktop", "w-unknown");
+  fs.mkdirSync(wtUnknown, { recursive: true });
+  const g = (...a) => assert.equal(spawnSync("git", ["-C", wtUnknown, ...a], { encoding: "utf8" }).status, 0);
+  g("init", "-q", "-b", "develop");
+  g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
+  g("checkout", "-q", "-b", "feat/30-unknown");
+  fs.writeFileSync(path.join(wtUnknown, "x.txt"), "x\n");
+  g("add", "x.txt");
+  g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "work");
+
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, handoffs: { "w-handed": { to: "claude-code", at: iso(-60e3) } } }));
+
+  t.write([
+    session("w-handed", "opencode", [], { projectId: "toktop", branch: "ao/w-handed/root", displayName: "toktop: #19 old", status: "exited", branchState: { commits: 0, unpushed: 0 } }),
+    session("w-dead-sib", "opencode", [], { projectId: "toktop", branch: "ao/w-dead-sib/root", displayName: "toktop: #20 dead", status: "exited", branchState: { commits: 0, unpushed: 0 } }),
+    session("w-live-sib", "agy", [okTurn()], { projectId: "toktop", branch: "feat/20-live", displayName: "toktop: #20 live", status: "working", activity: { state: "active" } }),
+    session("w-unknown", "agy", [okTurn()], { projectId: "toktop", branch: "feat/30-unknown", branchState: undefined }),
+  ]);
+
+  const r = t.run("cleanup", "--project", "toktop", "--kill", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.killed.sort(), ["w-dead-sib", "w-handed"]);
+  assert.deepEqual(res.released, [], "must not release handed-off or sibling-owned claims");
+  assert.deepEqual(res.skipped.map((s) => s.session), ["w-unknown"]);
+  assert.match(res.skipped[0].reasons[0], /cannot verify commits ahead/);
+});
+
+test("wait --first-turn does not mistake a cleared harness mark for a usage limit", () => {
+  const t = setup([
+    session("c-dead", "claude-code", [], { status: "exited" }),
+    session("c-ok", "claude-code", [okTurn(iso(-1e3))]),
+  ]);
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: { "claude-code": { until: null, at: iso(-60e3), source: "ao", session: "old" } } }));
+  const r = t.run("wait", "c-dead", "--first-turn");
+  assert.equal(r.code, 6, "cleared mark must not turn a dead spawn into exit 4");
+});

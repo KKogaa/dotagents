@@ -34,6 +34,7 @@ else if (a[0] === "api" && a[1] === "graphql") {
     { id: "OPT_DONE", name: "Done" },
   ] }] });
 } else if (a[0] === "pr" && a[1] === "list") {
+  if (fx.failPrList) process.exit(1);
   out(fx.openPrs || []);
 } else if (a[0] === "api" && a[1].includes("/branches")) {
   out((fx.branches || []).join("\\n") + "\\n");
@@ -50,6 +51,11 @@ const fx = JSON.parse(fs.readFileSync(process.env.FAKE_AO_FIXTURE, "utf8"));
 const a = process.argv.slice(2);
 if (a[0] === "session" && a[1] === "ls") {
   process.stdout.write(JSON.stringify({ data: fx.sessions || [] }));
+} else if (a[0] === "project" && a[1] === "ls") {
+  process.stdout.write(JSON.stringify({ projects: fx.projects || [{ id: "toktop" }, { id: "other" }] }));
+} else if (a[0] === "project" && a[1] === "get") {
+  const map = { toktop: { id: "toktop", repo: "https://github.com/KKogaa/toktop.git" }, other: { id: "other", repo: "https://github.com/KKogaa/other.git" } };
+  process.stdout.write(JSON.stringify({ project: map[a[2]] || { id: a[2] } }));
 } else process.exit(1);
 `;
 
@@ -70,7 +76,7 @@ function item(num, status, assignees = ["KKogaa"]) {
   };
 }
 
-function setup({ items, openPrs = [], branches = [], sessions = [] }) {
+function setup({ items, openPrs = [], branches = [], sessions = [], failPrList = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-test-"));
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
@@ -78,7 +84,7 @@ function setup({ items, openPrs = [], branches = [], sessions = [] }) {
   fs.writeFileSync(path.join(bin, "ao"), FAKE_AO, { mode: 0o755 });
   const ghFixture = path.join(dir, "gh.json");
   const aoFixture = path.join(dir, "ao.json");
-  fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, branches }));
+  fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, branches, failPrList }));
   fs.writeFileSync(aoFixture, JSON.stringify({ sessions }));
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
@@ -109,8 +115,10 @@ test("board stale finds only In Progress stories with no open PR, branch, or liv
     openPrs: [{ number: 50, headRefName: "feat/11-has-pr", title: "Has PR", body: "Closes #11" }],
     branches: ["main", "feat/12-has-branch"],
     sessions: [
-      { id: "toktop-1", displayName: "toktop: #13 active work", branch: "ao/toktop-1/root", status: "working", isTerminated: false },
-      { id: "toktop-2", displayName: "toktop: #19 dead spawn", branch: "ao/toktop-2/root", status: "exited", isTerminated: false },
+      { id: "toktop-1", projectId: "toktop", displayName: "toktop: #13 active work", branch: "ao/toktop-1/root", status: "working", isTerminated: false },
+      { id: "toktop-2", projectId: "toktop", displayName: "toktop: #19 dead spawn", branch: "ao/toktop-2/root", status: "exited", isTerminated: false },
+      { id: "toktop-19", projectId: "toktop", displayName: "toktop: unrelated task", branch: "ao/toktop-19/root", status: "working", isTerminated: false },
+      { id: "other-24", projectId: "other", displayName: "other: #24 unrelated repo", branch: "feat/24-other", status: "working", isTerminated: false },
     ],
   });
 
@@ -148,4 +156,14 @@ test("board stale --release unassigns and moves stale stories back to Todo", () 
   assert.ok(calls.some((c) => c[0] === "issue" && c[1] === "edit" && c[2] === "19" && c.includes("--remove-assignee")));
   assert.ok(calls.some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_19") && c.includes("OPT_TODO")));
   assert.ok(!calls.some((c) => c.includes("ITEM_11")));
+});
+
+test("board stale --release fails closed if gh pr list fails", () => {
+  const t = setup({
+    items: [item(11, "In Progress")],
+    failPrList: true,
+  });
+  const r = t.run("stale", "--repo", "KKogaa/toktop", "--release");
+  assert.equal(r.code, 1);
+  assert.ok(!t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit"));
 });
