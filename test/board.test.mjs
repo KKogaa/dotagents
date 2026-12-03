@@ -1,0 +1,169 @@
+// Regression tests for bin/board (focusing on `board stale`). Runs the real script
+// against fake `gh` and `ao` binaries on PATH in a throwaway directory.
+//   node --test test/board.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "board");
+
+const FAKE_GH = `#!/usr/bin/env node
+const fs = require("fs");
+const fx = JSON.parse(fs.readFileSync(process.env.FAKE_GH_FIXTURE, "utf8"));
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(a) + "\\n");
+const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
+if (a[0] === "api" && a[1] === "user") out((fx.user || "KKogaa") + "\\n");
+else if (a[0] === "api" && a[1] === "graphql") {
+  const q = a.find((x) => x.startsWith("query=")) || "";
+  if (q.includes("projectsV2")) {
+    out({ data: { repository: { projectsV2: { nodes: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }] } } } });
+  } else {
+    out({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fx.items } } } });
+  }
+} else if (a[0] === "project" && a[1] === "view") {
+  out({ id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board" });
+} else if (a[0] === "project" && a[1] === "field-list") {
+  out({ fields: [{ id: "FLD_S", name: "Status", options: [
+    { id: "OPT_TODO", name: "Todo" },
+    { id: "OPT_IP", name: "In Progress" },
+    { id: "OPT_DONE", name: "Done" },
+  ] }] });
+} else if (a[0] === "pr" && a[1] === "list") {
+  if (fx.failPrList) process.exit(1);
+  out(fx.openPrs || []);
+} else if (a[0] === "api" && a[1].includes("/branches")) {
+  out((fx.branches || []).join("\\n") + "\\n");
+} else if (a[0] === "issue" && a[1] === "edit") {
+  out("ok\\n");
+} else if (a[0] === "project" && a[1] === "item-edit") {
+  out("ok\\n");
+} else process.exit(1);
+`;
+
+const FAKE_AO = `#!/usr/bin/env node
+const fs = require("fs");
+const fx = JSON.parse(fs.readFileSync(process.env.FAKE_AO_FIXTURE, "utf8"));
+const a = process.argv.slice(2);
+if (a[0] === "session" && a[1] === "ls") {
+  process.stdout.write(JSON.stringify({ data: fx.sessions || [] }));
+} else if (a[0] === "project" && a[1] === "ls") {
+  process.stdout.write(JSON.stringify({ projects: fx.projects || [{ id: "toktop" }, { id: "other" }] }));
+} else if (a[0] === "project" && a[1] === "get") {
+  const map = { toktop: { id: "toktop", repo: "https://github.com/KKogaa/toktop.git" }, other: { id: "other", repo: "https://github.com/KKogaa/other.git" } };
+  process.stdout.write(JSON.stringify({ project: map[a[2]] || { id: a[2] } }));
+} else process.exit(1);
+`;
+
+function item(num, status, assignees = ["KKogaa"]) {
+  return {
+    id: `ITEM_${num}`,
+    fieldValues: { nodes: [{ name: status, field: { name: "Status" } }] },
+    content: {
+      number: num,
+      title: `Story ${num}`,
+      url: `https://github.com/KKogaa/toktop/issues/${num}`,
+      state: "OPEN",
+      body: "",
+      repository: { nameWithOwner: "KKogaa/toktop" },
+      assignees: { nodes: assignees.map((login) => ({ login })) },
+      labels: { nodes: [] },
+    },
+  };
+}
+
+function setup({ items, openPrs = [], branches = [], sessions = [], failPrList = false }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-test-"));
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "ao"), FAKE_AO, { mode: 0o755 });
+  const ghFixture = path.join(dir, "gh.json");
+  const aoFixture = path.join(dir, "ao.json");
+  fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, branches, failPrList }));
+  fs.writeFileSync(aoFixture, JSON.stringify({ sessions }));
+  const env = {
+    PATH: `${bin}:${process.env.PATH}`,
+    FAKE_GH_FIXTURE: ghFixture,
+    FAKE_GH_LOG: path.join(dir, "gh.log"),
+    FAKE_AO_FIXTURE: aoFixture,
+  };
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8" });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+  const ghCalls = () => fs.existsSync(env.FAKE_GH_LOG)
+    ? fs.readFileSync(env.FAKE_GH_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    : [];
+  return { run, ghCalls };
+}
+
+test("board stale finds only In Progress stories with no open PR, branch, or live ao session", () => {
+  const t = setup({
+    items: [
+      item(10, "Todo"),
+      item(11, "In Progress"),
+      item(12, "In Progress"),
+      item(13, "In Progress"),
+      item(19, "In Progress"),
+      item(24, "In Progress"),
+    ],
+    openPrs: [{ number: 50, headRefName: "feat/11-has-pr", title: "Has PR", body: "Closes #11" }],
+    branches: ["main", "feat/12-has-branch"],
+    sessions: [
+      { id: "toktop-1", projectId: "toktop", displayName: "toktop: #13 active work", branch: "ao/toktop-1/root", status: "working", isTerminated: false },
+      { id: "toktop-2", projectId: "toktop", displayName: "toktop: #19 dead spawn", branch: "ao/toktop-2/root", status: "exited", isTerminated: false },
+      { id: "toktop-19", projectId: "toktop", displayName: "toktop: unrelated task", branch: "ao/toktop-19/root", status: "working", isTerminated: false },
+      { id: "other-24", projectId: "other", displayName: "other: #24 unrelated repo", branch: "feat/24-other", status: "working", isTerminated: false },
+    ],
+  });
+
+  const r = t.run("stale", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.stale.map((s) => s.number), [19, 24]);
+  assert.deepEqual(res.stale.map((s) => s.fix), ["board release 19", "board release 24"]);
+  assert.deepEqual(res.released, []);
+
+  const text = t.run("stale", "--repo", "KKogaa/toktop");
+  assert.equal(text.code, 0, text.err);
+  assert.match(text.out, /#19.*board release 19/);
+  assert.match(text.out, /#24.*board release 24/);
+});
+
+test("board stale --release unassigns and moves stale stories back to Todo", () => {
+  const t = setup({
+    items: [
+      item(11, "In Progress"),
+      item(19, "In Progress"),
+    ],
+    openPrs: [{ number: 50, headRefName: "feat/11-ok", title: "OK", body: "" }],
+    branches: ["main"],
+    sessions: [],
+  });
+
+  const r = t.run("stale", "--repo", "KKogaa/toktop", "--release", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.stale.map((s) => s.number), [19]);
+  assert.deepEqual(res.released, [{ number: 19, status: "Todo" }]);
+
+  const calls = t.ghCalls();
+  assert.ok(calls.some((c) => c[0] === "issue" && c[1] === "edit" && c[2] === "19" && c.includes("--remove-assignee")));
+  assert.ok(calls.some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_19") && c.includes("OPT_TODO")));
+  assert.ok(!calls.some((c) => c.includes("ITEM_11")));
+});
+
+test("board stale --release fails closed if gh pr list fails", () => {
+  const t = setup({
+    items: [item(11, "In Progress")],
+    failPrList: true,
+  });
+  const r = t.run("stale", "--repo", "KKogaa/toktop", "--release");
+  assert.equal(r.code, 1);
+  assert.ok(!t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit"));
+});

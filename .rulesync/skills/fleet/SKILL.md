@@ -28,7 +28,7 @@ don't substitute another workflow for it.
 | A rough idea, "explore this", a new epic, "create the backlog" | `product-owner` | Runs `product-explorer` subagents for discovery, then writes epics and stories on a GitHub Project after the human approves. |
 | A new project: stack, ADRs, repo setup, walking skeleton, CI, AGENTS.md; or one technical decision that needs an ADR | `tech-lead` | Run after `product-owner` for a new product. |
 | Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
-| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Delegates to CIX's `inic-pr-review` (`cix-pr-reviewer` + `cix-pr-verifier`) for non-personal projects, and runs the built-in generic review (`review-verifier`) for personal projects (`origin` owned by `KKogaa`). Posts to the PR only after the human confirms. In non-personal projects, passing review **never** merges the PR into `develop` — merging always stays with the human. |
+| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Delegates to CIX's `inic-pr-review` (`cix-pr-reviewer` + `cix-pr-verifier`) for non-personal projects, and runs the built-in generic review (`review-verifier`) for personal projects (`origin` owned by `KKogaa`). Posts to the PR only after the human confirms; read-only (never approves or merges itself). Passing unlocks auto-merge in personal projects; in non-personal projects, Done = PR to `develop` created and merging stays with the human. |
 
 The order for a new product is product-owner → tech-lead → developer (running ready
 independent stories in parallel when safe, each verified by `reviewer` before Done). For greenfield design and architectural
@@ -126,10 +126,14 @@ the agent you were given; don't spawn yourself again.
   registered projects. Every `ao spawn` runs in its own isolated git worktree and
   branch, so the fleet can run multiple `developer` sessions in parallel both across
   repos **and within the same repo** when stories are safely independent:
-  1. **Identify ready independent stories:** run `~/.aiglobal/bin/board ready` to list
-     open, unassigned stories whose `dependsOn` prerequisites are already closed/merged
-     (`backlog plan <file>` shows the same as parallel waves before issues exist). One
-     worker per story; read each story's notes for its owned boundaries and contracts.
+  1. **Clear stale claims and identify ready independent stories:** before planning a
+     wave, run `~/.aiglobal/bin/board stale` (or `--release`) to find In Progress
+     stories left behind by dead spawns (no open PR, no remote branch matching the
+     issue number, and no live ao session) and release them. Then run
+     `~/.aiglobal/bin/board ready` to list open, unassigned stories whose `dependsOn`
+     prerequisites are already closed/merged (`backlog plan <file>` shows the same as
+     parallel waves before issues exist). One worker per story; read each story's
+     notes for its owned boundaries and contracts.
   2. **Check parallel safety before fanning out in one repo:** run stories in parallel
      only when they have no unresolved `dependsOn` between them, have disjoint
      file/module ownership (or at most agreed additive hooks), and do not compete on
@@ -163,6 +167,29 @@ the agent you were given; don't spawn yourself again.
   ```
 
   Write long prompts to a file and pass `--prompt "$(cat <file>)"`.
+- **Spawn check (required after every `ao spawn`):** run
+  `fleet-route wait <id> --first-turn [--timeout 3m]` to confirm the worker actually
+  took its first turn. If it exits non-zero (dead spawn or quota error; quota errors
+  automatically run `fleet-route` mark/sync), release any board claim
+  (`board release <issue>`) and move the task with `fleet-route handoff <id>`.
+- **Merge policy (by profile):**
+  - **Personal projects (`origin` owner `KKogaa`):** auto-merge. Once a PR passes the
+    reviewer gate (`Ready to merge`, 0 unresolved Blocker/Important), CI is green, and
+    it is mergeable, squash-merge it with the `KKogaa` account
+    (`GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch`)
+    and clean up the session. In multi-worker runs the orchestrator merges in a
+    conflict-safe order (if a sibling PR then conflicts, send it back to its worker to
+    rebase and re-verify, then merge); when run standalone, `developer` merges it.
+  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = the PR into `develop`
+    is created and passes the reviewer gate. **Never merge** — merging stays with the
+    human. Move the story to Done at that point.
+- **Session cleanup:** after PRs merge/close or a wave ends, run
+  `fleet-route cleanup [--project <id>]` (dry-run) and `fleet-route cleanup --kill`
+  to terminate finished sessions (merged/closed PR resolved via `gh` with the repo
+  profile's account, dead spawns with no commits/PR, and idle/done reviewer sessions)
+  and release stale board claims on dead spawns. `--kill` verifies no uncommitted
+  tracked changes and that HEAD matches the merged PR's `headRefOid` (or 0 commits
+  ahead of base) before killing.
 - ao worktrees live outside the workspace folder (under `~/.ao/data/worktrees/`), so
   workspace-level config isn't found by walking parent directories. `ao-setup` writes
   the workspace path into each project's rules; still name any file the task depends on

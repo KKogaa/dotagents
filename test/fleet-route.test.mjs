@@ -27,7 +27,8 @@ else if (a[0] === "session" && a[1] === "get") {
   if (!s) process.exit(1);
   const { turns, prs, ...session } = s;
   out({ session, transcript: { turns: turns || [] } });
-} else if (a[0] === "project" && a[1] === "get") out({ project: { config: fx.projectConfig } });
+} else if (a[0] === "project" && a[1] === "get") out({ project: (fx.projects && fx.projects[a[2]]) || { id: a[2], config: fx.projectConfig } });
+else if (a[0] === "session" && a[1] === "kill") out("killed\\n");
 else if (a[0] === "spawn") out("spawned\\n");
 else if (a[0] === "project" && a[1] === "set-config") out("ok\\n");
 else process.exit(1);
@@ -49,29 +50,73 @@ function session(id, harness, turns, extra = {}) {
   };
 }
 
-function setup(sessions, { copilotUsers = [], projectConfig = {} } = {}) {
+const FAKE_GH = `#!/usr/bin/env node
+const fs = require("fs");
+const fx = JSON.parse(fs.readFileSync(process.env.FAKE_GH_FIXTURE, "utf8"));
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args: a, hasToken: !!process.env.GH_TOKEN }) + "\\n");
+const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
+if (a[0] === "auth" && a[1] === "token") {
+  const u = a[a.indexOf("-u") + 1];
+  if (fx.tokens && fx.tokens[u]) out(fx.tokens[u] + "\\n");
+  else process.exit(1);
+} else if (a[0] === "pr" && a[1] === "view") {
+  const num = Number(a[2]);
+  const pr = (fx.prs || []).find((p) => p.number === num);
+  if (!pr) process.exit(1);
+  out(pr);
+} else if (a[0] === "pr" && a[1] === "list") {
+  const head = a.includes("--head") ? a[a.indexOf("--head") + 1] : null;
+  const list = (fx.prs || []).filter((p) => !head || p.headRefName === head);
+  out(list);
+} else if (a[0] === "api" && a[1] === "user") {
+  out((fx.user || "KKogaa") + "\\n");
+} else if (a[0] === "api" && a[1] === "graphql") {
+  const q = a.find((x) => x.startsWith("query=")) || "";
+  if (q.includes("projectsV2")) {
+    out({ data: { repository: { projectsV2: { nodes: fx.boardProjects || [] } } } });
+  } else {
+    out({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fx.boardItems || [] } } } });
+  }
+} else if (a[0] === "project" && a[1] === "view") {
+  out({ id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board" });
+} else if (a[0] === "project" && a[1] === "field-list") {
+  out({ fields: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] });
+} else if (a[0] === "project" && a[1] === "item-edit") {
+  out("ok\\n");
+} else if (a[0] === "issue" && a[1] === "edit") {
+  out("ok\\n");
+} else process.exit(1);
+`;
+
+function setup(sessions, { copilotUsers = [], projectConfig = {}, projects = {}, gh = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-route-test-"));
   const bin = path.join(dir, "bin");
   const home = path.join(dir, "home");
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, ".copilot"), { recursive: true });
   fs.writeFileSync(path.join(bin, "ao"), FAKE_AO, { mode: 0o755 });
+  if (gh) fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
   fs.writeFileSync(path.join(home, ".copilot", "config.json"),
     JSON.stringify({ loggedInUsers: copilotUsers, authTokens: { "github.com:x": SECRET } }));
   const fixture = path.join(dir, "fixture.json");
-  const write = (s) => fs.writeFileSync(fixture, JSON.stringify({ agents: AGENTS, sessions: s, projectConfig }));
+  const ghFixture = path.join(dir, "gh-fixture.json");
+  const write = (s) => fs.writeFileSync(fixture, JSON.stringify({ agents: AGENTS, sessions: s, projectConfig, projects }));
   write(sessions);
+  if (gh) fs.writeFileSync(ghFixture, JSON.stringify(gh));
   const env = {
     PATH: `${bin}:${process.env.PATH}`, HOME: home, XDG_STATE_HOME: path.join(dir, "state"),
     FAKE_AO_FIXTURE: fixture, FAKE_AO_LOG: path.join(dir, "ao.log"),
+    FAKE_GH_FIXTURE: ghFixture, FAKE_GH_LOG: path.join(dir, "gh.log"),
   };
   const run = (...args) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8" });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const state = () => JSON.parse(fs.readFileSync(path.join(dir, "state", "dotagents", "fleet-route.json"), "utf8"));
-  const aoCalls = () => fs.readFileSync(env.FAKE_AO_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  return { dir, home, run, state, write, aoCalls };
+  const aoCalls = () => fs.existsSync(env.FAKE_AO_LOG) ? fs.readFileSync(env.FAKE_AO_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  const ghCalls = () => fs.existsSync(env.FAKE_GH_LOG) ? fs.readFileSync(env.FAKE_GH_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  return { dir, home, run, state, write, aoCalls, ghCalls };
 }
 
 const limitTurn = (resetsAt, at = iso(-30e3)) =>
@@ -384,4 +429,225 @@ test("failover replaces only orchestrators that can't continue, and only once", 
   const r = stuck.run("failover", "--json", "--no-sync");
   assert.equal(r.code, 3);
   assert.equal(JSON.parse(r.out)[0].action, "stuck");
+});
+
+test("wait --first-turn checks that a freshly spawned worker took a turn and marks quota errors", () => {
+  const ok = setup([session("w1", "agy", [okTurn()])]);
+  assert.equal(ok.run("wait", "w1", "--first-turn").code, 0);
+
+  const dead = setup([session("w2", "opencode", [], { status: "exited" })]);
+  assert.equal(dead.run("wait", "w2", "--first-turn").code, 6);
+
+  const neverStarted = setup([session("w3", "opencode", [], { status: "idle" })]);
+  assert.equal(neverStarted.run("wait", "w3", "--first-turn", "--timeout", "2s").code, 5);
+
+  const at = iso(-10e3);
+  const msg = `Usage limit reached for 5 hour. Your limit will reset at 2026-12-01 15:00:39 ${SECRET}`;
+  const quota = setup([session("w4", "opencode", [failed(msg, at)], { model: "zai-coding-plan/glm-5.3" })]);
+  const qr = quota.run("wait", "w4", "--first-turn");
+  assert.equal(qr.code, 4);
+  assert.ok(!qr.out.includes(SECRET) && !qr.err.includes(SECRET));
+  assert.equal(quota.state().marks.opencode.source, "ao-error");
+});
+
+function worktreeWithCommit(t, projectId, id, branch, { extraCommits = 1, dirtyTracked = false } = {}) {
+  const wt = path.join(t.home, ".ao", "data", "worktrees", projectId, id);
+  fs.mkdirSync(wt, { recursive: true });
+  const g = (...a) => {
+    const r = spawnSync("git", ["-C", wt, ...a], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  g("init", "-q", "-b", "main");
+  g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
+  if (branch !== "main") g("checkout", "-q", "-b", branch);
+  for (let i = 0; i < extraCommits; i++) {
+    fs.writeFileSync(path.join(wt, `f${i}.txt`), `v${i}\n`);
+    g("add", `f${i}.txt`);
+    g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", `c${i}`);
+  }
+  const headOid = g("rev-parse", "HEAD");
+  if (dirtyTracked) fs.writeFileSync(path.join(wt, "f0.txt"), "dirty\n");
+  return { wt, headOid };
+}
+
+test("cleanup resolves personal PRs via KKogaa token, dry-runs by default, and --kill enforces safety checks and releases dead-spawn claims", () => {
+  const projects = {
+    toktop: { id: "toktop", repo: "https://github.com/KKogaa/toktop.git", defaultBranch: "main" },
+  };
+  const boardItems = [{
+    id: "ITEM_19",
+    fieldValues: { nodes: [{ name: "In Progress", field: { name: "Status" } }] },
+    content: {
+      number: 19, title: "Dead spawn story", url: "https://github.com/KKogaa/toktop/issues/19",
+      state: "OPEN", body: "", repository: { nameWithOwner: "KKogaa/toktop" },
+      assignees: { nodes: [{ login: "KKogaa" }] }, labels: { nodes: [] },
+    },
+  }];
+
+  const t = setup([], {
+    projects,
+    gh: {
+      tokens: { KKogaa: SECRET },
+      prs: [],
+      boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }],
+      boardItems,
+    },
+  });
+
+  const cleanMerged = worktreeWithCommit(t, "toktop", "w-merged", "feat/1-done");
+  const dirtyMerged = worktreeWithCommit(t, "toktop", "w-dirty", "feat/2-dirty", { dirtyTracked: true });
+  const divergedMerged = worktreeWithCommit(t, "toktop", "w-diverged", "feat/3-div", { extraCommits: 2 });
+  worktreeWithCommit(t, "toktop", "w-dead", "ao/w-dead/root", { extraCommits: 0 });
+  worktreeWithCommit(t, "toktop", "w-open", "feat/4-open", { extraCommits: 1 });
+  worktreeWithCommit(t, "toktop", "r-idle", "ao/r-idle/root", { extraCommits: 0 });
+  worktreeWithCommit(t, "toktop", "r-fresh", "ao/r-fresh/root", { extraCommits: 0 });
+
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }],
+    boardItems,
+    prs: [
+      { number: 101, state: "MERGED", headRefName: "feat/1-done", headRefOid: cleanMerged.headOid, url: "https://github.com/KKogaa/toktop/pull/101" },
+      { number: 102, state: "MERGED", headRefName: "feat/2-dirty", headRefOid: dirtyMerged.headOid, url: "https://github.com/KKogaa/toktop/pull/102" },
+      { number: 103, state: "MERGED", headRefName: "feat/3-div", headRefOid: "0000000000000000000000000000000000000000", url: "https://github.com/KKogaa/toktop/pull/103" },
+      { number: 104, state: "OPEN", headRefName: "feat/4-open", headRefOid: "1111111111111111111111111111111111111111", url: "https://github.com/KKogaa/toktop/pull/104" },
+    ],
+  }));
+
+  t.write([
+    session("w-merged", "agy", [okTurn()], { projectId: "toktop", branch: "feat/1-done", prs: [] }),
+    session("w-dirty", "agy", [okTurn()], { projectId: "toktop", branch: "feat/2-dirty", prs: [] }),
+    session("w-diverged", "agy", [okTurn()], { projectId: "toktop", branch: "feat/3-div", prs: [] }),
+    session("w-dead", "opencode", [], { projectId: "toktop", branch: "ao/w-dead/root", displayName: "toktop: #19 dead", status: "exited", branchState: { commits: 0, unpushed: 0 } }),
+    session("w-open", "agy", [okTurn()], { projectId: "toktop", branch: "feat/4-open", prs: [] }),
+    session("r-idle", "agy", [okTurn(iso(-4 * 3600e3))], {
+      projectId: "toktop", branch: "ao/r-idle/root", displayName: "toktop: review #104",
+      activity: { state: "idle", lastActivityAt: iso(-3 * 3600e3) }, lastActivityAt: iso(-3 * 3600e3),
+      branchState: { commits: 0, unpushed: 0 },
+    }),
+    session("r-fresh", "agy", [okTurn(iso(-10e3))], {
+      projectId: "toktop", branch: "ao/r-fresh/root", displayName: "toktop: review #104",
+      activity: { state: "idle", lastActivityAt: iso(-10e3) }, lastActivityAt: iso(-10e3),
+      branchState: { commits: 0, unpushed: 0 },
+    }),
+  ]);
+
+  const dry = t.run("cleanup", "--project", "toktop", "--json");
+  assert.equal(dry.code, 0, dry.err);
+  assert.ok(!dry.out.includes(SECRET) && !dry.err.includes(SECRET));
+  const dryRes = JSON.parse(dry.out);
+  assert.equal(dryRes.dryRun, true);
+  assert.deepEqual(dryRes.candidates.map((c) => c.session).sort(), ["r-idle", "w-dead", "w-dirty", "w-diverged", "w-merged"]);
+  assert.equal(dryRes.killed.length, 0);
+  assert.ok(!t.aoCalls().some((a) => a[0] === "session" && a[1] === "kill"));
+  assert.ok(t.ghCalls().some((c) => c.args[0] === "pr" && c.hasToken === true), "personal repo must use KKogaa GH_TOKEN");
+
+  const runKill = t.run("cleanup", "--project", "toktop", "--kill", "--json");
+  assert.equal(runKill.code, 0, runKill.err);
+  assert.ok(!runKill.out.includes(SECRET) && !runKill.err.includes(SECRET));
+  const killRes = JSON.parse(runKill.out);
+  assert.deepEqual(killRes.killed.sort(), ["r-idle", "w-dead", "w-merged"]);
+  assert.deepEqual(killRes.skipped.map((s) => s.session).sort(), ["w-dirty", "w-diverged"]);
+  assert.match(killRes.skipped.find((s) => s.session === "w-dirty").reasons[0], /uncommitted tracked changes/);
+  assert.match(killRes.skipped.find((s) => s.session === "w-diverged").reasons[0], /headRefOid/);
+  assert.deepEqual(killRes.released, [{ repo: "KKogaa/toktop", issue: 19, session: "w-dead" }]);
+});
+
+test("cleanup uses active gh account for non-personal repos and cleans up reviewer sessions whose PR merged", () => {
+  const projects = {
+    cwap: { id: "cwap", repo: "https://github.com/CIX-SOFTWARE-LABS/cwap-svc.git", defaultBranch: "develop" },
+  };
+  const t = setup([], {
+    projects,
+    gh: {
+      tokens: { KKogaa: SECRET },
+      prs: [
+        { number: 42, state: "MERGED", headRefName: "feature/42-x", headRefOid: "abc", url: "https://github.com/CIX-SOFTWARE-LABS/cwap-svc/pull/42" },
+      ],
+    },
+  });
+  worktreeWithCommit(t, "cwap", "r-merged", "ao/r-merged/root", { extraCommits: 0 });
+  t.write([
+    session("r-merged", "agy", [okTurn(iso(-60e3))], {
+      projectId: "cwap", branch: "ao/r-merged/root", displayName: "cwap: review #42",
+      activity: { state: "idle", lastActivityAt: iso(-60e3) }, lastActivityAt: iso(-60e3),
+      branchState: { commits: 0, unpushed: 0 },
+    }),
+  ]);
+  const r = t.run("cleanup", "--project", "cwap", "--kill", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.killed, ["r-merged"]);
+  assert.equal(res.candidates[0].reason, "reviewer-pr-merged");
+  assert.ok(!t.ghCalls().some((c) => c.args[0] === "auth" && c.args[1] === "token"), "non-personal repo must not request KKogaa token");
+  assert.ok(t.ghCalls().every((c) => !c.hasToken));
+});
+
+test("cleanup skips releasing board claims for handed-off or sibling-owned issues, and refuses to kill when commitsAhead is unknown", () => {
+  const projects = {
+    toktop: { id: "toktop", repo: "https://github.com/KKogaa/toktop.git", defaultBranch: "main" },
+  };
+  const boardItems = [19, 20].map((num) => ({
+    id: `ITEM_${num}`,
+    fieldValues: { nodes: [{ name: "In Progress", field: { name: "Status" } }] },
+    content: {
+      number: num, title: `Story ${num}`, url: `https://github.com/KKogaa/toktop/issues/${num}`,
+      state: "OPEN", body: "", repository: { nameWithOwner: "KKogaa/toktop" },
+      assignees: { nodes: [{ login: "KKogaa" }] }, labels: { nodes: [] },
+    },
+  }));
+  const t = setup([], {
+    projects,
+    gh: {
+      tokens: { KKogaa: SECRET },
+      boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }],
+      boardItems,
+      prs: [
+        { number: 201, state: "CLOSED", headRefName: "feat/30-unknown", headRefOid: "deadbeef", url: "https://github.com/KKogaa/toktop/pull/201" },
+      ],
+    },
+  });
+  worktreeWithCommit(t, "toktop", "w-handed", "ao/w-handed/root", { extraCommits: 0 });
+  worktreeWithCommit(t, "toktop", "w-dead-sib", "ao/w-dead-sib/root", { extraCommits: 0 });
+  const wtUnknown = path.join(t.home, ".ao", "data", "worktrees", "toktop", "w-unknown");
+  fs.mkdirSync(wtUnknown, { recursive: true });
+  const g = (...a) => assert.equal(spawnSync("git", ["-C", wtUnknown, ...a], { encoding: "utf8" }).status, 0);
+  g("init", "-q", "-b", "develop");
+  g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
+  g("checkout", "-q", "-b", "feat/30-unknown");
+  fs.writeFileSync(path.join(wtUnknown, "x.txt"), "x\n");
+  g("add", "x.txt");
+  g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "work");
+
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, handoffs: { "w-handed": { to: "claude-code", at: iso(-60e3) } } }));
+
+  t.write([
+    session("w-handed", "opencode", [], { projectId: "toktop", branch: "ao/w-handed/root", displayName: "toktop: #19 old", status: "exited", branchState: { commits: 0, unpushed: 0 } }),
+    session("w-dead-sib", "opencode", [], { projectId: "toktop", branch: "ao/w-dead-sib/root", displayName: "toktop: #20 dead", status: "exited", branchState: { commits: 0, unpushed: 0 } }),
+    session("w-live-sib", "agy", [okTurn()], { projectId: "toktop", branch: "feat/20-live", displayName: "toktop: #20 live", status: "working", activity: { state: "active" } }),
+    session("w-unknown", "agy", [okTurn()], { projectId: "toktop", branch: "feat/30-unknown", branchState: undefined }),
+  ]);
+
+  const r = t.run("cleanup", "--project", "toktop", "--kill", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.killed.sort(), ["w-dead-sib", "w-handed"]);
+  assert.deepEqual(res.released, [], "must not release handed-off or sibling-owned claims");
+  assert.deepEqual(res.skipped.map((s) => s.session), ["w-unknown"]);
+  assert.match(res.skipped[0].reasons[0], /cannot verify commits ahead/);
+});
+
+test("wait --first-turn does not mistake a cleared harness mark for a usage limit", () => {
+  const t = setup([
+    session("c-dead", "claude-code", [], { status: "exited" }),
+    session("c-ok", "claude-code", [okTurn(iso(-1e3))]),
+  ]);
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: { "claude-code": { until: null, at: iso(-60e3), source: "ao", session: "old" } } }));
+  const r = t.run("wait", "c-dead", "--first-turn");
+  assert.equal(r.code, 6, "cleared mark must not turn a dead spawn into exit 4");
 });

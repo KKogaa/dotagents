@@ -22,3 +22,13 @@ The remote's default branch (`master` or `main`). Personal repos often deploy on
 - Base: the default branch. Normal (not draft) PRs.
 - Body sections: **Summary**, **Changes**, **Verification** (verifier table), **Review** (verdict and nits), **Deployment notes**.
 - When working from an issue: branch `<type>/<issue-number>-<slug>`, and `Closes #<n>` at the end of **Summary**. Personal PRs target the default branch, so the issue closes automatically on merge.
+
+## Merge policy
+
+- **Auto-merge:** once a PR passes the reviewer gate (`Ready to merge`, 0 unresolved Blocker/Important), CI is green, and it is mergeable, squash-merge it with the `KKogaa` account, delete the branch, and clean up the session:
+  ```bash
+  GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch
+  ~/.aiglobal/bin/fleet-route cleanup --kill
+  ```
+- **Who merges:** the orchestrator in multi-worker `ao` runs (merging in a conflict-safe order; if a sibling PR conflicts after a merge, send it back to its worker to rebase and re-verify, then merge), or the `developer` agent when run standalone.
+- All other gates (verification, push confirmation, reviewer) remain mandatory before merging.

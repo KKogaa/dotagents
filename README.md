@@ -178,6 +178,7 @@ bin/board next                  # next ready story: P0 first, smallest first, de
 bin/board claim 12              # assign yourself, move to In Progress
 bin/board move 12 in-review
 bin/board release 12            # give it back
+bin/board stale [--release]     # In Progress stories with no PR, branch, or live ao session
 bin/board status
 ```
 
@@ -255,6 +256,8 @@ fleet-route usage                          # Claude Code tokens per model, last 
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from ao turns, agy logs, repeated errors
 fleet-route failover --spawn               # replace orchestrators whose harness ran out
+fleet-route wait <id> --first-turn         # confirm a spawned worker took its first turn
+fleet-route cleanup [--kill]               # list (or safely kill) finished ao sessions
 ```
 
 `sync` (run by every `pick`) marks a harness from the limits ao records for Claude

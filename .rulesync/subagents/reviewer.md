@@ -70,8 +70,13 @@ the single gate for both non-personal and personal projects:
     `~/.aiglobal/bin/board move <issue> done` (prefix with `GH_TOKEN=$(gh auth token -u KKogaa)`
     in personal projects).
   - Return the report and clearly mark the gate as **VERIFIED — READY FOR DONE**.
-  - **Non-personal projects:** passing this gate **never merges the PR into `develop`**
-    (or any base branch). Leave the PR open for human review and merging.
+  - **Personal projects (`origin` owned by `KKogaa`):** passing this gate (with green
+    CI and mergeable PR) unlocks auto-merge: the orchestrator (or standalone
+    `developer`) squash-merges with `KKogaa`, deletes the branch, and cleans up the
+    session. The read-only `reviewer` never merges itself.
+  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
+    created and passing this gate. Passing this gate **never merges the PR into
+    `develop`** (or any base branch); leave the PR open for human review and merging.
 - **Fail** — verdict is **Listo tras corregir los bloqueantes** / **Ready once the
   blockers are fixed**, **Requiere discusión** / **Needs discussion**, or CI is red:
   - Do **not** move the card to Done. When a linked issue is on a GitHub Project,

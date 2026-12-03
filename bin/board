@@ -9,6 +9,7 @@
 //   board claim <issue>               assign yourself, move to In Progress
 //   board move <issue> <status>       todo | in-progress | in-review | done | <name>
 //   board release <issue>             unassign yourself, move back to Todo
+//   board stale [--release]           In Progress stories with no open PR, branch, or live ao session
 //
 // Options: --repo owner/name (default: the current repo), --project owner/number
 // (default: the one Project linked to the repo), --json.
@@ -59,7 +60,7 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "--force") opts[a.slice(2)] = true;
+    if (a === "--json" || a === "--force" || a === "--release") opts[a.slice(2)] = true;
     else if (a.startsWith("--")) opts[a.slice(2)] = argv[++i];
     else pos.push(a);
   }
@@ -276,6 +277,105 @@ function cmdMove(repo, project, num, status, opts) {
   out(opts, { issue: Number(num), status: r.status }, `#${num} -> "${r.status}"${r.note}`);
 }
 
+const isInProgress = (project, it) => {
+  const ip = statusOption(project, "in-progress");
+  return !!(ip && it.status === ip.name);
+};
+
+function matchesIssueNum(text, num) {
+  const s = String(text || "");
+  return new RegExp(`(?<!\\w)#${num}\\b`).test(s) || new RegExp(`(?:^|[/\\-_])${num}(?:$|[/\\-_])`).test(s);
+}
+
+function projectIdsForRepo(repo) {
+  const repoName = repo.split("/")[1]?.toLowerCase();
+  const r = spawnSync("ao", ["project", "ls", "--json"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status !== 0) return repoName ? new Set([repoName]) : null;
+  try {
+    const projects = JSON.parse(r.stdout || "{}").projects || [];
+    const ids = new Set();
+    for (const p of projects) {
+      const g = spawnSync("ao", ["project", "get", p.id, "--json"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
+      const proj = g.status === 0 ? JSON.parse(g.stdout || "{}").project : null;
+      const m = String(proj?.repo || "").match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+      const slug = m ? `${m[1]}/${m[2]}` : null;
+      if (slug && slug.toLowerCase() === repo.toLowerCase()) ids.add(p.id);
+      else if (!slug && p.id?.toLowerCase() === repoName) ids.add(p.id);
+    }
+    return ids;
+  } catch {
+    return repoName ? new Set([repoName]) : null;
+  }
+}
+
+function liveAoSessions(repo) {
+  const r = spawnSync("ao", ["session", "ls", "--json"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status !== 0) return [];
+  try {
+    const parsed = JSON.parse(r.stdout || "{}");
+    const projectIds = projectIdsForRepo(repo);
+    return (parsed.data || []).filter((s) =>
+      !s.isTerminated &&
+      !["terminated", "exited"].includes(s.status) &&
+      (!projectIds || !s.projectId || projectIds.has(s.projectId)));
+  } catch {
+    return [];
+  }
+}
+
+function cmdStale(repo, project, opts) {
+  const inProgress = items(project).filter((x) =>
+    x.repo.toLowerCase() === repo.toLowerCase() && x.state === "OPEN" && isInProgress(project, x));
+  if (!inProgress.length) {
+    out(opts, { stale: [], released: [] }, "no stale stories (none in progress)");
+    return;
+  }
+  const openPrs = gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "100",
+    "--json", "number,headRefName,title,body"], { json: true }) || [];
+  const rawBranches = gh(["api", `repos/${repo}/branches?per_page=100`, "--paginate", "--jq", ".[].name"]) || "";
+  const branches = rawBranches.split("\n").map((b) => b.trim()).filter((b) => b && !["main", "master", "develop"].includes(b));
+  const sessions = liveAoSessions(repo);
+
+  const stale = [];
+  for (const it of inProgress) {
+    const hasPr = openPrs.some((p) =>
+      matchesIssueNum(p.headRefName, it.number) || matchesIssueNum(p.title, it.number) || matchesIssueNum(p.body, it.number));
+    if (hasPr) continue;
+    const hasBranch = branches.some((b) => new RegExp(`(?:^|[/\\-_])${it.number}(?:$|[/\\-_])`).test(b));
+    if (hasBranch) continue;
+    const hasSession = sessions.some((s) =>
+      matchesIssueNum(s.displayName, it.number) || (!String(s.branch || "").startsWith("ao/") && matchesIssueNum(s.branch, it.number)));
+    if (hasSession) continue;
+    stale.push({
+      number: it.number,
+      title: it.title,
+      url: it.url,
+      status: it.status,
+      assignees: it.assignees,
+      itemId: it.itemId,
+      fix: `board release ${it.number}`,
+    });
+  }
+
+  const released = [];
+  if (opts.release && stale.length) {
+    const login = me();
+    for (const it of stale) {
+      if (it.assignees.includes(login)) gh(["issue", "edit", String(it.number), "-R", repo, "--remove-assignee", login]);
+      const r = setStatus(project, it, "todo");
+      released.push({ number: it.number, status: r.status });
+    }
+  }
+
+  const lines = stale.length
+    ? stale.map((s) => `#${s.number} ${s.title}${s.assignees.length ? `  @${s.assignees.join(", @")}` : ""}  ->  ${opts.release ? "released" : s.fix}`)
+    : ["no stale stories"];
+  out(opts, {
+    stale: stale.map(({ itemId, ...rest }) => rest),
+    released,
+  }, lines.join("\n"));
+}
+
 function cmdRelease(repo, project, num, opts) {
   const it = findItem(project, repo, num);
   const login = me();
@@ -288,7 +388,7 @@ function cmdRelease(repo, project, num, opts) {
 
 const { pos, opts } = parseArgs(process.argv.slice(2));
 const [cmd, a1, a2] = pos;
-const USAGE = `Usage: board <status|ready|next|claim|move|release> [args] [--repo owner/name] [--project owner/number] [--json]
+const USAGE = `Usage: board <status|ready|next|claim|move|release|stale> [args] [--repo owner/name] [--project owner/number] [--json]
 
   status                      columns and who has what
   ready                       every story next would consider, all unblocked; pick
@@ -300,6 +400,9 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release> [args] [--rep
   claim <issue> [--force]     assign yourself and move to In Progress
   move <issue> <status>       todo | in-progress | in-review | done | <column name>
   release <issue>             unassign yourself and move back to Todo
+  stale [--release]           In Progress stories with no open PR, no remote branch
+                              matching the issue number, and no live ao session;
+                              prints the \`board release <n>\` fix (or runs it with --release)
 
 Pick the account with GH_TOKEN, e.g. GH_TOKEN=$(gh auth token -u <login>) board next`;
 
@@ -307,7 +410,7 @@ if (!cmd || cmd === "help" || opts.help) {
   console.log(USAGE);
   process.exit(cmd ? 0 : 1);
 }
-if (!["status", "ready", "next", "claim", "move", "release"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
+if (!["status", "ready", "next", "claim", "move", "release", "stale"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
 const repo = currentRepo(opts);
 const project = resolveProject(repo, opts);
 if (["claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`${cmd} needs an issue number`);
@@ -318,4 +421,5 @@ if (["claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`
   claim: () => cmdClaim(repo, project, a1, opts),
   move: () => cmdMove(repo, project, a1, a2, opts),
   release: () => cmdRelease(repo, project, a1, opts),
+  stale: () => cmdStale(repo, project, opts),
 })[cmd]();
