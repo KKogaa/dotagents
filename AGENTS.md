@@ -67,6 +67,6 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 | `bin/backlog` | turns an approved `backlog.json` into GitHub issues, sub-issues and Project items; used by `product-owner` (`backlog schema` prints the format) |
 | `bin/repo-setup` | creates and configures a GitHub repo (squash-merge, labels, branch protection) and writes PR/issue/ADR templates; used by `tech-lead` |
 | `bin/board` | GitHub Project moves for `developer`: next ready story, claim, move, release, stale, status |
-| `bin/fleet-route` | picks harness and model per role from `fleet-models.json`; quota marks synced from ao, handoff to another harness, bounded `wait` (`--first-turn` spawn check), `cleanup`, read-only `permissions` |
+| `bin/fleet-route` | picks harness and model per role from `fleet-models.json`; quota left from `toktop quota --json`, quota marks synced from ao, handoff to another harness, bounded `wait` (`--first-turn` spawn check), `cleanup`, read-only `permissions` |
 | `test/` | `node --test test/*.test.mjs` (fake `ao`/`gh`, throwaway HOME and state; touches nothing real) |
 | `setup.sh` | bootstrap: gets Node via nvm, then runs `bin/dotagents setup` |

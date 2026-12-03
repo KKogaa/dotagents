@@ -89,7 +89,13 @@ if (a[0] === "auth" && a[1] === "token") {
 } else process.exit(1);
 `;
 
-function setup(sessions, { copilotUsers = [], projectConfig = {}, projects = {}, gh = null } = {}) {
+const FAKE_TOKTOP = `#!/usr/bin/env node
+const fs = require("fs");
+fs.appendFileSync(process.env.FAKE_TOKTOP_LOG, JSON.stringify(process.argv.slice(2)) + "\\n");
+process.stdout.write(fs.readFileSync(process.env.FAKE_TOKTOP_FIXTURE, "utf8"));
+`;
+
+function setup(sessions, { copilotUsers = [], projectConfig = {}, projects = {}, gh = null, toktop = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-route-test-"));
   const bin = path.join(dir, "bin");
   const home = path.join(dir, "home");
@@ -97,6 +103,13 @@ function setup(sessions, { copilotUsers = [], projectConfig = {}, projects = {},
   fs.mkdirSync(path.join(home, ".copilot"), { recursive: true });
   fs.writeFileSync(path.join(bin, "ao"), FAKE_AO, { mode: 0o755 });
   if (gh) fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+  // Never the real toktop: it would start claude and agy. Off unless a test gives quotas.
+  const toktopBin = path.join(dir, "toktop-bin", "toktop");
+  if (toktop) {
+    fs.mkdirSync(path.dirname(toktopBin));
+    fs.writeFileSync(toktopBin, FAKE_TOKTOP, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "toktop.json"), JSON.stringify({ schema_version: 1, offline: false, quotas: toktop }));
+  }
   fs.writeFileSync(path.join(home, ".copilot", "config.json"),
     JSON.stringify({ loggedInUsers: copilotUsers, authTokens: { "github.com:x": SECRET } }));
   const fixture = path.join(dir, "fixture.json");
@@ -108,6 +121,8 @@ function setup(sessions, { copilotUsers = [], projectConfig = {}, projects = {},
     PATH: `${bin}:${process.env.PATH}`, HOME: home, XDG_STATE_HOME: path.join(dir, "state"),
     FAKE_AO_FIXTURE: fixture, FAKE_AO_LOG: path.join(dir, "ao.log"),
     FAKE_GH_FIXTURE: ghFixture, FAKE_GH_LOG: path.join(dir, "gh.log"),
+    FLEET_ROUTE_TOKTOP: toktop ? toktopBin : "off",
+    FAKE_TOKTOP_FIXTURE: path.join(dir, "toktop.json"), FAKE_TOKTOP_LOG: path.join(dir, "toktop.log"),
   };
   const run = (...args) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8" });
@@ -650,4 +665,71 @@ test("wait --first-turn does not mistake a cleared harness mark for a usage limi
     JSON.stringify({ marks: { "claude-code": { until: null, at: iso(-60e3), source: "ao", session: "old" } } }));
   const r = t.run("wait", "c-dead", "--first-turn");
   assert.equal(r.code, 6, "cleared mark must not turn a dead spawn into exit 4");
+});
+
+
+// ---------- toktop quota ----------
+
+const quota = (harness, group, window, used, extra = {}) => ({
+  harness, group, window, used_pct: used, left_pct: used == null ? null : 100 - used,
+  resets_at: iso(86400e3), fetched_at: iso(-60e3), disabled: false, stale: false, error: null, source: "fake", ...extra,
+});
+
+test("toktop quota at 100% skips that pool until it resets, and the other pool stays routable", () => {
+  const t = setup([], { toktop: [
+    quota("agy", "Gemini Models", "weekly", 100),
+    quota("agy", "Claude and GPT models", "five_hour", null, { disabled: true }),
+    quota("agy", "Claude and GPT models", "weekly", 40),
+    quota("claude-code", "all", "weekly", 30),
+  ] });
+  const r = JSON.parse(t.run("pick", "plan", "--json", "--no-sync").out);
+  assert.equal(r.harness, "claude-code");
+  assert.match(r.skipped[0].skipped, /^gemini pool toktop: weekly quota 100% used, resets /);
+  const status = JSON.parse(t.run("usage", "--json").out).agy;
+  assert.equal(status.available, true);
+  assert.equal(status.pools.gemini.available, false);
+  assert.equal(status.pools.claude.available, true);
+  assert.equal(status.pools.claude.quota.length, 1, "the disabled 5h window is ignored");
+  assert.ok(!fs.existsSync(path.join(t.dir, "state", "dotagents", "fleet-route.json")), "quota is read, never written as a mark");
+});
+
+test("toktop quota on a harness without pools blocks the harness", () => {
+  const t = setup([], { toktop: [quota("claude-code", "all", "five_hour", 100)] });
+  const r = JSON.parse(t.run("pick", "orchestrate", "--json", "--no-sync").out);
+  assert.equal(r.harness, "agy");
+  assert.match(r.skipped[0].skipped, /toktop: 5h quota 100% used/);
+});
+
+test("toktop quota past the threshold is picked but flagged", () => {
+  const t = setup([], { toktop: [quota("agy", "Gemini Models", "weekly", 90)] });
+  const r = JSON.parse(t.run("pick", "developer", "--json", "--no-sync").out);
+  assert.equal(r.model, "gemini-4-neon-medium");
+  assert.deepEqual(r.warnings.map((w) => w.split(",")[0]), ["toktop: weekly quota 90% used"]);
+  assert.match(t.run("pick", "developer", "--no-sync").out, /note: toktop: weekly quota 90% used/);
+});
+
+test("stale, failed, old or already-reset toktop readings are ignored", () => {
+  const t = setup([], { toktop: [
+    quota("agy", "Gemini Models", "weekly", 100, { stale: true }),
+    quota("agy", "Gemini Models", "five_hour", 100, { error: "timed out" }),
+    quota("agy", "Gemini Models", "weekly", 100, { fetched_at: iso(-3 * 3600e3) }),
+    quota("agy", "Gemini Models", "five_hour", 100, { resets_at: iso(-60e3) }),
+  ] });
+  assert.equal(JSON.parse(t.run("pick", "plan", "--json", "--no-sync").out).model, "gemini-4-neon-high");
+});
+
+test("without toktop, routing falls back to marks and usage says why", () => {
+  const t = setup([]);
+  assert.equal(JSON.parse(t.run("pick", "plan", "--json", "--no-sync").out).model, "gemini-4-neon-high");
+  assert.match(t.run("usage").out, /quota left: not read \(off\)/);
+});
+
+test("handoff from agy moves to agy Claude when toktop says only the Gemini pool is used up", () => {
+  const t = setup([session("a1", "agy", [])], { toktop: [
+    quota("agy", "Gemini Models", "weekly", 100),
+    quota("claude-code", "all", "weekly", 100),
+  ] });
+  gitRepo(t, "a1");
+  const plan = JSON.parse(t.run("handoff", "a1", "--json", "--no-sync").out);
+  assert.deepEqual([plan.to.harness, plan.to.model.startsWith("claude-")], ["agy", true]);
 });

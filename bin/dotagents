@@ -347,6 +347,11 @@ function doctor(json = false) {
       : fail(`agent ${a.name} from ${a.source} not installed: bin/dotagents install`);
   }
 
+  log("\nQuota (optional)");
+  const tkv = version("toktop");
+  if (!tkv) warn("toktop missing: fleet-route can't see quota left and only learns a harness is out when it fails (cargo install --path <toktop checkout> --locked)");
+  else satisfies(tkv, REQ.toktop) ? ok(`toktop ${tkv} (${REQ.toktop}): fleet-route reads quota left from it`) : warn(`toktop ${tkv}, want ${REQ.toktop}`);
+
   log("\nAgent Orchestrator (optional)");
   const aov = version("ao");
   if (!aov) say("skip", "ao not installed (skipped): the fleet then runs agents in the current session");

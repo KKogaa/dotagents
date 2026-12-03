@@ -252,7 +252,7 @@ file's `allowed` list:
 ```bash
 fleet-route roles                          # the table
 fleet-route pick developer --ao-flags      # --harness agy --model gemini-4-neon-high
-fleet-route usage                          # Claude Code tokens per model, last 5h / 7d
+fleet-route usage                          # quota left (toktop) and tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from ao turns, agy logs, repeated errors
 fleet-route failover --spawn               # replace orchestrators whose harness ran out
@@ -269,10 +269,16 @@ a new orchestrator on the next `orchestrate` candidate with that ledger and the 
 worker list. To run it unattended, schedule it, for example from cron:
 `*/15 * * * * ~/.aiglobal/bin/fleet-route failover --spawn >/dev/null`.
 
-Claude Code usage comes from the session transcripts (ao workers included); its plan
-limits only show in `/usage`, so set `harnesses.claude-code.limits` in
-`fleet-models.json` once you've compared the two. agy has no usage command; its quota
-errors are read from its logs by `sync`, and anything `sync` can't read is recorded with `mark`. Inside a session, every agent runs on Opus in Claude Code and inherits the session's
+Quota left comes from [toktop](https://github.com/KKogaa/toktop): `fleet-route` runs
+`toktop quota --json`, which asks `claude` (/usage) and `agy` (/quota) at most every 5
+minutes and caches the answer. A harness, or an agy pool (Gemini, Claude and GPT), whose
+5h or weekly window is used up is skipped until toktop's reset time; one past its
+`threshold` is still picked, with a note. Stale, failed or disabled readings are ignored,
+so without toktop routing falls back to the marks below. `FLEET_ROUTE_TOKTOP=off` turns it
+off, `=offline` reads toktop's cache only. `bin/dotagents doctor` warns when toktop is
+missing. Token counts per model still come from the session transcripts (ao workers
+included). Quota errors are also read from logs by `sync`, and anything neither can see
+is recorded with `mark`. Inside a session, every agent runs on Opus in Claude Code and inherits the session's
 model in agy.
 
 ## Adding external skills and agents

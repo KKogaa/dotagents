@@ -1,5 +1,10 @@
 {
-  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits wins. Top-level roles use flagship models tiered by effort (`developer` at medium, `plan`/`review` at high, `scout` at low), while mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models (`flash` in agy, `sonnet` in Claude Code) defined in their agent frontmatter. GitHub Copilot is the backup when claude-code and agy are unavailable or marked exhausted; opencode is the final fallback. Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available). `pools` splits a harness into model families with separate quotas (agy's Gemini and Claude models): mark one with `fleet-route mark agy:gemini exhausted` and the other stays routable.",
+  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits wins. Top-level roles use flagship models tiered by effort (`developer` at medium, `plan`/`review` at high, `scout` at low), while mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models (`flash` in agy, `sonnet` in Claude Code) defined in their agent frontmatter. GitHub Copilot is the backup when claude-code and agy are unavailable or marked exhausted; opencode is the final fallback. Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available). `pools` splits a harness into model families with separate quotas (agy's Gemini and Claude models): mark one with `fleet-route mark agy:gemini exhausted` and the other stays routable. `quota` reads quota left from `toktop quota --json`: a harness or pool whose window is at `block_at_used_pct` is skipped until that window resets, and one past its `threshold` is picked but flagged; readings older than `max_age_minutes` are ignored.",
+  "quota": {
+    "source": "toktop",
+    "block_at_used_pct": 100,
+    "max_age_minutes": 30
+  },
   "allowed": {
     "claude-code": ["opus", "sonnet"],
     "agy": ["gemini-4-neon-*", "claude-opus-5-5-*", "flash"],

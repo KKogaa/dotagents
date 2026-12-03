@@ -235,7 +235,7 @@ rulesync, agy through the `dotagents` plugin that `bin/agy-plugin` builds.
 
 `~/.aiglobal/fleet-models.json` lists, for each role, the harness and model to try in
 order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in
-and under its limits:
+and has quota left (read from toktop, see below):
 
 Top-level roles use flagship models tiered by effort (`developer` at `medium`,
 `plan`/`review` at `high`, `scout` at `low`), while mechanical/read-only subagents
@@ -276,9 +276,16 @@ burn flagship reasoning tokens on routine checks.
   `--effort` flags for `ao spawn`; `--json` gives the choice and why others were skipped.
   Exit code 3 means nothing is available: tell the human rather than picking a model
   yourself.
-- `fleet-route usage` shows Claude Code tokens per model over the last 5h and 7d, ao
-  workers included. Claude's plan limits only show in `/usage` inside Claude Code; until
-  the human sets them in `fleet-models.json`, usage is reported but doesn't block.
+- Quota left: never estimate it from token counts, from how much work was done, or from
+  memory. `fleet-route pick` already reads it from toktop (`toktop quota --json`: %
+  used and reset time per harness and window, agy split into its Gemini and Claude/GPT
+  pools) and skips a harness or pool whose window is used up until it resets; a pick
+  past the threshold carries a `note:` (`warnings` in `--json`). Mention that note to
+  the human when you start long work on it. To answer "how much is left", run
+  `fleet-route usage` or `toktop quota` and quote it, with the reset time. If it says
+  quota wasn't read (toktop missing or failing), say so; don't fill in a number.
+- `fleet-route usage` also shows tokens per model over the last 5h and 7d, ao workers
+  included.
 - Quota: `fleet-route pick` runs `fleet-route sync` first, which marks exhausted
   harnesses from: the usage limit ao records on Claude Code (and Codex) turns; quota
   errors on other harnesses' failed turns when the error pins the reset down ("Resets in
@@ -296,7 +303,7 @@ burn flagship reasoning tokens on routine checks.
   unavailable until `fleet-route mark <harness> ok`. Never guess a reset time.
 - agy quota pools: agy's Gemini and Claude models have separate quotas, so mark the
   pool of the model that hit the error (`agy:gemini` or `agy:claude`), not all of
-  `agy`. The other pool stays routable. `fleet-route usage` shows agy tokens per pool.
+  `agy`. The other pool stays routable. `fleet-route usage` shows agy quota and tokens per pool.
 - A session can't change harness, and a model is never switched inside a running
   session. To move a stopped session's work, run `fleet-route handoff <id>` (after its
   turn ended): it saves the old worktree's uncommitted changes as a patch without
