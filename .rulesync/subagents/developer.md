@@ -34,7 +34,7 @@ defaults below.
 - Work comes from the GitHub Project linked to the repo; the scripts below handle it.
 - Branch: `feat/<issue>-<short-slug>` (`fix/` for bugs, `chore/` for tooling).
 - Conventional Commits; one story per PR; `Closes #<issue>` in the PR body.
-- Never commit to the default branch; never merge your own PR.
+- Never commit to the default branch; follow the profile's merge policy (personal: auto-merge after reviewer gate + green CI; non-personal: never merge).
 - Done = acceptance criteria met, tests added for new behaviour, all checks green.
 
 If there's no `AGENTS.md`, find the commands from the manifest (`package.json`,
@@ -67,6 +67,7 @@ repo; add `--project owner/number` if there are several, `--json` for parsing):
 ~/.aiglobal/bin/board claim <issue>     # assign yourself + In Progress
 ~/.aiglobal/bin/board move <issue> in-review
 ~/.aiglobal/bin/board release <issue>   # unassign + back to Todo
+~/.aiglobal/bin/board stale [--release] # In Progress stories with no PR, branch, or live ao session
 ~/.aiglobal/bin/board status
 ```
 
@@ -301,11 +302,20 @@ changes small, root-cause focused, and backed by behavioral tests.
      threads resolved, and any disputed or deferred items.
   If blockers remain after one fix round or the verdict is **Requiere discusión** /
   **Needs discussion**, do not move it to Done — stop and escalate to the human.
-- **Never merge in non-personal projects**: in any non-personal project (e.g.
-  `CIX-SOFTWARE-LABS`), **never merge the PR into `develop` (or any base branch)**,
-  even after `reviewer` (`cix-pr-reviewer`) passes and says it is ready to merge —
-  always leave the PR open for human approval and merging. In personal projects, also
-  don't merge unless the human explicitly asks you to.
+- **Merge policy (profile-based)**:
+  - **Personal projects (`origin` owned by `KKogaa`)**: auto-merge once the reviewer
+    gate passes (**Ready to merge**, 0 unresolved Blocker/Important), CI is green, and
+    the PR is mergeable — squash-merge with the `KKogaa` account
+    (`GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch`),
+    delete the branch, and clean up the session (`fleet-route cleanup --kill`). In an
+    orchestrator-managed multi-worker run, leave merging and merge order to the
+    orchestrator (so sibling PRs merge in a conflict-safe order); when run standalone,
+    `developer` merges it directly.
+  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`)**: **never merge the PR into
+    `develop` (or any base branch)**, even after `reviewer` (`cix-pr-reviewer`) passes
+    and says it is ready to merge — Done = the PR into `develop` is created after the
+    reviewer gate passes; merging always stays with the human.
+  All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read
   the unresolved review threads (GraphQL query in the user's global instructions;
   `gh pr view` doesn't show them) and triage each: **fix** (a real problem),
