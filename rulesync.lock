@@ -4,7 +4,7 @@
     "nextlevelbuilder/ui-ux-pro-max-skill": {
       "requestedRef": "v2.15.0",
       "resolvedRef": "a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5",
-      "resolvedAt": "2026-12-03T04:27:37.833Z",
+      "resolvedAt": "2026-11-09T05:10:41.650Z",
       "skills": {
         "design-system": {
           "integrity": "sha256-bdc9868522c04ea029afbb417dfcb454fea9465e6daf34f509e31b2667ecbf5b"
@@ -22,7 +22,7 @@
     "cursor/plugins": {
       "requestedRef": "main",
       "resolvedRef": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "resolvedAt": "2026-12-03T04:27:37.842Z",
+      "resolvedAt": "2026-11-26T00:39:17.236Z",
       "skills": {
         "architect": {
           "integrity": "sha256-03a99fd5880e986f1d8ae4b2ba87c18a4f4365bfe3b54f61eae69a765ce1359c"
@@ -68,7 +68,7 @@
     "mattpocock/skills": {
       "requestedRef": "main",
       "resolvedRef": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "resolvedAt": "2026-12-03T04:27:37.850Z",
+      "resolvedAt": "2026-11-26T00:46:50.016Z",
       "skills": {
         "codebase-design": {
           "integrity": "sha256-35bfe62d56c0ae786a01540ca492232d588c119c3e2a19bcd2d49627b162c07c"
