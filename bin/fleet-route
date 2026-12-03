@@ -32,8 +32,17 @@
 //       Find live orchestrator sessions whose harness (or model pool) is exhausted or whose
 //       last turn hit a usage limit, and hand each off once (as above). Exit 3 when one
 //       has nowhere to go. Safe to run on a schedule.
-//   fleet-route wait <session> [--timeout 10m] [--interval 15s] [--any]
-//       Wait until the session's turn ends. Exit 0 settled, 4 usage limit, 5 timeout.
+//   fleet-route wait <session> [--timeout 10m] [--interval 15s] [--any] [--first-turn] [--json]
+//       Wait until the session's turn ends. With --first-turn (default timeout 3m), verify a
+//       freshly spawned worker actually took its first turn; exits non-zero if it never took
+//       a turn or failed (running mark/sync on quota-like errors).
+//       Exit 0 settled, 4 usage limit, 5 timeout, 6 dead spawn / failed first turn.
+//   fleet-route cleanup [--project id] [--kill] [--idle 2h] [--json]
+//       List finished ao sessions (merged/closed PR resolved via gh with the repo profile's
+//       account, dead spawns with no commits/PR, or idle/done reviewer sessions). Dry-run by
+//       default; --kill verifies no uncommitted tracked changes and HEAD matches merged PR
+//       (or 0 commits ahead of base) before killing, and releases stale board claims on dead
+//       spawns.
 //   fleet-route permissions [--project id] [--json]
 //       Permission settings per harness (modes and counts only, never values).
 //   fleet-route roles
@@ -101,7 +110,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--ao-flags", "--help", "--dry-run", "--no-sync", "--spawn", "--any"].includes(a)) {
+    else if (["--json", "--ao-flags", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--first-turn"].includes(a)) {
       opts[a.slice(2)] = true;
     }
     else opts[a.slice(2)] = argv[++i];
@@ -541,7 +550,7 @@ function sessionTurn(id) {
   const g = ao(["session", "get", id, "--transcript", "5", "--cap", "80", "--json"]);
   if (!g) return null;
   const turns = [...(g.transcript?.turns || [])].sort((a, b) => turnTime(a) - turnTime(b));
-  return { session: g.session || {}, turn: turns.at(-1) || null };
+  return { session: g.session || {}, turn: turns.at(-1) || null, turns };
 }
 
 /**
@@ -1003,14 +1012,15 @@ function sleep(ms) {
  * return at once right after `ao send`; --any accepts a session that is already idle.
  */
 function waitFor(id, opts) {
-  const timeout = Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3);
+  const firstTurn = !!opts["first-turn"];
+  const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
   const interval = Math.max(5e3, Math.min(parseDuration(opts.interval || "15s", "--interval"), 120e3));
   const start = Date.now();
   let sawActive = false;
   for (;;) {
     const found = sessionTurn(id);
     if (!found?.session?.id) die(`could not read ao session "${id}"`);
-    const { session, turn } = found;
+    const { session, turn, turns = [] } = found;
     const finding = classifyTurn(session.harness, turn, session.model || null);
     const report = (outcome, code) => {
       const r = { session: id, harness: session.harness, status: session.status, outcome,
@@ -1021,6 +1031,42 @@ function waitFor(id, opts) {
     };
     const active = session.activity?.state === "active" || session.status === "working";
     if (active) sawActive = true;
+    if (firstTurn) {
+      if (finding?.kind === "limit" || finding?.kind === "quota") {
+        const state = readState();
+        state.marks ||= {};
+        if (applyFinding(state, { ...finding, harness: session.harness, session: id })) writeState(state);
+        const resets = finding.resetsAt || finding.until;
+        report(`usage limit on first turn${resets ? `, resets by ${resets}` : ", reset time unknown"}; ` +
+          `release claim and hand off with \`fleet-route handoff ${id}\``, 4);
+      }
+      if (finding?.kind === "suspected") {
+        syncFromAo({ quiet: true });
+        report(`quota-like error on first turn; release claim and hand off with \`fleet-route handoff ${id}\``, 4);
+      }
+      if (turn?.state === "completed") report("first turn completed", 0);
+      if (turn?.state === "failed") {
+        syncFromAo({ quiet: true });
+        report(`first turn failed; release claim and hand off with \`fleet-route handoff ${id}\``, 6);
+      }
+      if (["terminated", "exited"].includes(session.status) || session.isTerminated) {
+        const synced = syncFromAo({ quiet: true });
+        if (synced.changes.some((c) => c.startsWith(`${session.harness}:`))) {
+          report(`usage limit detected on dead spawn; release claim and hand off with \`fleet-route handoff ${id}\``, 4);
+        }
+        report(`session ended without taking a turn; release claim and hand off with \`fleet-route handoff ${id}\``, 6);
+      }
+      if (Date.now() - start + interval > timeout) {
+        const synced = syncFromAo({ quiet: true });
+        if (synced.changes.some((c) => c.startsWith(`${session.harness}:`))) {
+          report(`usage limit detected while waiting for first turn; release claim and hand off with \`fleet-route handoff ${id}\``, 4);
+        }
+        if (turns.length > 0 && active) report("first turn in progress", 0);
+        report("timed out; worker never took a turn", 5);
+      }
+      sleep(interval);
+      continue;
+    }
     if ((finding?.kind === "limit" || finding?.kind === "quota") && Date.parse(finding.at) >= start - interval) {
       const state = readState();
       state.marks ||= {};
@@ -1035,6 +1081,269 @@ function waitFor(id, opts) {
     if (Date.now() - start + interval > timeout) report("timed out; still working", 5);
     sleep(interval);
   }
+}
+
+// ---------- cleanup ----------
+
+const PERSONAL_OWNER = "KKogaa";
+const DEFAULT_BASE_BRANCHES = new Set(["main", "master", "develop"]);
+const IN_PROGRESS_STATUSES = new Set(["in progress", "doing", "in-progress"]);
+const PR_STATE_ORDER = { OPEN: 0, MERGED: 1, CLOSED: 2 };
+
+function parseRepoSlug(url) {
+  const m = String(url || "").trim().match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+function gitTry(cwd, args) {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
+  return r.status === 0 ? r.stdout : null;
+}
+
+function makeGhHelper() {
+  const tokenCache = new Map();
+  const envFor = (slug) => {
+    const owner = slug?.split("/")[0];
+    if (!owner || owner.toLowerCase() !== PERSONAL_OWNER.toLowerCase()) return process.env;
+    if (!tokenCache.has(PERSONAL_OWNER)) {
+      const r = spawnSync("gh", ["auth", "token", "-u", PERSONAL_OWNER], {
+        encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
+      });
+      tokenCache.set(PERSONAL_OWNER, r.status === 0 ? r.stdout.trim() || null : null);
+    }
+    const token = tokenCache.get(PERSONAL_OWNER);
+    return token ? { ...process.env, GH_TOKEN: token } : process.env;
+  };
+  const json = (args, slug) => {
+    const r = spawnSync("gh", args, {
+      encoding: "utf8", env: envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (r.error || r.status !== 0) return null;
+    try {
+      return JSON.parse(r.stdout);
+    } catch {
+      return null;
+    }
+  };
+  return { envFor, json };
+}
+
+function inspectWorktree(worktree, baseBranch) {
+  if (!worktree || !fs.existsSync(path.join(worktree, ".git"))) {
+    return { exists: false, branch: null, headOid: null, dirtyTracked: false, commitsAhead: null };
+  }
+  const rawBranch = gitTry(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim();
+  const branch = rawBranch && rawBranch !== "HEAD" ? rawBranch : null;
+  const headOid = gitTry(worktree, ["rev-parse", "HEAD"])?.trim() || null;
+  const dirtyTracked = (gitTry(worktree, ["status", "--porcelain=v1", "--untracked-files=no"]) || "").trim().length > 0;
+  let commitsAhead = null;
+  for (const ref of [`origin/${baseBranch}`, baseBranch, "origin/HEAD"]) {
+    if (gitTry(worktree, ["rev-parse", "--verify", "-q", ref]) !== null) {
+      const n = gitTry(worktree, ["rev-list", "--count", `${ref}..HEAD`])?.trim();
+      if (n !== undefined && /^\d+$/.test(n)) {
+        commitsAhead = Number(n);
+        break;
+      }
+    }
+  }
+  return { exists: true, branch, headOid, dirtyTracked, commitsAhead };
+}
+
+function extractIssueNumber(session, branch) {
+  const bMatch = String(branch || "").match(/(?:^|\/)(\d+)(?:-|$)/);
+  if (bMatch) return Number(bMatch[1]);
+  const dMatch = String(session.displayName || "").match(/(?:#|\bissue\s+)(\d+)\b/i);
+  return dMatch ? Number(dMatch[1]) : null;
+}
+
+function isReviewerSession(session, commitsAhead) {
+  if (commitsAhead > 0) return false;
+  return session.mode === "review" || session.reviewOnly === true || /\breview\b/i.test(session.displayName || "");
+}
+
+function resolvePrForSession(gh, slug, session, wtBranch, reviewer) {
+  if (!slug) return null;
+  const explicitNum = session.prs?.[0]?.number || (reviewer ? session.displayName?.match(/#(\d+)/)?.[1] : null);
+  if (explicitNum) {
+    const pr = gh.json(["pr", "view", String(explicitNum), "-R", slug, "--json", "number,state,headRefOid,headRefName,url"], slug);
+    if (pr?.number) return pr;
+  }
+  const branches = [...new Set([wtBranch, session.branch].filter((b) => b && !DEFAULT_BASE_BRANCHES.has(b)))];
+  for (const b of branches) {
+    const list = gh.json(["pr", "list", "-R", slug, "--head", b, "--state", "all",
+      "--json", "number,state,headRefOid,headRefName,url", "--limit", "5"], slug);
+    if (Array.isArray(list) && list.length) {
+      return [...list].sort((a, b2) => (PR_STATE_ORDER[a.state] ?? 9) - (PR_STATE_ORDER[b2.state] ?? 9))[0];
+    }
+  }
+  return null;
+}
+
+function cleanup(opts) {
+  const idleMs = opts["idle-hours"] !== undefined
+    ? parseDuration(`${opts["idle-hours"]}h`, "--idle-hours")
+    : parseDuration(opts.idle || "2h", "--idle");
+  const now = Date.now();
+  const ls = ao(["session", "ls", "--json"]);
+  if (!ls) die("could not read ao sessions");
+  const rows = (ls.data || []).filter((s) =>
+    !s.isTerminated && s.status !== "terminated" && !isOrchestrator(s) && (!opts.project || s.projectId === opts.project));
+
+  const gh = makeGhHelper();
+  const projects = new Map();
+  const boardInProgress = new Map();
+  const boardScript = path.join(ROOT, "bin", "board");
+
+  const getProject = (projectId, worktree) => {
+    if (!projectId) return { slug: null, defaultBranch: "main", projectPath: null };
+    if (!projects.has(projectId)) {
+      const p = ao(["project", "get", projectId, "--json"])?.project || {};
+      const defaultBranch = p.config?.defaultBranch || p.defaultBranch || "main";
+      let slug = parseRepoSlug(p.repo);
+      if (!slug && p.path && fs.existsSync(p.path)) slug = parseRepoSlug(gitTry(p.path, ["remote", "get-url", "origin"]));
+      if (!slug && worktree && fs.existsSync(worktree)) slug = parseRepoSlug(gitTry(worktree, ["remote", "get-url", "origin"]));
+      projects.set(projectId, { slug, defaultBranch, projectPath: p.path || null });
+    }
+    return projects.get(projectId);
+  };
+
+  const inProgressIssues = (slug) => {
+    if (!slug) return new Set();
+    if (!boardInProgress.has(slug)) {
+      const r = spawnSync(process.execPath, [boardScript, "status", "--repo", slug, "--json"], {
+        encoding: "utf8", env: gh.envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
+      });
+      const nums = new Set();
+      if (r.status === 0) {
+        try {
+          const cols = JSON.parse(r.stdout).columns || {};
+          for (const [col, list] of Object.entries(cols)) {
+            if (IN_PROGRESS_STATUSES.has(col.toLowerCase())) {
+              for (const it of list) nums.add(Number(it.number));
+            }
+          }
+        } catch {
+          /* ignore unparseable board output */
+        }
+      }
+      boardInProgress.set(slug, nums);
+    }
+    return boardInProgress.get(slug);
+  };
+
+  const candidates = [];
+  const killed = [];
+  const skipped = [];
+  const released = [];
+
+  for (const s of rows) {
+    const found = sessionTurn(s.id);
+    const sess = { ...s, ...(found?.session || {}) };
+    if (sess.isTerminated || sess.status === "terminated") continue;
+    if (sess.activity?.state === "active" || sess.status === "working") continue;
+
+    const worktree = sess.worktreePath || (sess.projectId
+      ? path.join(os.homedir(), ".ao", "data", "worktrees", sess.projectId, sess.id)
+      : null);
+    const meta = getProject(sess.projectId, worktree);
+    const wt = inspectWorktree(worktree, meta.defaultBranch);
+    const commitsAhead = wt.commitsAhead ?? sess.branchState?.commits ?? 0;
+    const reviewer = isReviewerSession(sess, commitsAhead);
+    const pr = resolvePrForSession(gh, meta.slug, sess, wt.branch, reviewer);
+    const lastMs = Date.parse(sess.activity?.lastActivityAt || sess.lastActivityAt || sess.updatedAt) || 0;
+    const turns = found?.turns || [];
+
+    let reason = null;
+    if (reviewer) {
+      if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) reason = `reviewer-pr-${pr.state.toLowerCase()}`;
+      else if (lastMs && now - lastMs > idleMs) reason = "reviewer-idle";
+    } else if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) {
+      reason = pr.state === "MERGED" ? "pr-merged" : "pr-closed";
+    } else if (!pr && commitsAhead === 0) {
+      const hasCompleted = turns.some((t) => t.state === "completed");
+      if (["exited", "failed", "error"].includes(sess.status) || turns.length === 0 || !hasCompleted) {
+        reason = "dead-spawn";
+      }
+    }
+    if (!reason) continue;
+
+    const skipReasons = [];
+    if (wt.dirtyTracked) skipReasons.push("has uncommitted tracked changes");
+    if (commitsAhead > 0) {
+      if (pr?.state === "MERGED") {
+        if (!wt.exists || !wt.headOid || !pr.headRefOid || wt.headOid !== pr.headRefOid) {
+          skipReasons.push("branch tip does not match merged PR headRefOid");
+        }
+      } else {
+        skipReasons.push("branch has commits ahead of base without a matching merged PR");
+      }
+    }
+
+    let releaseIssue = null;
+    if (reason === "dead-spawn" && meta.slug) {
+      const num = extractIssueNumber(sess, wt.branch || sess.branch);
+      if (num && inProgressIssues(meta.slug).has(num)) releaseIssue = num;
+    }
+
+    const item = {
+      session: sess.id,
+      projectId: sess.projectId || null,
+      repo: meta.slug,
+      branch: wt.branch || sess.branch || null,
+      reason,
+      pr: pr ? { number: pr.number, state: pr.state, url: pr.url || null } : null,
+      commitsAhead,
+      safeToKill: skipReasons.length === 0,
+      skipReasons,
+      releaseIssue,
+      action: skipReasons.length ? "skip" : (opts.kill ? "kill" : "would-kill"),
+    };
+
+    if (opts.kill) {
+      if (skipReasons.length) {
+        skipped.push({ session: sess.id, reasons: skipReasons });
+      } else {
+        const killArgs = ["session", "kill", sess.id, ...(sess.projectId ? ["--project", sess.projectId] : [])];
+        const kr = spawnSync("ao", killArgs, { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "pipe"] });
+        if (kr.status === 0) {
+          item.action = "killed";
+          killed.push(sess.id);
+        } else {
+          item.action = "kill-failed";
+          item.skipReasons.push("ao session kill failed");
+          skipped.push({ session: sess.id, reasons: ["ao session kill failed"] });
+        }
+        if (releaseIssue && meta.slug) {
+          const rr = spawnSync(process.execPath, [boardScript, "release", String(releaseIssue), "--repo", meta.slug], {
+            encoding: "utf8", env: gh.envFor(meta.slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
+          });
+          if (rr.status === 0) {
+            item.releasedIssue = releaseIssue;
+            released.push({ repo: meta.slug, issue: releaseIssue, session: sess.id });
+          }
+        }
+      }
+    }
+    candidates.push(item);
+  }
+
+  const summary = { dryRun: !opts.kill, idleHours: idleMs / 3600e3, candidates, killed, skipped, released };
+  if (opts.json) {
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+  if (!candidates.length) {
+    console.log("no finished sessions to clean up");
+    return;
+  }
+  for (const c of candidates) {
+    const prTag = c.pr ? ` PR #${c.pr.number} (${c.pr.state})` : "";
+    const skipTag = c.skipReasons.length ? ` [skip: ${c.skipReasons.join("; ")}]` : "";
+    const relTag = c.releasedIssue ? ` [released #${c.releasedIssue}]`
+      : c.releaseIssue ? ` [would release #${c.releaseIssue}]` : "";
+    console.log(`${c.session.padEnd(20)} ${(c.projectId || "-").padEnd(16)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${relTag}`);
+  }
+  if (!opts.kill) console.log("\ndry run: pass --kill to terminate safe sessions and release dead-spawn board claims");
 }
 
 // ---------- permissions ----------
@@ -1107,6 +1416,7 @@ const commands = {
   handoff: () => handoff(pos[0] || die("handoff needs a session id"), opts),
   failover: () => failover(opts),
   wait: () => waitFor(pos[0] || die("wait needs a session id"), opts),
+  cleanup: () => cleanup(opts),
   permissions: () => permissions(opts),
   roles: () => {
     for (const [name, r] of Object.entries(CONFIG.roles)) {
