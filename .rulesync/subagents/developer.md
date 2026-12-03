@@ -232,6 +232,10 @@ changes small, root-cause focused, and backed by behavioral tests.
   - <migrations, new env vars, follow-ups; omit if empty>
   ```
 - `board move <issue> in-review` (when the repo has a Project).
+- **Subagent gates run in the foreground.** Run `e2e`, `reviewer`, `cix-pr-reviewer`
+  and `review-verifier` in the foreground, wait for the result in the same turn, and
+  never end the turn with one pending: in ao chat mode a background completion does
+  not wake the session.
 - **E2E** (when e2e scenarios exist and the human approved the run): wait for the
   deploy of the pushed commit (`gh run list --branch <branch> --commit <sha> --json
   databaseId,workflowName,status`, then `gh run watch <id> --exit-status`; a failed

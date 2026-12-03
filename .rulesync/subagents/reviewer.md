@@ -58,6 +58,10 @@ owner and route immediately without running `git remote get-url origin`.
   `~/.gemini/config/plugins/dotagents/skills/fleet/references/personal-review.md`)
   and follow sections 1–7, then apply [Single verifier gate → move to Done](#single-verifier-gate--move-to-done).
 
+**Foreground only.** Run `review-verifier` and `cix-pr-reviewer` in the foreground,
+wait for the result in the same turn, and never end the turn with one pending: in ao
+chat mode a background completion does not wake the session.
+
 ## Single verifier gate → move to Done
 
 Use the review verdict (plus CI state from `gh pr checks` when reviewing a PR) as

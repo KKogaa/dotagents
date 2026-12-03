@@ -204,6 +204,8 @@ the agent you were given; don't spawn yourself again.
 - Follow up with `ao session ls`, `ao session history <id>` and `ao send --session <id> --message "..."`.
   Relay the worker's questions to the human; never answer a plan or approval gate on
   their behalf.
+- A worker idle with a pending background subagent is stalled: `ao send` it to collect
+  the result in the foreground.
 - Waiting: workers' `ao report` checkpoints reach the orchestrator without polling, so
   prefer them. When you must block on a session (right after `ao send`), use
   `fleet-route wait <id> [--timeout 10m]` (bounded at 30m, checks every 15s) instead of

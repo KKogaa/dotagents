@@ -137,6 +137,11 @@ function fleetBlock(kind, workspace) {
       "`KKogaa`, deletes the branch, and cleans up); in non-personal projects, Done = PR to `develop`",
       "created and never merge (merging stays with the human). Keep the human in the loop at every",
       "plan and approval gate.",
+      "",
+      "Never end a turn while a subagent, background shell or other background task you started is still",
+      "running: a background completion does not wake an ao chat session, so you would sit idle. Run gate",
+      "subagents (`reviewer`, `review-verifier`, `cix-pr-reviewer`, `e2e`, `comment-sicko`) in the",
+      "foreground and wait for their result in the same turn.",
     );
   } else {
     lines.push(
@@ -165,6 +170,8 @@ function fleetBlock(kind, workspace) {
       "out of quota, `fleet-route failover` starts a replacement orchestrator that reads this ledger.",
       "Pick every worker's harness with `fleet-route pick` (it skips exhausted ones); when a worker stops",
       "on a usage limit, move it with `fleet-route handoff <id>` instead of spawning it again.",
+      "A worker idle with a subagent still pending in the background is stalled: `ao send` it to collect",
+      "the result in the foreground.",
     );
   }
   if (workspace) {

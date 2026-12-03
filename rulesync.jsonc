@@ -43,6 +43,13 @@
         "improve-codebase-architecture"
       ],
       "path": "skills/engineering"
+    },
+    {
+      "source": "gfargo/tui-design-skill",
+      "skills": [
+        "tui-design"
+      ],
+      "path": "plugins/tui-design/skills"
     }
   ]
 }
