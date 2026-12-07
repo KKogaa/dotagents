@@ -1,0 +1,67 @@
+// Unit tests for the ao cleanup systemd user timer in bin/dotagents doctor.
+// Uses a fake `ao` and fake `systemctl` on PATH with throwaway HOME/XDG dirs.
+//   node --test test/dotagents-timer.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "dotagents");
+
+function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extraEnv = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotagents-timer-test-"));
+  const bin = path.join(dir, "bin");
+  const home = path.join(dir, "home");
+  const xdgCfg = path.join(dir, "config");
+  const xdgState = path.join(dir, "state");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(xdgCfg, { recursive: true });
+  fs.mkdirSync(xdgState, { recursive: true });
+
+  fs.writeFileSync(path.join(bin, "ao"), "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"ao 0.15.4\" ;;\n  status) echo '{\"state\":\"ready\"}' ;;\n  agent) printf 'ID\\tLABEL\\tINSTALL\\tAUTH\\nagy\\tAgy\\tinstalled\\tauthorized\\n' ;;\n  session|orchestrator) echo '{\"data\":[]}' ;;\nesac\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "systemctl"), `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(showOutput + "\n")});\n`, { mode: 0o755 });
+
+  if (timerExists) {
+    const unitDir = path.join(xdgCfg, "systemd", "user");
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(path.join(unitDir, "dotagents-cleanup.timer"), "[Timer]\nOnCalendar=hourly\n");
+  }
+
+  const r = spawnSync(process.execPath, [SCRIPT, "doctor", "--json"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: home,
+      XDG_CONFIG_HOME: xdgCfg,
+      XDG_STATE_HOME: xdgState,
+      FLEET_ROUTE_TOKTOP: "off",
+      ...extraEnv,
+    },
+  });
+  return JSON.parse(r.stdout);
+}
+
+test("dotagents doctor reports missing, opted-out, and active ao cleanup timer on Linux", { skip: process.platform !== "linux" }, () => {
+  const missing = runDoctorWithFakeSystemctl({ timerExists: false });
+  const missMsg = missing.results.find((r) => r.message.includes("ao cleanup timer"));
+  assert.equal(missMsg?.level, "warn");
+  assert.match(missMsg?.message, /not installed/);
+
+  const optedOut = runDoctorWithFakeSystemctl({ timerExists: false, extraEnv: { DOTAGENTS_NO_CLEANUP_TIMER: "1" } });
+  const skipMsg = optedOut.results.find((r) => r.message.includes("ao cleanup timer"));
+  assert.equal(skipMsg?.level, "skip");
+  assert.match(skipMsg?.message, /disabled/);
+
+  const active = runDoctorWithFakeSystemctl({
+    timerExists: true,
+    showOutput: "active\nenabled\nSun 2026-12-06 23:00:00 -05",
+  });
+  const okMsg = active.results.find((r) => r.message.includes("ao cleanup timer"));
+  assert.equal(okMsg?.level, "ok");
+  assert.match(okMsg?.message, /installed \(active, last ran Sun 2026-12-06 23:00:00 -05\)/);
+});

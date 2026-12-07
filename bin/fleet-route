@@ -38,11 +38,14 @@
 //       freshly spawned worker actually took its first turn; exits non-zero if it never took
 //       a turn or failed (running mark/sync on quota-like errors).
 //       Exit 0 settled, 4 usage limit, 5 timeout, 6 dead spawn / failed first turn.
-//   fleet-route cleanup [--project id] [--kill] [--idle 2h] [--json]
-//       List finished ao sessions (merged/closed PR resolved via gh with the repo profile's
-//       account, dead spawns with no commits/PR, or idle/done reviewer sessions). Dry-run by
-//       default; --kill verifies no uncommitted tracked changes and HEAD matches merged PR
-//       (or 0 commits ahead of base) before killing, and releases stale board claims on dead
+//   fleet-route cleanup [--project id] [--kill] [--kill-dirty] [--idle 24h] [--json]
+//       List finished ao sessions (merged/closed PR, non-personal open PR that passed
+//       reviewer + CI green with no idle wait, dead spawns, idle finished/pushed sessions,
+//       idle/done reviewer sessions, and idle standalone sessions). Idle threshold defaults
+//       to cleanup.idle_hours in fleet-models.json (24h). Dry-run by default; --kill saves
+//       dirty worktrees to ~/.local/state/dotagents/handoffs/<session>-<date>.patch and
+//       skips them unless --kill-dirty is passed, verifies all commits are on origin/* or
+//       match the merged PR/base before killing, and releases stale board claims on dead
 //       spawns.
 //   fleet-route permissions [--project id] [--json]
 //       Permission settings per harness (modes and counts only, never values).
@@ -119,7 +122,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--ao-flags", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--first-turn"].includes(a)) {
+    else if (["--json", "--ao-flags", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--first-turn"].includes(a)) {
       opts[a.slice(2)] = true;
     }
     else opts[a.slice(2)] = argv[++i];
@@ -820,11 +823,15 @@ function mark(target, what, opts) {
 
 // ---------- handoff ----------
 
-function git(cwd, args, env = {}) {
+function git(cwd, args, env = {}, { throwOnError = false } = {}) {
   const r = spawnSync("git", ["-C", cwd, ...args], {
     encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024,
   });
-  if (r.status !== 0) die(`git ${args[0]} failed in ${cwd}: ${(r.stderr || "").trim().split("\n")[0]}`);
+  if (r.status !== 0) {
+    const msg = `git ${args[0]} failed in ${cwd}: ${(r.stderr || "").trim().split("\n")[0]}`;
+    if (throwOnError) throw new Error(msg);
+    die(msg);
+  }
   return r.stdout;
 }
 
@@ -833,16 +840,16 @@ function git(cwd, args, env = {}) {
  * as a binary patch, through a throwaway index so the worktree and its index stay as
  * they are. Returns the changed paths and the patch file, or null when it's clean.
  */
-function exportChanges(worktree, patchFile) {
-  const files = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"])
+function exportChanges(worktree, patchFile, opts = {}) {
+  const files = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], {}, opts)
     .split("\0").filter(Boolean).map((l) => l.slice(3));
   if (!files.length) return null;
   const tmpIndex = path.join(os.tmpdir(), `fleet-route-index-${process.pid}-${Date.now()}`);
   try {
     const env = { GIT_INDEX_FILE: tmpIndex };
-    git(worktree, ["read-tree", "HEAD"], env);
-    git(worktree, ["add", "-A"], env);
-    const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env);
+    git(worktree, ["read-tree", "HEAD"], env, opts);
+    git(worktree, ["add", "-A"], env, opts);
+    const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env, opts);
     fs.writeFileSync(patchFile, patch, { mode: 0o600 });
   } finally {
     fs.rmSync(tmpIndex, { force: true });
@@ -1172,6 +1179,14 @@ const PERSONAL_OWNER = "KKogaa";
 const DEFAULT_BASE_BRANCHES = new Set(["main", "master", "develop"]);
 const IN_PROGRESS_STATUSES = new Set(["in progress", "doing", "in-progress"]);
 const PR_STATE_ORDER = { OPEN: 0, MERGED: 1, CLOSED: 2 };
+const CLEANUP_IDLE_HOURS = Number(CONFIG.cleanup?.idle_hours ?? 24);
+const REVIEW_PASS_RE = /\b(listo para (fusionar|merge)|ready to merge)\b/i;
+const REVIEW_FAIL_RE = /\b(requiere (cambios|discusi[oó]n)|needs (changes|discussion)|cambios requeridos|listo tras corregir los bloqueantes|ready once the blockers are fixed)\b/i;
+
+function isPersonalSlug(slug) {
+  const owner = slug?.split("/")[0];
+  return Boolean(owner && owner.toLowerCase() === PERSONAL_OWNER.toLowerCase());
+}
 
 function parseRepoSlug(url) {
   const m = String(url || "").trim().match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
@@ -1186,8 +1201,7 @@ function gitTry(cwd, args) {
 function makeGhHelper() {
   const tokenCache = new Map();
   const envFor = (slug) => {
-    const owner = slug?.split("/")[0];
-    if (!owner || owner.toLowerCase() !== PERSONAL_OWNER.toLowerCase()) return process.env;
+    if (!isPersonalSlug(slug)) return process.env;
     if (!tokenCache.has(PERSONAL_OWNER)) {
       const r = spawnSync("gh", ["auth", "token", "-u", PERSONAL_OWNER], {
         encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
@@ -1213,23 +1227,103 @@ function makeGhHelper() {
 
 function inspectWorktree(worktree, baseBranch) {
   if (!worktree || !fs.existsSync(path.join(worktree, ".git"))) {
-    return { exists: false, branch: null, headOid: null, dirtyTracked: false, commitsAhead: null };
+    return { exists: false, branch: null, headOid: null, dirtyTracked: false, commitsAhead: null, baseRef: null };
   }
   const rawBranch = gitTry(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim();
   const branch = rawBranch && rawBranch !== "HEAD" ? rawBranch : null;
   const headOid = gitTry(worktree, ["rev-parse", "HEAD"])?.trim() || null;
   const dirtyTracked = (gitTry(worktree, ["status", "--porcelain=v1", "--untracked-files=no"]) || "").trim().length > 0;
   let commitsAhead = null;
+  let baseRef = null;
   for (const ref of [`origin/${baseBranch}`, baseBranch, "origin/HEAD"]) {
     if (gitTry(worktree, ["rev-parse", "--verify", "-q", ref]) !== null) {
       const n = gitTry(worktree, ["rev-list", "--count", `${ref}..HEAD`])?.trim();
       if (n !== undefined && /^\d+$/.test(n)) {
         commitsAhead = Number(n);
+        baseRef = ref;
         break;
       }
     }
   }
-  return { exists: true, branch, headOid, dirtyTracked, commitsAhead };
+  return { exists: true, branch, headOid, dirtyTracked, commitsAhead, baseRef };
+}
+
+function allCommitsOnRemote(worktree, baseRef) {
+  if (!worktree || !baseRef) return false;
+  const rawCommits = gitTry(worktree, ["rev-list", `${baseRef}..HEAD`]);
+  if (rawCommits === null) return false;
+  const commits = rawCommits.split("\n").map((s) => s.trim()).filter(Boolean);
+  if (!commits.length) return true;
+  const rawRefs = gitTry(worktree, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"]);
+  if (rawRefs === null) return false;
+  const remoteRefs = rawRefs.split("\n").map((s) => s.trim()).filter(Boolean);
+  if (!remoteRefs.length) return false;
+
+  const remaining = new Set(commits);
+  for (const ref of remoteRefs) {
+    const out = gitTry(worktree, ["cherry", ref, "HEAD"]);
+    if (out === null) continue;
+    const plus = new Set();
+    for (const line of out.split("\n")) {
+      if (line.startsWith("+ ")) plus.add(line.slice(2).trim());
+    }
+    for (const sha of [...remaining]) {
+      if (!plus.has(sha)) remaining.delete(sha);
+    }
+    if (remaining.size === 0) return true;
+  }
+  return remaining.size === 0;
+}
+
+function squashMatchesBase(worktree, baseRef, mergeCommitOid) {
+  if (!worktree) return false;
+  const targets = [mergeCommitOid, baseRef].filter(Boolean);
+  for (const target of targets) {
+    if (gitTry(worktree, ["rev-parse", "--verify", "-q", `${target}^{commit}`]) === null) continue;
+    const fullDiff = gitTry(worktree, ["diff", "--name-only", target, "HEAD"]);
+    if (fullDiff !== null && fullDiff.trim() === "") return true;
+    const mergeBase = gitTry(worktree, ["merge-base", target, "HEAD"])?.trim();
+    if (!mergeBase) continue;
+    const changedRaw = gitTry(worktree, ["diff", "--name-only", mergeBase, "HEAD"]);
+    if (changedRaw === null) continue;
+    const changed = changedRaw.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!changed.length) return true;
+    const scopedDiff = gitTry(worktree, ["diff", "--name-only", target, "HEAD", "--", ...changed]);
+    if (scopedDiff !== null && scopedDiff.trim() === "") return true;
+  }
+  return false;
+}
+
+function prCiGreen(pr) {
+  if (!Array.isArray(pr?.statusCheckRollup)) return false;
+  for (const c of pr.statusCheckRollup) {
+    if (c.status && String(c.status).toUpperCase() !== "COMPLETED") return false;
+    const outcome = String(c.conclusion || c.state || "").toUpperCase();
+    if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(outcome)) return false;
+  }
+  return true;
+}
+
+function prReviewerPassed(pr) {
+  if (String(pr?.reviewDecision || "").toUpperCase() === "APPROVED") return true;
+  const entries = [
+    ...(Array.isArray(pr?.reviews) ? pr.reviews : []),
+    ...(Array.isArray(pr?.comments) ? pr.comments : []),
+  ].map((item, idx) => ({
+    state: String(item?.state || "").toUpperCase(),
+    body: String(item?.body || ""),
+    at: Date.parse(item?.submittedAt || item?.createdAt || "") || 0,
+    idx,
+  })).sort((a, b) => (a.at - b.at) || (a.idx - b.idx));
+
+  let verdict = null;
+  for (const e of entries) {
+    if (e.state === "APPROVED") verdict = "pass";
+    else if (e.state === "CHANGES_REQUESTED") verdict = "fail";
+    else if (REVIEW_FAIL_RE.test(e.body)) verdict = "fail";
+    else if (REVIEW_PASS_RE.test(e.body)) verdict = "pass";
+  }
+  return verdict === "pass";
 }
 
 function extractIssueNumber(session, branch) {
@@ -1244,11 +1338,14 @@ function isReviewerSession(session, commitsAhead) {
   return session.mode === "review" || session.reviewOnly === true || /\breview\b/i.test(session.displayName || "");
 }
 
+const PR_VIEW_FIELDS = "number,state,headRefOid,headRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision";
+
 function resolvePrForSession(gh, slug, session, wtBranch, reviewer) {
   if (!slug) return null;
+  const viewPr = (num) => gh.json(["pr", "view", String(num), "-R", slug, "--json", PR_VIEW_FIELDS], slug);
   const explicitNum = session.prs?.[0]?.number || (reviewer ? session.displayName?.match(/#(\d+)/)?.[1] : null);
   if (explicitNum) {
-    const pr = gh.json(["pr", "view", String(explicitNum), "-R", slug, "--json", "number,state,headRefOid,headRefName,url"], slug);
+    const pr = viewPr(explicitNum);
     if (pr?.number) return pr;
   }
   const branches = [...new Set([wtBranch, session.branch].filter((b) => b && !DEFAULT_BASE_BRANCHES.has(b)))];
@@ -1256,7 +1353,12 @@ function resolvePrForSession(gh, slug, session, wtBranch, reviewer) {
     const list = gh.json(["pr", "list", "-R", slug, "--head", b, "--state", "all",
       "--json", "number,state,headRefOid,headRefName,url", "--limit", "5"], slug);
     if (Array.isArray(list) && list.length) {
-      return [...list].sort((a, b2) => (PR_STATE_ORDER[a.state] ?? 9) - (PR_STATE_ORDER[b2.state] ?? 9))[0];
+      const picked = [...list].sort((a, b2) => (PR_STATE_ORDER[a.state] ?? 9) - (PR_STATE_ORDER[b2.state] ?? 9))[0];
+      if ((picked.state === "OPEN" && !isPersonalSlug(slug)) || picked.state === "MERGED") {
+        const detailed = viewPr(picked.number);
+        if (detailed?.number) return detailed;
+      }
+      return picked;
     }
   }
   return null;
@@ -1265,8 +1367,12 @@ function resolvePrForSession(gh, slug, session, wtBranch, reviewer) {
 function cleanup(opts) {
   const idleMs = opts["idle-hours"] !== undefined
     ? parseDuration(`${opts["idle-hours"]}h`, "--idle-hours")
-    : parseDuration(opts.idle || "2h", "--idle");
+    : opts.idle !== undefined
+      ? parseDuration(opts.idle, "--idle")
+      : CLEANUP_IDLE_HOURS * 3600e3;
   const now = Date.now();
+  const dateStamp = new Date(now).toISOString().slice(0, 10).replace(/-/g, "");
+  const handoffDir = path.join(path.dirname(STATE), "handoffs");
   const ls = ao(["session", "ls", "--json"]);
   if (!ls) die("could not read ao sessions");
   const rows = (ls.data || []).filter((s) =>
@@ -1300,7 +1406,7 @@ function cleanup(opts) {
       openPrsByRepo.set(slug, Array.isArray(list) ? list : null);
     }
     const prs = openPrsByRepo.get(slug);
-    if (prs === null) return true; // fail closed if open PRs couldn't be queried
+    if (prs === null) return true;
     const reHash = new RegExp(`(?<!\\w)#${num}\\b`);
     const reSeg = new RegExp(`(?:^|[/\\-_])${num}(?:$|[/\\-_])`);
     return prs.some((p) => reSeg.test(String(p.headRefName || "")) || reHash.test(String(p.title || "")) || reHash.test(String(p.body || "")));
@@ -1349,43 +1455,139 @@ function cleanup(opts) {
     const found = sessionTurn(s.id);
     const sess = { ...s, ...(found?.session || {}) };
     if (sess.isTerminated || sess.status === "terminated") continue;
-    if (sess.activity?.state === "active" || sess.status === "working") continue;
+    const activityState = typeof sess.activity === "string" ? sess.activity : sess.activity?.state;
+    if (activityState === "active" || sess.status === "working") continue;
 
-    const worktree = sess.worktreePath || (sess.projectId
-      ? path.join(os.homedir(), ".ao", "data", "worktrees", sess.projectId, sess.id)
-      : null);
+    const lastMs = Date.parse(sess.activity?.lastActivityAt || sess.lastActivityAt || sess.updatedAt) || 0;
+    const idlePastThreshold = lastMs > 0 && (now - lastMs) > idleMs;
+    const waitingOnHuman = ["needs_input", "waiting_input"].includes(sess.status) || activityState === "waiting_input";
+    if (waitingOnHuman && !idlePastThreshold) continue;
+
+    const standalone = !sess.projectId;
+    const worktree = sess.worktreePath || sess.workspacePath || (standalone
+      ? path.join(os.homedir(), ".ao", "data", "worktrees", "standalone", "sessions", sess.id)
+      : path.join(os.homedir(), ".ao", "data", "worktrees", sess.projectId, sess.id));
+
+    if (standalone) {
+      if (!idlePastThreshold) continue;
+      const wt = inspectWorktree(worktree, "main");
+      const skipReasons = [];
+      let patchFile = null;
+      if (wt.dirtyTracked) {
+        if (opts.kill) {
+          fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+          const targetPatch = path.join(handoffDir, `${sess.id}-${dateStamp}.patch`);
+          try {
+            exportChanges(worktree, targetPatch, { throwOnError: true });
+            patchFile = targetPatch;
+          } catch {
+            skipReasons.push("failed to save uncommitted tracked changes patch");
+          }
+        }
+        if (!opts["kill-dirty"]) skipReasons.push("has uncommitted tracked changes");
+      }
+      const item = {
+        session: sess.id,
+        projectId: null,
+        repo: null,
+        branch: wt.branch || null,
+        reason: "standalone-idle",
+        pr: null,
+        commitsAhead: wt.commitsAhead,
+        safeToKill: skipReasons.length === 0,
+        skipReasons,
+        patchFile,
+        releaseIssue: null,
+        resumeCommand: null,
+        action: skipReasons.length ? "skip" : (opts.kill ? "kill" : "would-kill"),
+      };
+      if (opts.kill) {
+        if (skipReasons.length) {
+          skipped.push({ session: sess.id, reasons: skipReasons, ...(patchFile ? { patchFile } : {}) });
+        } else {
+          const kr = spawnSync("ao", ["session", "kill", sess.id], { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "pipe"] });
+          if (kr.status === 0) {
+            item.action = "killed";
+            killed.push(sess.id);
+          } else {
+            item.action = "kill-failed";
+            item.skipReasons.push("ao session kill failed");
+            skipped.push({ session: sess.id, reasons: ["ao session kill failed"] });
+          }
+        }
+      }
+      candidates.push(item);
+      continue;
+    }
+
     const meta = getProject(sess.projectId, worktree);
     const wt = inspectWorktree(worktree, meta.defaultBranch);
     const commitsAhead = wt.commitsAhead ?? sess.branchState?.commits ?? null;
     const reviewer = isReviewerSession(sess, commitsAhead);
     const pr = resolvePrForSession(gh, meta.slug, sess, wt.branch, reviewer);
-    const lastMs = Date.parse(sess.activity?.lastActivityAt || sess.lastActivityAt || sess.updatedAt) || 0;
     const turns = found?.turns || [];
+    const nonPersonal = Boolean(meta.slug && !isPersonalSlug(meta.slug));
+    const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && wt.branch && pr.headRefName && pr.headRefName !== wt.branch);
 
     let reason = null;
+    let resumeCommand = null;
     if (reviewer) {
       if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) reason = `reviewer-pr-${pr.state.toLowerCase()}`;
-      else if (lastMs && now - lastMs > idleMs) reason = "reviewer-idle";
+      else if (idlePastThreshold) reason = "reviewer-idle";
+    } else if (pr && pr.state === "OPEN") {
+      if (prOwnedByOtherBranch && idlePastThreshold) {
+        reason = "pr-superseded";
+      } else if (!prOwnedByOtherBranch && nonPersonal && prReviewerPassed(pr) && prCiGreen(pr)) {
+        reason = "pr-ready-for-merge";
+        resumeCommand = `ao spawn --claim-pr ${pr.number}`;
+      }
     } else if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) {
       reason = pr.state === "MERGED" ? "pr-merged" : "pr-closed";
-    } else if (!pr && commitsAhead === 0) {
+    } else if (!pr) {
       const hasCompleted = turns.some((t) => t.state === "completed");
-      if (["exited", "failed", "error"].includes(sess.status) || turns.length === 0 || !hasCompleted) {
+      if (commitsAhead === 0 && (["exited", "failed", "error"].includes(sess.status) || turns.length === 0 || !hasCompleted)) {
         reason = "dead-spawn";
+      } else if (idlePastThreshold) {
+        reason = commitsAhead === 0 ? "idle-finished" : "idle-pushed";
       }
     }
     if (!reason) continue;
 
     const skipReasons = [];
-    if (wt.dirtyTracked) skipReasons.push("has uncommitted tracked changes");
-    const mergedMatchesHead = pr?.state === "MERGED" && wt.exists && wt.headOid && pr.headRefOid && wt.headOid === pr.headRefOid;
+    let patchFile = null;
+    if (wt.dirtyTracked) {
+      if (opts.kill) {
+        fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+        const targetPatch = path.join(handoffDir, `${sess.id}-${dateStamp}.patch`);
+        try {
+          exportChanges(worktree, targetPatch, { throwOnError: true });
+          patchFile = targetPatch;
+        } catch {
+          skipReasons.push("failed to save uncommitted tracked changes patch");
+        }
+      }
+      if (!opts["kill-dirty"]) skipReasons.push("has uncommitted tracked changes");
+    }
+
+    const headMatchesPr = Boolean(wt.exists && wt.headOid && pr?.headRefOid && wt.headOid === pr.headRefOid);
+    const mergedMatchesHead = pr?.state === "MERGED" && headMatchesPr;
+    const onRemote = commitsAhead > 0 && wt.exists && wt.baseRef ? allCommitsOnRemote(worktree, wt.baseRef) : false;
+    const squashMatches = commitsAhead > 0 && pr?.state === "MERGED" && wt.exists
+      ? squashMatchesBase(worktree, wt.baseRef, pr.mergeCommit?.oid || null) : false;
+
     if (commitsAhead === null) {
       if (!mergedMatchesHead) skipReasons.push("cannot verify commits ahead of base");
     } else if (commitsAhead > 0) {
       if (pr?.state === "MERGED") {
-        if (!mergedMatchesHead) skipReasons.push("branch tip does not match merged PR headRefOid");
-      } else {
-        skipReasons.push("branch has commits ahead of base without a matching merged PR");
+        if (!mergedMatchesHead && !squashMatches && !onRemote) {
+          skipReasons.push("branch tip does not match merged PR headRefOid");
+        }
+      } else if (reason === "pr-ready-for-merge") {
+        if (!headMatchesPr && !onRemote) {
+          skipReasons.push("branch has unpushed commits");
+        }
+      } else if (!onRemote) {
+        skipReasons.push("branch has unpushed commits");
       }
     }
 
@@ -1407,13 +1609,15 @@ function cleanup(opts) {
       commitsAhead,
       safeToKill: skipReasons.length === 0,
       skipReasons,
+      patchFile,
       releaseIssue,
+      resumeCommand,
       action: skipReasons.length ? "skip" : (opts.kill ? "kill" : "would-kill"),
     };
 
     if (opts.kill) {
       if (skipReasons.length) {
-        skipped.push({ session: sess.id, reasons: skipReasons });
+        skipped.push({ session: sess.id, reasons: skipReasons, ...(patchFile ? { patchFile } : {}) });
       } else {
         const killArgs = ["session", "kill", sess.id, ...(sess.projectId ? ["--project", sess.projectId] : [])];
         const kr = spawnSync("ao", killArgs, { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "pipe"] });
@@ -1451,9 +1655,11 @@ function cleanup(opts) {
   for (const c of candidates) {
     const prTag = c.pr ? ` PR #${c.pr.number} (${c.pr.state})` : "";
     const skipTag = c.skipReasons.length ? ` [skip: ${c.skipReasons.join("; ")}]` : "";
+    const patchTag = c.patchFile ? ` [patch: ${c.patchFile}]` : "";
     const relTag = c.releasedIssue ? ` [released #${c.releasedIssue}]`
       : c.releaseIssue ? ` [would release #${c.releaseIssue}]` : "";
-    console.log(`${c.session.padEnd(20)} ${(c.projectId || "-").padEnd(16)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${relTag}`);
+    const resumeTag = c.resumeCommand ? ` [resume: ${c.resumeCommand}]` : "";
+    console.log(`${c.session.padEnd(20)} ${(c.projectId || "-").padEnd(16)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${patchTag}${relTag}${resumeTag}`);
   }
   if (!opts.kill) console.log("\ndry run: pass --kill to terminate safe sessions and release dead-spawn board claims");
 }
