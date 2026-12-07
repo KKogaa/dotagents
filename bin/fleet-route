@@ -193,7 +193,7 @@ function harnessReadiness() {
       if (cols.length >= 4) ready[cols[0]] = { installed: cols[2] === "installed", authorized: cols[3] === "authorized" };
     }
   }
-  for (const [h, bin] of [["claude-code", "claude"], ["agy", "agy"], ["copilot", "copilot"]]) {
+  for (const [h, bin] of [["claude-code", "claude"], ["agy", "agy"], ["copilot", "copilot"], ["opencode", "opencode"]]) {
     if (!ready[h]) {
       const found = spawnSync("sh", ["-c", `command -v ${bin}`]).status === 0;
       ready[h] = { installed: found, authorized: found };
