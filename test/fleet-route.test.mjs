@@ -536,9 +536,9 @@ test("cleanup resolves personal PRs via KKogaa token, dry-runs by default, and -
     session("w-diverged", "agy", [okTurn()], { projectId: "toktop", branch: "feat/3-div", prs: [] }),
     session("w-dead", "opencode", [], { projectId: "toktop", branch: "ao/w-dead/root", displayName: "toktop: #19 dead", status: "exited", branchState: { commits: 0, unpushed: 0 } }),
     session("w-open", "agy", [okTurn()], { projectId: "toktop", branch: "feat/4-open", prs: [] }),
-    session("r-idle", "agy", [okTurn(iso(-4 * 3600e3))], {
+    session("r-idle", "agy", [okTurn(iso(-26 * 3600e3))], {
       projectId: "toktop", branch: "ao/r-idle/root", displayName: "toktop: review #104",
-      activity: { state: "idle", lastActivityAt: iso(-3 * 3600e3) }, lastActivityAt: iso(-3 * 3600e3),
+      activity: { state: "idle", lastActivityAt: iso(-25 * 3600e3) }, lastActivityAt: iso(-25 * 3600e3),
       branchState: { commits: 0, unpushed: 0 },
     }),
     session("r-fresh", "agy", [okTurn(iso(-10e3))], {
@@ -732,4 +732,250 @@ test("handoff from agy moves to agy Claude when toktop says only the Gemini pool
   gitRepo(t, "a1");
   const plan = JSON.parse(t.run("handoff", "a1", "--json", "--no-sync").out);
   assert.deepEqual([plan.to.harness, plan.to.model.startsWith("claude-")], ["agy", true]);
+});
+
+// ---------- idle & extended cleanup rules ----------
+
+function initGitRemoteWorktree(t, projectId, sessionId, branch, setupFn) {
+  const bare = path.join(t.dir, "remotes", `${projectId}-${sessionId}.git`);
+  const wt = path.join(t.home, ".ao", "data", "worktrees", projectId, sessionId);
+  fs.mkdirSync(bare, { recursive: true });
+  fs.mkdirSync(wt, { recursive: true });
+  const gitIn = (cwd, ...args) => {
+    const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  gitIn(bare, "init", "--bare", "-q", "-b", "main");
+  gitIn(wt, "init", "-q", "-b", "main");
+  gitIn(wt, "remote", "add", "origin", bare);
+  fs.writeFileSync(path.join(wt, "base.txt"), "base\n");
+  gitIn(wt, "add", "base.txt");
+  gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "base");
+  gitIn(wt, "push", "-q", "-u", "origin", "main");
+  gitIn(wt, "checkout", "-q", "-b", branch);
+  setupFn({ wt, bare, gitIn });
+  return { wt, headOid: gitIn(wt, "rev-parse", "HEAD") };
+}
+
+test("cleanup kills squash-merged identical content and closed PRs whose commits live on another remote branch", () => {
+  const projects = {
+    app: { id: "app", repo: "https://github.com/KKogaa/app.git", defaultBranch: "main" },
+  };
+  const t = setup([], {
+    projects,
+    gh: {
+      tokens: { KKogaa: SECRET },
+      prs: [
+        { number: 62, state: "MERGED", headRefName: "feat/62-squash", headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", url: "https://github.com/KKogaa/app/pull/62" },
+        { number: 61, state: "CLOSED", headRefName: "feat/61-old", headRefOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", url: "https://github.com/KKogaa/app/pull/61" },
+      ],
+    },
+  });
+
+  // Squash-merged: local branch has 1 commit adding feature.txt; origin/main has a different
+  // squash commit with identical feature.txt plus a later unrelated commit on other.txt.
+  initGitRemoteWorktree(t, "app", "w-squash", "feat/62-squash", ({ wt, gitIn }) => {
+    fs.writeFileSync(path.join(wt, "feature.txt"), "hello squash\n");
+    gitIn(wt, "add", "feature.txt");
+    gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "feat: squash work");
+    gitIn(wt, "checkout", "-q", "main");
+    fs.writeFileSync(path.join(wt, "feature.txt"), "hello squash\n");
+    gitIn(wt, "add", "feature.txt");
+    gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "feat: squash (#62)");
+    fs.writeFileSync(path.join(wt, "other.txt"), "later\n");
+    gitIn(wt, "add", "other.txt");
+    gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "chore: later");
+    gitIn(wt, "push", "-q", "origin", "main");
+    gitIn(wt, "checkout", "-q", "feat/62-squash");
+  });
+
+  // Closed PR whose commit was cherry-picked onto another remote branch origin/feat/64-new.
+  initGitRemoteWorktree(t, "app", "w-closed-cherry", "feat/61-old", ({ wt, gitIn }) => {
+    fs.writeFileSync(path.join(wt, "cherry.txt"), "carried over\n");
+    gitIn(wt, "add", "cherry.txt");
+    gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "feat: part 1");
+    const c1 = gitIn(wt, "rev-parse", "HEAD");
+    gitIn(wt, "checkout", "-q", "-b", "feat/64-new", "main");
+    gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "cherry-pick", c1);
+    gitIn(wt, "push", "-q", "origin", "feat/64-new");
+    gitIn(wt, "checkout", "-q", "feat/61-old");
+  });
+
+  t.write([
+    session("w-squash", "agy", [okTurn()], { projectId: "app", branch: "feat/62-squash", prs: [] }),
+    session("w-closed-cherry", "agy", [okTurn()], { projectId: "app", branch: "feat/61-old", prs: [] }),
+  ]);
+
+  const r = t.run("cleanup", "--project", "app", "--kill", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.killed.sort(), ["w-closed-cherry", "w-squash"]);
+  assert.deepEqual(res.skipped, []);
+});
+
+test("cleanup handles idle finished/pushed/unpushed, dirty patch preservation, standalone, active, and human-gate sessions", () => {
+  const projects = {
+    app: { id: "app", repo: "https://github.com/KKogaa/app.git", defaultBranch: "main" },
+  };
+  const t = setup([], {
+    projects,
+    gh: { tokens: { KKogaa: SECRET }, prs: [] },
+  });
+
+  // Idle > 24h, 0 commits, completed turn (Q&A / research) -> kill.
+  initGitRemoteWorktree(t, "app", "w-qa-idle", "ao/w-qa-idle/root", () => {});
+  // Idle > 24h, commit already pushed to origin/pushed-branch -> kill.
+  initGitRemoteWorktree(t, "app", "w-pushed-idle", "feat/pushed", ({ wt, gitIn }) => {
+    fs.writeFileSync(path.join(wt, "p.txt"), "pushed\n");
+    gitIn(wt, "add", "p.txt");
+    gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "pushed");
+    gitIn(wt, "push", "-q", "origin", "feat/pushed");
+  });
+  // Idle > 24h, unpushed commit -> skip.
+  initGitRemoteWorktree(t, "app", "w-unpushed", "feat/unpushed", ({ wt, gitIn }) => {
+    fs.writeFileSync(path.join(wt, "u.txt"), "local only\n");
+    gitIn(wt, "add", "u.txt");
+    gitIn(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "unpushed");
+  });
+  // Idle > 24h, dirty tracked file -> save patch and skip unless --kill-dirty.
+  initGitRemoteWorktree(t, "app", "w-dirty-idle", "ao/w-dirty-idle/root", ({ wt }) => {
+    fs.writeFileSync(path.join(wt, "base.txt"), "modified tracked\n");
+  });
+  // Active session -> never kill.
+  initGitRemoteWorktree(t, "app", "w-active", "ao/w-active/root", () => {});
+  // Waiting on human gate, idle < 24h -> never kill.
+  initGitRemoteWorktree(t, "app", "w-gate", "ao/w-gate/root", () => {});
+
+  // Standalone workspaces.
+  const stOldDir = path.join(t.home, ".ao", "data", "worktrees", "standalone", "sessions", "st-old");
+  const stFreshDir = path.join(t.home, ".ao", "data", "worktrees", "standalone", "sessions", "st-fresh");
+  fs.mkdirSync(stOldDir, { recursive: true });
+  fs.mkdirSync(stFreshDir, { recursive: true });
+
+  const oldTs = iso(-30 * 3600e3);
+  const freshTs = iso(-2 * 3600e3);
+  t.write([
+    session("w-qa-idle", "agy", [okTurn(oldTs)], { projectId: "app", branch: "ao/w-qa-idle/root", activity: { state: "idle", lastActivityAt: oldTs }, lastActivityAt: oldTs, prs: [] }),
+    session("w-pushed-idle", "agy", [okTurn(oldTs)], { projectId: "app", branch: "feat/pushed", activity: { state: "idle", lastActivityAt: oldTs }, lastActivityAt: oldTs, prs: [] }),
+    session("w-unpushed", "agy", [okTurn(oldTs)], { projectId: "app", branch: "feat/unpushed", activity: { state: "idle", lastActivityAt: oldTs }, lastActivityAt: oldTs, prs: [] }),
+    session("w-dirty-idle", "agy", [okTurn(oldTs)], { projectId: "app", branch: "ao/w-dirty-idle/root", activity: { state: "idle", lastActivityAt: oldTs }, lastActivityAt: oldTs, prs: [] }),
+    session("w-active", "agy", [okTurn(oldTs)], { projectId: "app", branch: "ao/w-active/root", status: "working", activity: "active", lastActivityAt: oldTs, prs: [] }),
+    session("w-gate", "agy", [okTurn(freshTs)], { projectId: "app", branch: "ao/w-gate/root", status: "needs_input", activity: "waiting_input", lastActivityAt: freshTs, prs: [] }),
+    session("st-old", "agy", [okTurn(oldTs)], { projectId: "", branch: null, activity: { state: "idle", lastActivityAt: oldTs }, lastActivityAt: oldTs, prs: [] }),
+    session("st-fresh", "agy", [okTurn(freshTs)], { projectId: "", branch: null, activity: { state: "idle", lastActivityAt: freshTs }, lastActivityAt: freshTs, prs: [] }),
+  ]);
+
+  const r = t.run("cleanup", "--kill", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.killed.sort(), ["st-old", "w-pushed-idle", "w-qa-idle"]);
+  assert.deepEqual(res.skipped.map((s) => s.session).sort(), ["w-dirty-idle", "w-unpushed"]);
+  assert.ok(!res.candidates.some((c) => ["w-active", "w-gate", "st-fresh"].includes(c.session)));
+
+  const dirtyEntry = res.skipped.find((s) => s.session === "w-dirty-idle");
+  assert.ok(dirtyEntry.patchFile && fs.existsSync(dirtyEntry.patchFile), "dirty session patch must be saved");
+  assert.match(fs.readFileSync(dirtyEntry.patchFile, "utf8"), /modified tracked/);
+
+  // Passing --kill-dirty kills the dirty session after saving the patch, still skipping unpushed.
+  const rDirty = t.run("cleanup", "--kill", "--kill-dirty", "--json");
+  assert.equal(rDirty.code, 0, rDirty.err);
+  const resDirty = JSON.parse(rDirty.out);
+  assert.ok(resDirty.killed.includes("w-dirty-idle"));
+  assert.ok(!resDirty.killed.includes("w-unpushed"));
+});
+
+test("cleanup immediately closes non-personal open PRs once reviewer passed + CI green + clean, with resume hint", () => {
+  const projects = {
+    svc: { id: "svc", repo: "https://github.com/acme-org/svc.git", defaultBranch: "develop" },
+    personal: { id: "personal", repo: "https://github.com/KKogaa/personal.git", defaultBranch: "main" },
+  };
+  const t = setup([], {
+    projects,
+    gh: { tokens: { KKogaa: SECRET }, prs: [] },
+  });
+
+  const makeBranch = (proj, id, branch) => {
+    const bare = path.join(t.dir, "remotes", `${proj}-${id}.git`);
+    const wt = path.join(t.home, ".ao", "data", "worktrees", proj, id);
+    const base = proj === "svc" ? "develop" : "main";
+    fs.mkdirSync(bare, { recursive: true });
+    fs.mkdirSync(wt, { recursive: true });
+    const g = (cwd, ...args) => {
+      const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    g(bare, "init", "--bare", "-q", "-b", base);
+    g(wt, "init", "-q", "-b", base);
+    g(wt, "remote", "add", "origin", bare);
+    fs.writeFileSync(path.join(wt, "a.txt"), "init\n");
+    g(wt, "add", "a.txt");
+    g(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "base");
+    g(wt, "push", "-q", "-u", "origin", base);
+    g(wt, "checkout", "-q", "-b", branch);
+    fs.writeFileSync(path.join(wt, "b.txt"), `${id}\n`);
+    g(wt, "add", "b.txt");
+    g(wt, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "work");
+    g(wt, "push", "-q", "origin", branch);
+    return g(wt, "rev-parse", "HEAD");
+  };
+
+  const readyOid = makeBranch("svc", "w-ready", "feature/65-ready");
+  const redCiOid = makeBranch("svc", "w-red-ci", "feature/66-red");
+  const reqChangesOid = makeBranch("svc", "w-req-chg", "feature/67-changes");
+  const personalOpenOid = makeBranch("personal", "w-pers-open", "feat/10-open");
+
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [
+      {
+        number: 65, state: "OPEN", headRefName: "feature/65-ready", headRefOid: readyOid,
+        url: "https://github.com/acme-org/svc/pull/65", reviewDecision: "REVIEW_REQUIRED",
+        statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        reviews: [{ state: "COMMENTED", body: "Veredicto: **Listo para fusionar**", submittedAt: iso(-60e3) }],
+        comments: [],
+      },
+      {
+        number: 66, state: "OPEN", headRefName: "feature/66-red", headRefOid: redCiOid,
+        url: "https://github.com/acme-org/svc/pull/66", reviewDecision: "REVIEW_REQUIRED",
+        statusCheckRollup: [{ status: "IN_PROGRESS", conclusion: null }],
+        reviews: [{ state: "COMMENTED", body: "Ready to merge", submittedAt: iso(-60e3) }],
+        comments: [],
+      },
+      {
+        number: 67, state: "OPEN", headRefName: "feature/67-changes", headRefOid: reqChangesOid,
+        url: "https://github.com/acme-org/svc/pull/67", reviewDecision: "REVIEW_REQUIRED",
+        statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        reviews: [{ state: "COMMENTED", body: "Veredicto: Requiere cambios", submittedAt: iso(-60e3) }],
+        comments: [],
+      },
+      {
+        number: 10, state: "OPEN", headRefName: "feat/10-open", headRefOid: personalOpenOid,
+        url: "https://github.com/KKogaa/personal/pull/10", reviewDecision: "APPROVED",
+        statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        reviews: [{ state: "APPROVED", body: "Ready to merge", submittedAt: iso(-60e3) }],
+        comments: [],
+      },
+    ],
+  }));
+
+  const justNow = iso(-60e3);
+  t.write([
+    session("w-ready", "agy", [okTurn(justNow)], { projectId: "svc", branch: "feature/65-ready", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
+    session("w-red-ci", "agy", [okTurn(justNow)], { projectId: "svc", branch: "feature/66-red", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
+    session("w-req-chg", "agy", [okTurn(justNow)], { projectId: "svc", branch: "feature/67-changes", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
+    session("w-pers-open", "agy", [okTurn(justNow)], { projectId: "personal", branch: "feat/10-open", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
+  ]);
+
+  const dryText = t.run("cleanup");
+  assert.equal(dryText.code, 0, dryText.err);
+  assert.match(dryText.out, /ao spawn --claim-pr 65/);
+
+  const kill = t.run("cleanup", "--kill", "--json");
+  assert.equal(kill.code, 0, kill.err);
+  const res = JSON.parse(kill.out);
+  assert.deepEqual(res.killed, ["w-ready"]);
+  assert.equal(res.candidates[0].reason, "pr-ready-for-merge");
+  assert.equal(res.candidates[0].resumeCommand, "ao spawn --claim-pr 65");
 });

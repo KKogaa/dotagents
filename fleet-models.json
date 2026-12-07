@@ -5,6 +5,9 @@
     "block_at_used_pct": 80,
     "max_age_minutes": 30
   },
+  "cleanup": {
+    "idle_hours": 24
+  },
   "allowed": {
     "claude-code": ["opus", "sonnet"],
     "agy": ["gemini-4-neon-*", "claude-opus-5-5-*", "flash"],
