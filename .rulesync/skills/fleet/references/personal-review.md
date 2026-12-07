@@ -210,8 +210,9 @@ Compare the promise with the diff:
   task) that the task doesn't need is an **[Important]** finding: say what else it
   affects and suggest moving it to its own PR.
 - **Tests**: each new behaviour and error path, and its test, or "no test".
-- **CI**: the checks' state from `gh pr checks`. Failing checks are named in the
-  summary; a red PR is never "Ready to merge".
+- **CI**: the checks' state from `gh pr checks` (read once, never `--watch`).
+  Failing checks are named in the summary; a red PR is never "Ready to merge".
+  Pending or queued checks are not failures: write `CI: pending` and judge the code.
 
 If the PR description is missing or doesn't say what and why, draft one from the
 diff (what, why, how verified, risks) for the Suggested description section.
