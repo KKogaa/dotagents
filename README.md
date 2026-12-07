@@ -241,17 +241,17 @@ skills, and the global rules as `rules/AGENTS.md`), validates it with
 after `rulesync generate`, and `doctor` checks it's up to date. OpenCode and Copilot
 CLI still get the generated files, but the fleet doesn't route work to them.
 
-`fleet-models.json` lists, per role (`plan`, `review`, `implement`, `scout`), the
-harness and model to try in order. Only three models are allowed (Claude Code Opus,
-agy Gemini 4 Neon, agy Claude Opus 5.5) and roles differ by effort: Neon first (xhigh
-for review, high for planning, medium for implementation, low for scouting), then
-Claude Code Opus at the same effort, then agy's Opus. `bin/fleet-route` picks the first
-that is installed, signed in and under its limits, and refuses any model outside the
-file's `allowed` list:
+`fleet-models.json` lists, per role (`plan`, `review`, `implement`, `orchestrate`,
+`light`, `scout`), the harness and model to try in order. Roles differ by effort:
+Neon first (`high` for planning, `medium` for review and implementation, `low` for
+scouting and light tasks), then Claude Code (`opus`/`sonnet`), then agy's Opus, with
+Copilot and OpenCode as backups. `bin/fleet-route` picks the first that is installed,
+signed in and under its limits, and refuses any model outside the file's `allowed`
+list:
 
 ```bash
 fleet-route roles                          # the table
-fleet-route pick developer --ao-flags      # --harness agy --model gemini-4-neon-high
+fleet-route pick developer --ao-flags      # --harness agy --model gemini-4-neon-medium
 fleet-route usage                          # quota left (toktop) and tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from ao turns, agy logs, repeated errors
@@ -278,8 +278,12 @@ so without toktop routing falls back to the marks below. `FLEET_ROUTE_TOKTOP=off
 off, `=offline` reads toktop's cache only. `bin/dotagents doctor` warns when toktop is
 missing. Token counts per model still come from the session transcripts (ao workers
 included). Quota errors are also read from logs by `sync`, and anything neither can see
-is recorded with `mark`. Inside a session, every agent runs on Opus in Claude Code and inherits the session's
-model in agy.
+is recorded with `mark`. Inside a session, core agents inherit the session's routed
+model across all harnesses (agy, Claude Code, OpenCode); helper subagents
+(`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) run on `flash_lite`
+in agy (resolves to `gemini-3.5-flash-lite`, measured 2026-12-07; `flash` resolves to
+`gemini-4-hydrogen-tiered-high`), `sonnet` in Claude Code, and
+`zai-coding-plan/glm-5.3-flash` in OpenCode.
 
 ## Adding external skills and agents
 

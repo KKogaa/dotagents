@@ -426,6 +426,7 @@ function doctor(json = false) {
   }
 
   log("\nGenerated files");
+  checkOpenCodeModels({ ok, warn, fail });
   if (rs) {
     const r = spawnSync("rulesync", ["generate", "--check"], { cwd: ROOT, encoding: "utf8" });
     r.status === 0 ? ok(`~/.claude, ~/.copilot, ~/.config/opencode are up to date`) : fail(`out of date: bin/dotagents setup (or rulesync generate)`);
@@ -454,6 +455,52 @@ function linkAoTools() {
     fs.symlinkSync(target, link);
     console.log(`linked ${link} -> ${target}`);
   }
+}
+
+function parseOpenCodeModel(text) {
+  const fm = text.match(/^---\n([\s\S]*?)\n---/);
+  if (!fm) return null;
+  const block = fm[1].match(/^opencode:\n((?:[ \t]+.*\n?)*)/m);
+  if (!block) return null;
+  const model = block[1].match(/^[ \t]+model:\s*(.+)$/m);
+  return model ? model[1].trim().replace(/^(['"])(.*)\1$/, "$2") : null;
+}
+
+function readOpenCodeAgentModels() {
+  if (!fs.existsSync(AGENTS_DIR)) return {};
+  const entries = fs.readdirSync(AGENTS_DIR).filter((n) => n.endsWith(".md"));
+  const models = {};
+  for (const file of entries) {
+    const model = parseOpenCodeModel(fs.readFileSync(path.join(AGENTS_DIR, file), "utf8"));
+    if (model) models[file.replace(/\.md$/, "")] = model;
+  }
+  return models;
+}
+
+function checkOpenCodeModels({ ok, warn, fail }) {
+  const configured = readOpenCodeAgentModels();
+  const entries = Object.entries(configured);
+  if (!entries.length) return;
+  const r = spawnSync("opencode", ["models"], { encoding: "utf8" });
+  if (r.error || r.status !== 0) {
+    const reason = r.error?.message || (r.stderr || r.stdout || "").trim() || `exit code ${r.status}`;
+    warn(`opencode agent models not verified (\`opencode models\` unavailable: ${reason})`);
+    return;
+  }
+  const available = new Set(
+    r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+  );
+  if (!available.size) {
+    warn("opencode agent models not verified (`opencode models` returned no models)");
+    return;
+  }
+  const invalid = entries.filter(([, model]) => !available.has(model));
+  if (invalid.length) {
+    const list = invalid.map(([agent, model]) => `${agent} (${model})`).join(", ");
+    fail(`unknown opencode agent model(s): ${list}; run \`opencode models\` to see valid models`);
+    return;
+  }
+  ok(`opencode agent models verified (${entries.length} configured)`);
 }
 
 function checkCleanupTimer({ ok, warn, say }) {

@@ -14,6 +14,7 @@ claudecode:
   model: sonnet
 opencode:
   mode: subagent
+  model: zai-coding-plan/glm-5.3-flash
 ---
 # Product explorer
 

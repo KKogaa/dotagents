@@ -13,7 +13,7 @@ description: >-
   before marking work done.
 claudecode:
   tools: Agent, Read, Grep, Glob, Bash, AskUserQuestion
-  model: opus
+  model: inherit
 opencode:
   mode: all
 ---

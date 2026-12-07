@@ -254,15 +254,17 @@ rulesync, agy through the `dotagents` plugin that `bin/agy-plugin` builds.
 order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in
 and has quota left (read from toktop, see below):
 
-Top-level roles use flagship models tiered by effort (`developer` at `medium`,
-`plan`/`review` at `high`, `scout` at `low`), while mechanical/read-only subagents
-(`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models
-(`flash` in agy, `sonnet` in Claude Code) defined in their agent frontmatter:
+Top-level roles use flagship models tiered by effort (`plan` at `high`,
+`developer`/`review` at `medium`, `scout` at `low`), while core agents inherit the
+session model everywhere and mechanical/read-only subagents (`comment-sicko`, `e2e`,
+`review-verifier`, `product-explorer`) use lighter models (`flash_lite` tier in agy,
+which resolves to `gemini-3.5-flash-lite`; `sonnet` in Claude Code;
+`zai-coding-plan/glm-5.3-flash` in OpenCode) defined in their agent frontmatter:
 
 | Role | Agents | First choice | Then |
 |---|---|---|---|
 | `plan` | product-owner, tech-lead | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
-| `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
+| `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
 | `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
 | `orchestrate` | the ao orchestrator session | Claude Code `sonnet` (low) | agy `gemini-4-neon-low`, Copilot `auto`, OpenCode flash, agy `claude-opus-5-5-low` |
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium) |
@@ -284,10 +286,13 @@ not supported by AO. The Copilot Auto routing profile (such as `balance`) can be
 forwarded through AO project environment settings, but that applies to all sessions in
 the project rather than only fleet-routed sessions; this routing does not set it. The
 file is the source of truth; this table is a summary. Core agents (`developer`,
-`reviewer`, `product-owner`, `tech-lead`) inherit the session's routed model in agy and
-run on Opus in Claude Code; helper subagents (`comment-sicko`, `e2e`, `review-verifier`,
-`product-explorer`) run on `flash` in agy and `sonnet` in Claude Code so they don't
-burn flagship reasoning tokens on routine checks.
+`reviewer`, `product-owner`, `tech-lead`) inherit the session's routed model across
+all three harnesses (agy, Claude Code, OpenCode); helper subagents (`comment-sicko`,
+`e2e`, `review-verifier`, `product-explorer`) run on `flash_lite` in agy (measured
+2026-12-07: `flash_lite` resolves to `gemini-3.5-flash-lite`, whereas `flash` resolves
+to `gemini-4-hydrogen-tiered-high`), `sonnet` in Claude Code, and
+`zai-coding-plan/glm-5.3-flash` in OpenCode so they don't burn flagship reasoning
+tokens on routine checks.
 
 - `fleet-route pick <role|agent> --ao-flags` prints the `--harness`, `--model` and
   `--effort` flags for `ao spawn`; `--json` gives the choice and why others were skipped.

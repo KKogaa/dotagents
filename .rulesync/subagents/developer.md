@@ -11,7 +11,7 @@ description: >-
   "fix this bug", "refactor this", or "keep going" through the board.
 claudecode:
   tools: Agent, Read, Write, Edit, Grep, Glob, Bash, AskUserQuestion
-  model: opus
+  model: inherit
 opencode:
   mode: all
 ---

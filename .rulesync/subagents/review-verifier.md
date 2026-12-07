@@ -14,6 +14,7 @@ claudecode:
   model: sonnet
 opencode:
   mode: all
+  model: zai-coding-plan/glm-5.3-flash
 ---
 # Review verifier
 
