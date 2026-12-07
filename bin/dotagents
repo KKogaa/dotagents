@@ -53,6 +53,7 @@ bin/ao-agents (live view of the agents running in each ao session).
 
 Options:
   --no-generate                    Skip \`rulesync generate\` after add/install/update.
+  --no-timer                       Skip installing the hourly ao cleanup systemd user timer.
   --json                           Machine-readable output for doctor and list.`;
 
 // ---------- helpers ----------
@@ -69,7 +70,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const key = a.slice(2);
-      if (["no-generate", "help", "json"].includes(key)) opts[key] = true;
+      if (["no-generate", "no-timer", "help", "json"].includes(key)) opts[key] = true;
       else {
         const v = argv[++i];
         if (v === undefined) die(`missing value for --${key}`);
@@ -254,6 +255,11 @@ const REQ = JSON.parse(fs.readFileSync(path.join(ROOT, "requirements.json"), "ut
 const AIGLOBAL = path.join(os.homedir(), ".aiglobal");
 const TOOL_CMDS = { claude: "claude", copilot: "copilot", opencode: "opencode" };
 const AO_TOOLS = ["ao-agents", "ao-setup", "fleet-route"];
+const SYSTEMD_USER_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "systemd", "user");
+const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "dotagents");
+const CLEANUP_SERVICE = "dotagents-cleanup.service";
+const CLEANUP_TIMER = "dotagents-cleanup.timer";
+const CLEANUP_LOG = path.join(STATE_DIR, "cleanup.log");
 
 function version(cmd) {
   const r = spawnSync(cmd, ["--version"], { encoding: "utf8" });
@@ -368,6 +374,7 @@ function doctor(json = false) {
         ? ok(`${tool} on PATH`)
         : warn(`${tool} not on PATH: bin/dotagents setup (links it into ~/.local/bin)`);
     }
+    checkCleanupTimer({ ok, warn, say });
     say("skip", "register repos for the fleet: bin/ao-setup check|apply <repo-or-workspace>");
   }
 
@@ -431,7 +438,7 @@ function doctor(json = false) {
 
 // Puts the ao helpers on PATH when ao is installed. Never replaces a file that isn't ours.
 function linkAoTools() {
-  if (!version("ao")) return;
+  if (spawnSync("sh", ["-c", "command -v ao"], { encoding: "utf8" }).status !== 0) return;
   const binDir = path.join(os.homedir(), ".local", "bin");
   fs.mkdirSync(binDir, { recursive: true });
   for (const tool of AO_TOOLS) {
@@ -446,6 +453,102 @@ function linkAoTools() {
     }
     fs.symlinkSync(target, link);
     console.log(`linked ${link} -> ${target}`);
+  }
+}
+
+function checkCleanupTimer({ ok, warn, say }) {
+  if (process.env.DOTAGENTS_NO_CLEANUP_TIMER === "1") {
+    say("skip", "ao cleanup timer disabled (DOTAGENTS_NO_CLEANUP_TIMER=1)");
+    return;
+  }
+  if (process.platform === "darwin") {
+    say("skip", "ao cleanup timer: launchd not yet supported on macOS (run fleet-route cleanup --kill manually or via cron)");
+    return;
+  }
+  if (process.platform !== "linux") return;
+  const timerPath = path.join(SYSTEMD_USER_DIR, CLEANUP_TIMER);
+  if (!fs.existsSync(timerPath)) {
+    warn("ao cleanup timer not installed: bin/dotagents setup (opt out: --no-timer or DOTAGENTS_NO_CLEANUP_TIMER=1)");
+    return;
+  }
+  const sh = spawnSync("systemctl", [
+    "--user", "show", CLEANUP_TIMER,
+    "--property=ActiveState,UnitFileState,LastTriggerUSec", "--value",
+  ], { encoding: "utf8" });
+  const lines = sh.status === 0 ? sh.stdout.split("\n").map((l) => l.trim()) : [];
+  const [activeState = "", unitFileState = "", lastTrigger = ""] = lines;
+  let lastRan = lastTrigger && lastTrigger !== "n/a" && lastTrigger !== "0" ? lastTrigger : null;
+  if (!lastRan && fs.existsSync(CLEANUP_LOG)) {
+    try { lastRan = fs.statSync(CLEANUP_LOG).mtime.toISOString(); } catch { /* ignore */ }
+  }
+  const ranLabel = lastRan ? `last ran ${lastRan}` : "never run yet";
+  if (activeState === "active" || unitFileState === "enabled") {
+    ok(`ao cleanup timer installed (${activeState || unitFileState}, ${ranLabel})`);
+  } else {
+    warn(`ao cleanup timer installed but ${activeState || "inactive"} (${ranLabel}): systemctl --user enable --now ${CLEANUP_TIMER}`);
+  }
+}
+
+function installCleanupTimer(opts) {
+  if (opts["no-timer"] || process.env.DOTAGENTS_NO_CLEANUP_TIMER === "1") {
+    console.log("skipped ao cleanup timer (opted out)");
+    return;
+  }
+  if (spawnSync("sh", ["-c", "command -v ao"], { encoding: "utf8" }).status !== 0) return;
+  if (process.platform === "darwin") {
+    console.log("ao cleanup timer: launchd not yet supported on macOS (follow-up); run fleet-route cleanup --kill manually or via cron");
+    return;
+  }
+  if (process.platform !== "linux") return;
+
+  const fleetRoute = fs.existsSync(AIGLOBAL)
+    ? path.join(AIGLOBAL, "bin", "fleet-route")
+    : path.join(ROOT, "bin", "fleet-route");
+  const pathDirs = [...new Set([
+    path.dirname(process.execPath),
+    path.join(os.homedir(), ".local", "bin"),
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+  ])].join(":");
+
+  const serviceUnit = [
+    "[Unit]",
+    "Description=Clean up finished Agent Orchestrator (ao) sessions",
+    "",
+    "[Service]",
+    "Type=oneshot",
+    `Environment="PATH=${pathDirs}"`,
+    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && printf "=== %s ===\\n" "$(date -Iseconds)" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetRoute}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
+    "",
+  ].join("\n");
+
+  const timerUnit = [
+    "[Unit]",
+    "Description=Run dotagents fleet-route cleanup hourly",
+    "",
+    "[Timer]",
+    "OnCalendar=hourly",
+    "Persistent=true",
+    "",
+    "[Install]",
+    "WantedBy=timers.target",
+    "",
+  ].join("\n");
+
+  fs.mkdirSync(SYSTEMD_USER_DIR, { recursive: true });
+  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(SYSTEMD_USER_DIR, CLEANUP_SERVICE), serviceUnit);
+  fs.writeFileSync(path.join(SYSTEMD_USER_DIR, CLEANUP_TIMER), timerUnit);
+
+  const reload = spawnSync("systemctl", ["--user", "daemon-reload"], { encoding: "utf8" });
+  const enable = reload.status === 0
+    ? spawnSync("systemctl", ["--user", "enable", "--now", CLEANUP_TIMER], { encoding: "utf8" })
+    : reload;
+  if (enable.status === 0) {
+    console.log(`installed and enabled ${CLEANUP_TIMER} (hourly -> ${CLEANUP_LOG})`);
+  } else {
+    console.log(`wrote ${CLEANUP_TIMER} to ${SYSTEMD_USER_DIR}, but could not enable via systemctl --user: ${(enable.stderr || enable.error?.message || "unavailable").trim()}`);
   }
 }
 
@@ -465,6 +568,7 @@ async function setup(opts) {
   }
   await install(opts);
   linkAoTools();
+  installCleanupTimer(opts);
   console.log("");
   process.exit(doctor() ? 1 : 0);
 }
