@@ -180,16 +180,33 @@ the agent you were given; don't spawn yourself again.
     and clean up the session. In multi-worker runs the orchestrator merges in a
     conflict-safe order (if a sibling PR then conflicts, send it back to its worker to
     rebase and re-verify, then merge); when run standalone, `developer` merges it.
-  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = the PR into `develop`
-    is created and passes the reviewer gate. **Never merge** — merging stays with the
-    human. Move the story to Done at that point.
-- **Session cleanup:** after PRs merge/close or a wave ends, run
-  `fleet-route cleanup [--project <id>]` (dry-run) and `fleet-route cleanup --kill`
-  to terminate finished sessions (merged/closed PR resolved via `gh` with the repo
-  profile's account, dead spawns with no commits/PR, and idle/done reviewer sessions)
-  and release stale board claims on dead spawns. `--kill` verifies no uncommitted
-  tracked changes and that HEAD matches the merged PR's `headRefOid` (or 0 commits
-  ahead of base) before killing.
+  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
+    created, reviewer gate passed, CI green. **Never merge** (human merges). The worker
+    moves the story to Done, posts a short final report, and runs `ao report --done`;
+    the orchestrator runs `fleet-route cleanup --kill` right away (no idle wait). Resume
+    later for teammate comments with `ao spawn --claim-pr <n>`.
+- **Session cleanup:** when a story is Done (personal: merged; non-personal: PR created,
+  reviewer passed, CI green, clean) or abandoned, the worker reports done and the
+  orchestrator runs `fleet-route cleanup --kill`.
+  - Dry run: `fleet-route cleanup [--project <id>] [--idle <dur>] [--json]` prints each
+    candidate's reason and skip reasons.
+  - Immediate (no idle wait): merged/closed PRs, 0-commit dead spawns, and non-personal
+    open PRs that passed the reviewer gate with green CI, a clean tree, and nothing
+    unpushed (prints `ao spawn --claim-pr <n>`).
+  - Idle past `cleanup.idle_hours` (`fleet-models.json`, default 24h): finished 0-commit
+    or pushed sessions, reviewer sessions, superseded PRs, and standalone sessions
+    (clean workspace if git-backed).
+  - Commits ahead of base are safe when HEAD matches a merged PR's `headRefOid`, when
+    changed files match base (squash merge), or when every commit is on `origin/*` via
+    `git cherry`. Never kills active/working sessions, human-gate sessions under the
+    threshold, owned open PRs (except ready non-personal PRs), or unpushed commits.
+  - Dirty worktrees: `--kill` writes uncommitted tracked diffs to
+    `~/.local/state/dotagents/handoffs/<session>-<date>.patch` first and skips killing
+    unless `--kill-dirty` is passed.
+  - Schedule: `dotagents setup` installs an hourly Linux systemd user timer
+    (`dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; checked
+    by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
+    `systemctl --user disable --now dotagents-cleanup.timer`. (macOS `launchd`: follow-up.)
 - ao worktrees live outside the workspace folder (under `~/.ao/data/worktrees/`), so
   workspace-level config isn't found by walking parent directories. `ao-setup` writes
   the workspace path into each project's rules; still name any file the task depends on

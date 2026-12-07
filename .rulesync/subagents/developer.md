@@ -249,6 +249,10 @@ changes small, root-cause focused, and backed by behavioral tests.
   - <migrations, new env vars, follow-ups; omit if empty>
   ```
 - `board move <issue> in-review` (when the repo has a Project).
+- **Non-personal missing-reviewer check:** after opening a PR in a non-personal project,
+  check `gh pr view <n> --json reviewDecision,reviewRequests`. If the repo requires
+  review (`REVIEW_REQUIRED`) and `reviewRequests` is empty, ask the human whom to
+  request (`gh pr edit <n> --add-reviewer <login>`) instead of idling.
 - **Subagent gates run in the foreground.** Run `e2e`, `reviewer`, `cix-pr-reviewer`
   and `review-verifier` in the foreground, wait for the result in the same turn, and
   never end the turn with one pending: in ao chat mode a background completion does
@@ -323,10 +327,13 @@ changes small, root-cause focused, and backed by behavioral tests.
      done`, when the repo has a Project and it hasn't been moved already).
   2. When running inside an Agent Orchestrator (`ao`) worker session, submit the
      completion report (`ao report --done --pr-created <pr-url> --pr-reviewed
-     <pr-url> --note "<verdict, checks, and any manual follow-ups>"`). Keep the
-     session alive so Orchestrator can still route any later teammate review
-     comments; Orchestrator will display the session as `review_pending` until a
-     teammate approves or merges the PR on GitHub.
+     <pr-url> --note "<verdict, checks, and any manual follow-ups>"`) so the
+     orchestrator can run `fleet-route cleanup --kill` right away (both when a story is
+     Done and when a story is abandoned). In non-personal projects, do **not** keep the
+     session idling waiting for teammates to merge: once the PR passes the reviewer gate,
+     CI is green, and the worktree is clean with nothing unpushed, `fleet-route cleanup`
+     ends the session immediately and prints `ao spawn --claim-pr <n>` to resume later if
+     review comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
   If blockers remain after one fix round or the verdict is **Requiere discusión** /
@@ -342,8 +349,10 @@ changes small, root-cause focused, and backed by behavioral tests.
     `developer` merges it directly.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`)**: **never merge the PR into
     `develop` (or any base branch)**, even after `reviewer` (`cix-pr-reviewer`) passes
-    and says it is ready to merge — Done = the PR into `develop` is created after the
-    reviewer gate passes; merging always stays with the human.
+    and says it is ready to merge — Done = the PR into `develop` is created, passes the
+    reviewer gate, and CI is green; merging always stays with the human. Move the story
+    to Done, post a short final report, and run `ao report --done` so the session ends
+    right away (resume later with `ao spawn --claim-pr <n>` if review comments arrive).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read
   the unresolved review threads (GraphQL query in the user's global instructions;
