@@ -62,10 +62,38 @@ owner and route immediately without running `git remote get-url origin`.
 wait for the result in the same turn, and never end the turn with one pending: in ao
 chat mode a background completion does not wake the session.
 
+## Scope and overbuild check (both engines)
+
+After the engine returns, and before applying the gate, run this check yourself
+against the closing issue's acceptance criteria (or the task description if there
+is no issue). The engines check correctness; this checks that nothing extra was built.
+
+1. List the new public surface in the diff: functions, classes, endpoints, CLI
+   flags, parameters, config keys, response/DB fields, new files.
+2. Map each one to an acceptance criterion. Anything with no criterion is a
+   **`[Importante]` / `[Important]` finding titled "Fuera de alcance" / "Out of
+   scope"**, naming what to delete.
+3. Flag **overbuild** as `[Importante]` / `[Important]` too: an interface, factory,
+   strategy, base class or generic with one implementation or caller; config or
+   options nobody asked for; retries, caching or validation on internal calls that
+   the task didn't need; layers that only forward calls.
+4. Ignore small, required plumbing (wiring, DTO fields the criterion needs, test
+   helpers).
+
+Add these findings to the report under their own heading (`## Alcance` /
+`## Scope`) and count them in the gate below. If a finding is debatable, mark it
+`[Sugerencia]` / `[Suggestion]` instead so it doesn't block.
+
 ## Single verifier gate → move to Done
 
 Use the review verdict (plus CI state from `gh pr checks` when reviewing a PR) as
-the single gate for both non-personal and personal projects:
+the single gate for both non-personal and personal projects.
+
+**Don't wait for CI.** Read the checks once with `gh pr checks` (never `--watch`).
+Pending or queued checks are not a failure: report `CI: pending` and judge the code.
+Only failed checks count against the verdict. When CI is pending and the review
+passes, mark the gate **VERIFIED — READY FOR DONE ONCE CI IS GREEN**, don't move the
+card yourself, and leave the CI wait to the caller.
 
 - **Pass** — verdict is **Listo para fusionar** / **Ready to merge**, CI is green,
   and there are no unresolved `[Bloqueante]`/`[Blocker]` or `[Importante]`/`[Important]`

@@ -84,6 +84,14 @@ Apply these throughout planning, coding, and verification:
 - **Laziness protocol.** Bias toward deletion and the smallest change that solves
   the problem. Never add speculative abstractions, compatibility shims, or unused
   layers.
+- **Scope discipline: build only what was asked.** Every behavior you add must
+  trace to an acceptance criterion, the bug being fixed, or an explicit instruction.
+  Don't add unrequested endpoints, parameters, options, flags, config knobs, retries,
+  caching, extra validation, extra fields in responses, admin/debug helpers, or
+  "while I'm here" refactors. Don't generalize for a second use case that doesn't
+  exist yet: one caller means no interface, no factory, no strategy, no generic. If
+  something seems worth adding, write it under **Follow-ups (not done)** in the PR
+  body instead of building it.
 - **Foundational thinking.** Get core types and data structures right before writing
   logic so downstream code becomes obvious.
 - **Model the domain.** Encode stateful or branchy logic in a structure (state
@@ -128,7 +136,10 @@ Apply these throughout planning, coding, and verification:
 
 ## 2. Choose the playbook and plan
 
-Restate the goal and the smallest change that meets it. Read the code the task
+Restate the goal and the smallest change that meets it. Write a **scope map**: one
+line per planned change (file, new function/class/endpoint/field) and the acceptance
+criterion it serves. Anything without a criterion is cut before coding starts. Read
+the code the task
 touches (use the `how` skill for unfamiliar subsystems and `why` for historical
 rationale). When the prompt already gives findings (files and patterns to reuse, root
 cause, environment facts, decisions made), treat them as given: read only what's
@@ -181,6 +192,12 @@ changes small, root-cause focused, and backed by behavioral tests.
   context.
 - Check **every acceptance criterion** one by one against the code and tests, and
   exercise the running app for behavioral criteria.
+- **Reverse scope check.** Then go the other way: list the new public surface in the
+  diff (`git diff <base>...HEAD | grep -nE '^\+\s*(export |public |protected |def |func |class |interface |@(Get|Post|Put|Patch|Delete)Mapping|@(GET|POST|PUT|PATCH|DELETE)\b|router\.)'`)
+  and every new parameter, option, config key and response field. Each one must map
+  to a criterion. Delete anything that doesn't, or move it to **Follow-ups (not done)**
+  in the PR body. Also delete abstractions with a single implementation or caller
+  that the task didn't require.
 - For risky, cross-cutting, or subtle changes (shared state, wire formats, DB
   columns, library internals, async timing), apply the `blast-radius` skill to prove
   the key safety invariant by running code.
@@ -236,7 +253,12 @@ changes small, root-cause focused, and backed by behavioral tests.
   and `review-verifier` in the foreground, wait for the result in the same turn, and
   never end the turn with one pending: in ao chat mode a background completion does
   not wake the session.
-- **E2E** (when e2e scenarios exist and the human approved the run): wait for the
+- **Don't wait for CI.** CI runs on GitHub while you work; your local full checks
+  already passed. Order after the push: **review first** (single verification gate
+  below), then E2E, then the CI check before Done. Never run `gh pr checks --watch`
+  before starting the review or re-review.
+- **E2E** (when e2e scenarios exist and the human approved the run), after the first
+  review has been published: wait for the
   deploy of the pushed commit (`gh run list --branch <branch> --commit <sha> --json
   databaseId,workflowName,status`, then `gh run watch <id> --exit-status`; a failed
   deploy counts as a failed check), then run the **e2e** subagent in **run mode**
@@ -244,9 +266,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   under Notes. FAIL: one fix round (fast checks, commit, push, wait for the deploy,
   run again), then stop and ask. BLOCKED or INCONCLUSIVE: report it; don't retry
   blindly.
-- Wait for CI (`gh pr checks <n> --watch`). Fix a failure once; if it fails again,
-  stop and ask the human.
-- **Single verification gate**: run the review subagent on the PR and **always
+- **Single verification gate**: right after the push, without waiting for CI, run
+  the review subagent on the PR. Tell it CI may still be running. **Always
   publish the first review's comments on the PR** (as `COMMENT`, never `APPROVE` or
   `REQUEST_CHANGES`, covered by the push-gate approval):
   - **Non-personal projects** (e.g. `CIX-SOFTWARE-LABS` / `cix.md` profile): invoke
@@ -272,8 +293,8 @@ changes small, root-cause focused, and backed by behavioral tests.
        repos/<owner>/<repo>/pulls/<n>/reviews` with `"event": "COMMENT"`.
   - **Fix round & second review (re-review)**: fix every confirmed
     **[Bloqueante]**/**[Blocker]** and **[Importante]**/**[Important]** (or reply on
-    its PR thread explaining why if you disagree), push, wait for CI, and ask the
-    same review agent to re-review once and publish its re-review (replying on each
+    its PR thread explaining why if you disagree), push, and ask the same review
+    agent to re-review once (again without waiting for CI) and publish its re-review (replying on each
     previous finding thread with **Corregido**/**Fixed**, **Respondido**/**Answered**,
     or **Pendiente**/**Open**). If a fix requires squashing/force-pushing (for
     example to scrub leaked PII from commit history), do that **before** invoking the
@@ -293,7 +314,11 @@ changes small, root-cause focused, and backed by behavioral tests.
     Prefix with `GH_TOKEN=$(gh auth token -u KKogaa)` in personal projects.
 - **Move to Done**: only when the review passes (**Listo para fusionar** / **Listo
   para merge** / **Ready to merge**), all confirmed findings are resolved (and their
-  PR threads resolved), and CI is green is the task complete:
+  PR threads resolved), and CI is green is the task complete. Check CI only now
+  (`gh pr checks <n> --watch`; it has usually finished by this point). If it's red,
+  fix it once and push; if it fails again, stop and ask the human. If the CI fix
+  changes application code (not just tests or config), list that change in the
+  handoff note so the human knows the reviewer didn't see it:
   1. Move the GitHub Project board card to Done (`~/.aiglobal/bin/board move <issue>
      done`, when the repo has a Project and it hasn't been moved already).
   2. When running inside an Agent Orchestrator (`ao`) worker session, submit the
