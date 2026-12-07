@@ -353,10 +353,11 @@ function doctor(json = false) {
   else satisfies(tkv, REQ.toktop) ? ok(`toktop ${tkv} (${REQ.toktop}): fleet-route reads quota left from it`) : warn(`toktop ${tkv}, want ${REQ.toktop}`);
 
   log("\nAgent Orchestrator (optional)");
-  const aov = version("ao");
-  if (!aov) say("skip", "ao not installed (skipped): the fleet then runs agents in the current session");
+  const aoInstalled = spawnSync("sh", ["-c", "command -v ao"], { encoding: "utf8" }).status === 0;
+  const aov = aoInstalled ? version("ao") : null;
+  if (!aoInstalled) say("skip", "ao not installed (skipped): the fleet then runs agents in the current session");
   else {
-    satisfies(aov, REQ.ao) ? ok(`ao ${aov} (${REQ.ao})`) : warn(`ao ${aov}, want ${REQ.ao}`);
+    if (aov) satisfies(aov, REQ.ao) ? ok(`ao ${aov} (${REQ.ao})`) : warn(`ao ${aov}, want ${REQ.ao}`);
     const st = spawnSync("ao", ["status", "--json"], { encoding: "utf8" });
     let state = null;
     try { state = JSON.parse(st.stdout).state; } catch { /* not running */ }
@@ -377,7 +378,7 @@ function doctor(json = false) {
     ok(`agy ${agyv}`);
     const chk = spawnSync(path.join(ROOT, "bin", "agy-plugin"), ["check"], { encoding: "utf8" });
     chk.status === 0 ? ok("agy plugin dotagents is up to date") : fail("agy plugin dotagents is out of date: bin/dotagents setup (or bin/agy-plugin build)");
-    if (aov) {
+    if (aoInstalled) {
       const acpSettingsPath = path.join(os.homedir(), ".gemini", "antigravity-acp", "settings.json");
       try {
         const acpSettings = readJson(acpSettingsPath);
