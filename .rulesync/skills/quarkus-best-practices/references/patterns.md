@@ -40,13 +40,30 @@ public class CustomPluginHandler implements PluginHandler {
 
 Use `@ConfigMapping` for grouped settings and leave `%dev`/`%test` URLs unset so Dev Services auto-provision containers.
 
+Defaults live only in the config file, next to the env var that overrides them. The mapping interface declares types, never values: no `@WithDefault`, no `@ConfigProperty(defaultValue = ...)`. A key that is always present in the config file never reaches the annotation default, so it only duplicates the file and drifts when one copy changes. A key missing from the file then fails startup with an error naming it, instead of silently falling back to a value hidden in Java.
+
 ```java
+// Don't. Duplicates the default already in application.yml.
 @ConfigMapping(prefix = "app.billing")
 public interface BillingConfig {
     URI endpoint();
     @WithDefault("5s")
     Duration timeout();
 }
+
+// Do. Types only; values come from application.yml.
+@ConfigMapping(prefix = "app.billing")
+public interface BillingConfig {
+    URI endpoint();
+    Duration timeout();
+}
+```
+
+```yaml
+app:
+  billing:
+    endpoint: ${BILLING_ENDPOINT}
+    timeout: ${BILLING_TIMEOUT:5s}
 ```
 
 ```properties

@@ -97,6 +97,59 @@ Apply these throughout planning, coding, and verification:
 - **Model the domain.** Encode stateful or branchy logic in a structure (state
   machine, discriminated union, table/registry, typed model) instead of scattered
   booleans and conditionals.
+- **Flat control flow.** Keep each method to one loop and at most one `switch`:
+  no loop inside a loop, no `switch` (or `if`/`else` chain) inside a `switch`, and
+  no `while` or `do`/`while` loops at all. Iterate with a for-each, a bounded `for`
+  over a known range, or a stream (`limit`, `takeWhile`, `flatMap`). To flatten:
+  - extract the inner loop into a named method, or let a small stream-producing
+    object hide paging;
+  - replace an inner `switch` that only counts or maps with a delegated call (e.g.
+    `stats.countSkip(reason)` backed by an `EnumMap`) or a lookup table;
+  - use guard clauses and early returns instead of nested `if`s.
+
+  Flags that coordinate two loops (`exhausted`, `hasMore`, an index declared outside
+  its loop) mean the inner loop should be extracted. Apply this to the code you
+  write or change; refactor existing code only when the task touches it.
+- **Deliberate exception handling.** Don't wrap every call in its own `try`/`catch`.
+  - Put one handler where a unit of work ends (one message, one request, one
+    lead or group in a batch), not around each step inside it.
+  - Catch the specific exception you can act on. `catch (Exception)` or
+    `catch (RuntimeException)` only at that outer boundary (consumer, scheduler,
+    controller), and say why there.
+  - Never swallow: either recover with a real fallback, return a typed outcome, or
+    rethrow (wrapped, with the cause). A catch that only logs and returns `null`,
+    `false` or an empty value is a bug.
+  - No nested `try` blocks and no `try`/`catch` inside a loop body: extract the body
+    into a method that handles its own failure, or return an outcome.
+  - Log an exception once, where it's handled, with the exception as the cause.
+    Not at every layer it passes through.
+- **Hexagonal placement.** In hexagonal projects, put every type in the layer and
+  package that owns it, following the repo's own package map (its AGENTS.md or
+  `.github/instructions/*`) before this default:
+  - `application/service/` holds only the use-case implementations (the beans that
+    implement `application/port/in/`) and collaborator services. No data carriers,
+    results, keys, stats or enums there.
+  - Data passed between application services (inputs, results, keys, pages, stats)
+    are DTO records in the application DTO package (e.g. `application/port/dto/`,
+    or `application/dto/` if the repo has none).
+  - Business concepts, value objects and their enums go in `domain/model/` (or the
+    repo's `domain/enums/`); pure rules and validators in `domain/service/`.
+  - Payloads of an adapter (HTTP, Service Bus, Jelou, DB) stay in that adapter's
+    package (`infrastructure/adapter/.../dto` or `entity`) and never leak into
+    `application` or `domain`.
+  - Respect the dependency direction `infrastructure → application → domain`.
+
+  Extracting a class (to flatten a method, or for one type per file) means placing
+  it by these rules, not dropping it next to the service it came from.
+- **No hardcoded values.** No constants holding values inside a class (`static final`
+  limits, sizes, intervals, timeouts, zones, formats, regex patterns, prefixes,
+  names, URLs, template codes). Read them from configuration with the default kept
+  in the config file (Quarkus: `application.yml` `${ENV_VAR:default}` through a
+  `@ConfigMapping` behind a config port; see `quarkus-best-practices`). Fixed
+  identifiers of a contract (error codes, event names, statuses) are enums. `domain`
+  never reads config: pass the configured values in from the application service.
+  Query text (JPQL/SQL) and framework constants (`MediaType.APPLICATION_JSON`) are
+  code, not values.
 - **Boundary discipline.** Validate and parse external data at system boundaries
   (HTTP, CLI, config, queues, external APIs); trust internal types; keep domain logic
   pure.

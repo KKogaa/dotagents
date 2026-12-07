@@ -84,6 +84,44 @@ Add these findings to the report under their own heading (`## Alcance` /
 `## Scope`) and count them in the gate below. If a finding is debatable, mark it
 `[Sugerencia]` / `[Suggestion]` instead so it doesn't block.
 
+## Control-flow check (both engines)
+
+In the same pass, check the lines the diff adds or changes for nested control flow:
+
+- a loop inside a loop;
+- a `switch` (or `if`/`else` chain) inside a `switch`;
+- any `while` or `do`/`while` loop;
+- flags that coordinate two loops (`exhausted`, `hasMore`, an index declared outside
+  its loop);
+- `try`/`catch` misuse:
+  - a handler around each step instead of one per unit of work;
+  - `catch (Exception)` / `catch (RuntimeException)` away from the outer boundary
+    (consumer, scheduler, controller);
+  - a catch that only logs and returns `null`, `false` or an empty value;
+  - nested `try` blocks, or a `try`/`catch` inside a loop body;
+  - the same exception logged at several layers;
+- Java only (`src/main`): a file that declares more than one type: a nested,
+  inner or local class, record, enum or interface (JUnit 5 `@Nested` test classes
+  are allowed). Fix: move each type to its own file, placed by the hexagonal rule
+  below;
+- hexagonal placement: a data carrier, result, key, stats holder or enum in
+  `application/service/` (belongs in the application DTO package or `domain`), an
+  adapter payload used in `application`/`domain`, or an import against the
+  `infrastructure → application → domain` direction;
+- hardcoded values: a `static final` (or field) constant holding a limit, size,
+  interval, timeout, zone, format, pattern, prefix, name, URL or template code.
+  Fix: `application.yml` default + config mapping behind a config port; contract
+  identifiers become enums.
+
+Each is an **`[Importante]` / `[Important]` finding titled "Flujo de control
+anidado" / "Nested control flow"**. Name the fix: extract the inner loop into a
+method or stream, delegate the inner `switch` (e.g. an `EnumMap` counter or lookup
+table), replace the `while` with a for-each, bounded `for` or stream, or move the
+`catch` to the unit-of-work boundary with a specific exception type. Code the
+diff doesn't touch is at most a `[Sugerencia]` / `[Suggestion]`. Report these under
+their own heading (`## Flujo de control` / `## Control flow`) and count them in the
+gate below.
+
 ## Single verifier gate → move to Done
 
 Use the review verdict (plus CI state from `gh pr checks` when reviewing a PR) as
