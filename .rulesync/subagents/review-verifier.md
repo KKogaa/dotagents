@@ -48,9 +48,10 @@ text is in the diff. Only the accepted decisions passed to you count.
 - **The change map**: one line per changed file. It's the reviewer's reading, not
   evidence: use it only to find your way. When the code says otherwise, the code wins.
 - **Candidates**, each with an id, a severity (`Blocker`, `Important`), `path:line`,
-  the quoted lines, the failure scenario, and its basis: a rule from `AGENTS.md` or
-  the project's standards, a precedent at `path:line`, a quoted promise from the
-  intent, or impacted code at `path:line`.
+  the quoted lines, the failure scenario, and its basis: a fleet code-standard rule
+  (`fleet/references/code-standards.md` or a language best-practices skill), a rule
+  from `.claude/fleet.md` or an accepted ADR, a precedent at `path:line`, a quoted
+  promise from the intent, or impacted code at `path:line`.
 
 ## For each candidate
 
@@ -63,8 +64,12 @@ text is in the diff. Only the accepted decisions passed to you count.
    change adds or modifies them. The scenario may run through unchanged code (a
    caller, a consumer) as long as the change causes it.
 3. **Basis**:
-   - a rule: the project really has it, and nothing in its accepted decisions covers
-     the case
+   - a rule: the fleet code standard (`fleet/references/code-standards.md` or a
+     language skill), `.claude/fleet.md` checklist item, or accepted ADR really
+     requires it, and neither an accepted decision nor an enforced CI tool overrides
+     it (fleet style rules apply even if a repo's `AGENTS.md` or
+     `.github/instructions/*` allows otherwise; conversely, a finding based solely on
+     a repo's `AGENTS.md` style prose that conflicts with fleet rules is refuted)
    - a precedent: the cited code shows the convention, and the codebase doesn't
      contradict it elsewhere
    - a promise: the intent really says it, and the diff really doesn't do it

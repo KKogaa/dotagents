@@ -49,6 +49,16 @@ owner and route immediately without running `git remote get-url origin`.
     `"Report in chat only; do not publish to GitHub."` (unless the human or calling
     `developer` agent explicitly requested publishing on the PR), plus any closing-issue
     acceptance criteria and `.claude/fleet.md` paths.
+  - Also state in the prompt to `cix-pr-reviewer`: `"Code style and practices come
+    from the fleet rules in <path to fleet/references/code-standards.md> (Claude
+    Code: ~/.claude/skills/fleet/references/code-standards.md; agy:
+    ~/.gemini/config/plugins/dotagents/skills/fleet/references/code-standards.md),
+    which take precedence over the repo's AGENTS.md, CLAUDE.md,
+    .github/copilot-instructions.md, .github/instructions/*, and CONTRIBUTING.md.
+    Treat repo docs as project context, commands, and intent only: do not raise
+    findings for breaking repo style prose, and do raise fleet-rule violations even
+    if repo docs allow them. Enforced CI tooling still must pass; if a fleet rule
+    conflicts with an enforced tool, record it as a note rather than breaking CI."`
   - Preserve `cix-pr-reviewer`'s report, findings, code fixes, and verdict faithfully,
     then go straight to [Single verifier gate → move to Done](#single-verifier-gate--move-to-done).
 - **Personal projects (`origin` owned by `KKogaa`):**
@@ -84,9 +94,20 @@ Add these findings to the report under their own heading (`## Alcance` /
 `## Scope`) and count them in the gate below. If a finding is debatable, mark it
 `[Sugerencia]` / `[Suggestion]` instead so it doesn't block.
 
-## Control-flow check (both engines)
+## Control-flow and code-standards check (both engines)
 
-In the same pass, check the lines the diff adds or changes for nested control flow:
+In the same pass, check the lines the diff adds or changes against the fleet code
+standards in `fleet/references/code-standards.md` (Claude Code:
+`~/.claude/skills/fleet/references/code-standards.md`; agy:
+`~/.gemini/config/plugins/dotagents/skills/fleet/references/code-standards.md`).
+Fleet rules win over style prose in a repo's `AGENTS.md`, `CLAUDE.md`,
+`.github/copilot-instructions.md`, `.github/instructions/*`, or `CONTRIBUTING.md`:
+raise violations even if the repo's docs allow them, and don't raise findings solely
+for breaking repo style prose. If an enforced CI tool (Checkstyle, ESLint, Prettier,
+SpotBugs, Ruff, etc.) genuinely conflicts with a fleet rule, report the conflict as a
+note rather than blocking the PR.
+
+Check added and changed lines for:
 
 - a loop inside a loop;
 - a `switch` (or `if`/`else` chain) inside a `switch`;
@@ -104,9 +125,10 @@ In the same pass, check the lines the diff adds or changes for nested control fl
   inner or local class, record, enum or interface (JUnit 5 `@Nested` test classes
   are allowed). Fix: move each type to its own file, placed by the hexagonal rule
   below;
-- hexagonal placement: a data carrier, result, key, stats holder or enum in
-  `application/service/` (belongs in the application DTO package or `domain`), an
-  adapter payload used in `application`/`domain`, or an import against the
+- hexagonal placement (using the repo's package/folder names, governed by fleet
+  rules): a data carrier, result, key, stats holder or enum in `application/service/`
+  (belongs in the application DTO package or `domain`), an adapter payload used in
+  `application`/`domain`, or an import against the
   `infrastructure → application → domain` direction;
 - hardcoded values: a `static final` (or field) constant holding a limit, size,
   interval, timeout, zone, format, pattern, prefix, name, URL or template code.

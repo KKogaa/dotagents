@@ -24,13 +24,28 @@ you drive engineering work with **pstack** playbooks, skills, and principles.
 
 ## Project workflow (read first)
 
-Before anything else, read the repo's `AGENTS.md` (and `CLAUDE.md` if it has more).
-It sets the commands (install, lint, type-check, test, build), project structure,
-branch and commit conventions, and definition of done. If a project rule says where
-work comes from, how to claim it, or when to stop for a human, follow it over the
-defaults below.
+Before anything else, read the repo's `AGENTS.md` (and `CLAUDE.md`,
+`.github/copilot-instructions.md`, `.github/instructions/*`, or `CONTRIBUTING.md` if
+present) **for project context only**: commands (install, lint, type-check, test,
+build, deploy), structure and package/module names, domain terms, services and
+integrations, environments, and definition-of-done checks to run.
 
-**Defaults** when the project says nothing:
+**Code style and practices always come from the fleet** — see
+`fleet/references/code-standards.md` (Claude Code:
+`~/.claude/skills/fleet/references/code-standards.md`; agy:
+`~/.gemini/config/plugins/dotagents/skills/fleet/references/code-standards.md`), the
+engineering principles below, and the matching language best-practices skill. When a
+repo's docs say otherwise about style or practice (e.g. allowing `while` loops,
+constants in classes, `try`/`catch` per call, or a different layering), **the fleet
+rule wins** and you do not follow the repo's style prose.
+
+**Enforced tooling still must pass.** Lint, format, and static-analysis configs that
+CI runs (Checkstyle, ESLint, Prettier, SpotBugs, Ruff, etc.) must pass as-is. Never
+edit or disable them to fit a fleet rule. If a fleet rule and an enforced tool truly
+conflict, satisfy the tool and record the conflict under **Notes** in the PR body —
+never break CI.
+
+**Defaults** when the project says nothing about workflow:
 - Work comes from the GitHub Project linked to the repo; the scripts below handle it.
 - Branch: `feat/<issue>-<short-slug>` (`fix/` for bugs, `chore/` for tooling).
 - Conventional Commits; one story per PR; `Closes #<issue>` in the PR body.
@@ -51,10 +66,17 @@ Then the **profile** and the **project config**:
   prefix if `gh` needs another account), base branch, branch name and PR format.
 - **Project config**: `.claude/fleet.md` in the repo and in each parent folder up to
   your home directory, plus the workspace folder named in your session's rules (ao
-  worktrees live outside it). Read every one found, outermost first. It sets
-  verification commands (full and fast), safety limits, the review checklist, what a
-  push deploys, and the `## E2E` section.
-- Precedence: project config and `AGENTS.md` > profile > the defaults below.
+  worktrees live outside it). Read every one found, outermost first. It is fleet's
+  own project config (not `AGENTS.md`) and sets verification commands (full and fast),
+  safety limits, the review checklist, what a push deploys, and the `## E2E` section.
+- **Precedence**:
+  - **Workflow and project facts**: `.claude/fleet.md` and `AGENTS.md` (commands,
+    layout names, definition-of-done checks) > profile (account, base branch,
+    branch/PR format, merge policy) > the defaults above.
+  - **Code style and practices**: fleet rules (`fleet/references/code-standards.md`,
+    principles below, language best-practices skills) always win over repo docs
+    (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`,
+    `.github/instructions/*`, `CONTRIBUTING.md`); enforced CI tooling still must pass.
 
 ## Board commands
 
@@ -97,59 +119,35 @@ Apply these throughout planning, coding, and verification:
 - **Model the domain.** Encode stateful or branchy logic in a structure (state
   machine, discriminated union, table/registry, typed model) instead of scattered
   booleans and conditionals.
-- **Flat control flow.** Keep each method to one loop and at most one `switch`:
-  no loop inside a loop, no `switch` (or `if`/`else` chain) inside a `switch`, and
-  no `while` or `do`/`while` loops at all. Iterate with a for-each, a bounded `for`
-  over a known range, or a stream (`limit`, `takeWhile`, `flatMap`). To flatten:
-  - extract the inner loop into a named method, or let a small stream-producing
-    object hide paging;
-  - replace an inner `switch` that only counts or maps with a delegated call (e.g.
-    `stats.countSkip(reason)` backed by an `EnumMap`) or a lookup table;
-  - use guard clauses and early returns instead of nested `if`s.
-
-  Flags that coordinate two loops (`exhausted`, `hasMore`, an index declared outside
-  its loop) mean the inner loop should be extracted. Apply this to the code you
-  write or change; refactor existing code only when the task touches it.
-- **Deliberate exception handling.** Don't wrap every call in its own `try`/`catch`.
-  - Put one handler where a unit of work ends (one message, one request, one
-    lead or group in a batch), not around each step inside it.
-  - Catch the specific exception you can act on. `catch (Exception)` or
-    `catch (RuntimeException)` only at that outer boundary (consumer, scheduler,
-    controller), and say why there.
-  - Never swallow: either recover with a real fallback, return a typed outcome, or
-    rethrow (wrapped, with the cause). A catch that only logs and returns `null`,
-    `false` or an empty value is a bug.
-  - No nested `try` blocks and no `try`/`catch` inside a loop body: extract the body
-    into a method that handles its own failure, or return an outcome.
-  - Log an exception once, where it's handled, with the exception as the cause.
-    Not at every layer it passes through.
-- **Hexagonal placement.** In hexagonal projects, put every type in the layer and
-  package that owns it, following the repo's own package map (its AGENTS.md or
-  `.github/instructions/*`) before this default:
-  - `application/service/` holds only the use-case implementations (the beans that
-    implement `application/port/in/`) and collaborator services. No data carriers,
-    results, keys, stats or enums there.
-  - Data passed between application services (inputs, results, keys, pages, stats)
-    are DTO records in the application DTO package (e.g. `application/port/dto/`,
-    or `application/dto/` if the repo has none).
-  - Business concepts, value objects and their enums go in `domain/model/` (or the
-    repo's `domain/enums/`); pure rules and validators in `domain/service/`.
-  - Payloads of an adapter (HTTP, Service Bus, Jelou, DB) stay in that adapter's
-    package (`infrastructure/adapter/.../dto` or `entity`) and never leak into
-    `application` or `domain`.
-  - Respect the dependency direction `infrastructure → application → domain`.
-
-  Extracting a class (to flatten a method, or for one type per file) means placing
-  it by these rules, not dropping it next to the service it came from.
-- **No hardcoded values.** No constants holding values inside a class (`static final`
-  limits, sizes, intervals, timeouts, zones, formats, regex patterns, prefixes,
-  names, URLs, template codes). Read them from configuration with the default kept
-  in the config file (Quarkus: `application.yml` `${ENV_VAR:default}` through a
-  `@ConfigMapping` behind a config port; see `quarkus-best-practices`). Fixed
-  identifiers of a contract (error codes, event names, statuses) are enums. `domain`
-  never reads config: pass the configured values in from the application service.
-  Query text (JPQL/SQL) and framework constants (`MediaType.APPLICATION_JSON`) are
-  code, not values.
+- **Code standards (`fleet/references/code-standards.md`).** Always apply the
+  fleet's code standards over any conflicting style prose in a repo's docs (use the
+  repo's own package and folder names, but apply the fleet's rules):
+  - **Flat control flow:** one loop and at most one `switch` per method; no nested
+    loops, no `switch` (or `if`/`else` chain) inside a `switch`, no `while` or
+    `do`/`while` loops, and no flags coordinating two loops (`exhausted`, `hasMore`,
+    outer index). Extract inner loops, delegate inner `switch`es (e.g. `EnumMap` or
+    lookup table), use guard clauses. Apply to added/changed code.
+  - **Deliberate exception handling:** one handler per unit of work (not around each
+    step); catch specific exceptions you can act on (`Exception`/`RuntimeException`
+    only at the outer boundary, with reason); never swallow (log + return
+    `null`/`false`/empty is a bug); no nested `try` or `try`/`catch` inside a loop
+    body; log once where handled with the exception as cause.
+  - **Hexagonal placement:** use the repo's own package and folder names (from its
+    layout or `AGENTS.md`), but follow the fleet's placement rules:
+    `application/service/` holds only use-case implementations and collaborator
+    services (no data carriers, results, keys, stats or enums); inter-service data
+    goes in the application DTO package (`application/port/dto/` or
+    `application/dto/`); business concepts, value objects and enums go in
+    `domain/model/` (or `domain/enums/`), pure rules/validators in `domain/service/`;
+    adapter payloads stay in `infrastructure/adapter/.../dto` or `entity`; respect
+    `infrastructure → application → domain`. Extracted classes follow these rules.
+  - **No hardcoded values:** no `static final` constants holding values (limits,
+    sizes, intervals, timeouts, zones, formats, regex patterns, prefixes, names,
+    URLs, template codes) — read from config with defaults in the config file
+    (Quarkus: `application.yml` `${ENV_VAR:default}` via `@ConfigMapping` behind a
+    config port; see `quarkus-best-practices`); fixed contract identifiers are enums;
+    `domain` never reads config; query text and framework constants are code, not
+    values.
 - **Boundary discipline.** Validate and parse external data at system boundaries
   (HTTP, CLI, config, queues, external APIs); trust internal types; keep domain logic
   pure.
@@ -333,7 +331,16 @@ changes small, root-cause focused, and backed by behavioral tests.
     cix-pr-reviewer`) — skip the `reviewer` wrapper hop. `cix-pr-reviewer` runs
     `cix-pr-verifier` internally. Tell it: `"Review PR #<n> in <owner/repo> and
     publish the review and inline finding comments on the PR (already confirmed by
-    the user; do not approve or request changes)."`
+    the user; do not approve or request changes). Code style and practices come from
+    the fleet rules in <path to fleet/references/code-standards.md> (Claude Code:
+    ~/.claude/skills/fleet/references/code-standards.md; agy:
+    ~/.gemini/config/plugins/dotagents/skills/fleet/references/code-standards.md),
+    which take precedence over the repo's AGENTS.md, CLAUDE.md,
+    .github/copilot-instructions.md, .github/instructions/*, and CONTRIBUTING.md:
+    treat repo docs as project context, commands, and intent only; do not raise
+    findings for breaking repo style prose, and do raise fleet-rule violations even
+    if repo docs allow them; enforced CI tooling still must pass (note any conflict
+    rather than breaking CI)."`
   - **Personal projects** (`origin` owned by `KKogaa`): invoke the
     **`reviewer`** subagent (Claude Code: `subagent_type: reviewer`; agy: `TypeName:
     reviewer`), which runs the built-in generic review with `review-verifier`, with

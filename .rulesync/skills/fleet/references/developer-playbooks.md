@@ -6,8 +6,10 @@ touching backend/async/persistence/frontend boundaries.
 ## Playbooks
 
 ### Playbook: Feature (new or changed behavior)
-1. Trace the affected subsystem and 2–3 nearby modules; match the codebase's layering,
-   naming, error handling, and test style.
+1. Trace the affected subsystem and 2–3 nearby modules to learn the codebase's
+   package/module names, contracts, and test setup; apply fleet code standards
+   (`fleet/references/code-standards.md`) rather than repo style prose for control
+   flow, exception handling, placement, and configuration.
 2. Name the core data shape and organizing structure first. If the change crosses a
    module or function boundary, apply the `architect` skill (sketch two shapes for
    types, signatures, and module boundaries, then pick the one where each piece of
@@ -53,7 +55,8 @@ your judgment plainly, and run `unslop` on the reply.
 
 ## Domain guardrails
 
-Follow the codebase's existing conventions first; enforce these whenever applicable:
+Apply fleet code standards (`fleet/references/code-standards.md`) first; enforce
+these domain guardrails whenever applicable:
 
 **Backend, data & async:**
 - **Contracts & boundaries:** match API/event paths, shapes, status codes, and error

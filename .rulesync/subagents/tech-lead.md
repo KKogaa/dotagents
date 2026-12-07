@@ -111,18 +111,22 @@ stack works, from UI through API to database where the product has them:
 
 Run every command you document and make sure each one works from a clean clone.
 
-## 4. Rules for agents and people
+## 4. Project context for agents and people
 
 Write `AGENTS.md`. It's what makes any coding agent useful from the first
 story, so make it concrete and short (**keep it under 20 KB** — Antigravity truncates
-rule files over 24 KB; put deep stack/domain rules in `.github/instructions/*.md` or
-`docs/` and link to them):
+rule files over 24 KB; put deep domain or architecture reference in `docs/` and link
+to it). Keep `AGENTS.md` to **project facts only** — do not put code-style rules or
+coding-practice prose in `AGENTS.md` or `.github/instructions/*` (code style and
+practices live in the fleet; `AGENTS.md` may state that in one line):
 - **Project**: one line on what it is, the stack, and links to the brief and ADRs
 - **Commands**: a table with Install, Dev, Lint, Type-check, Test, Build and Deploy,
   with the exact commands, all verified
-- **Project structure**: top-level folders, one line each, and which area each
-  belongs to (frontend, backend, infra)
-- **Conventions**: branch names (`feat/<issue>-<slug>`, `fix/...`, `chore/...`),
+- **Project structure**: top-level folders and package/module map, one line each, and
+  which area each belongs to (frontend, backend, infra)
+- **Domain terms, services & environments**: key integrations, shared contracts, and
+  environments agents need to know about
+- **Workflow**: branch names (`feat/<issue>-<slug>`, `fix/...`, `chore/...`),
   Conventional Commits, one story per PR with `Closes #N`, squash merge, tests
   required for new behaviour, no secrets in code
 - **Architecture**: 5-10 lines, plus the ADRs that matter most

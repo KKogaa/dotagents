@@ -78,6 +78,14 @@ but name them in a handoff when the work depends on them:
 
   When a project has none and you had to guess something important (base branch,
   how to test), offer to write one.
+- **Project context vs. fleet code standards (`references/code-standards.md`):**
+  repo docs (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`,
+  `.github/instructions/*`, `CONTRIBUTING.md`) are **project context only**
+  (commands, layout names, domain terms, services, environments, DoD checks). Code
+  style and practices always come from the fleet (repo package/folder names with
+  fleet rules); enforced CI tooling still must pass (note genuine conflicts instead
+  of disabling tools). `.claude/fleet.md` and profiles still govern workflow,
+  checklists, and safety limits.
 
 ## Work without a GitHub issue
 
@@ -285,14 +293,7 @@ role. AO accepts `--model auto` as a per-session override, but Copilot effort fl
 not supported by AO. The Copilot Auto routing profile (such as `balance`) can be
 forwarded through AO project environment settings, but that applies to all sessions in
 the project rather than only fleet-routed sessions; this routing does not set it. The
-file is the source of truth; this table is a summary. Core agents (`developer`,
-`reviewer`, `product-owner`, `tech-lead`) inherit the session's routed model across
-all three harnesses (agy, Claude Code, OpenCode); helper subagents (`comment-sicko`,
-`e2e`, `review-verifier`, `product-explorer`) run on `flash_lite` in agy (measured
-2026-12-07: `flash_lite` resolves to `gemini-3.5-flash-lite`, whereas `flash` resolves
-to `gemini-4-hydrogen-tiered-high`), `sonnet` in Claude Code, and
-`zai-coding-plan/glm-5.3-flash` in OpenCode so they don't burn flagship reasoning
-tokens on routine checks.
+file is the source of truth; this table is a summary.
 
 - `fleet-route pick <role|agent> --ao-flags` prints the `--harness`, `--model` and
   `--effort` flags for `ao spawn`; `--json` gives the choice and why others were skipped.

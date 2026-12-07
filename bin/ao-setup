@@ -178,8 +178,9 @@ function fleetBlock(kind, workspace) {
     lines.push(
       "",
       `This repo belongs to the workspace at ${workspace}. ao worktrees live outside that folder, so read`,
-      `${workspace}/AGENTS.md, ${workspace}/CLAUDE.md and ${workspace}/.claude/*.md (for example fleet.md)`,
-      "if they exist, and treat its sibling repos as the other services in this system.",
+      `${workspace}/AGENTS.md and ${workspace}/CLAUDE.md (if they exist) for project context (commands,`,
+      `layout, services) and ${workspace}/.claude/*.md (for example fleet.md) for fleet config; code style`,
+      "and practices always come from the fleet. Treat its sibling repos as the other services in this system.",
     );
   }
   lines.push(END);
