@@ -519,7 +519,7 @@ function installCleanupTimer(opts) {
     "[Service]",
     "Type=oneshot",
     `Environment="PATH=${pathDirs}"`,
-    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && printf "=== %s ===\\n" "$(date -Iseconds)" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetRoute}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
+    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && echo "=== $(date -Iseconds) ===" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetRoute}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
     "",
   ].join("\n");
 

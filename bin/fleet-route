@@ -823,11 +823,15 @@ function mark(target, what, opts) {
 
 // ---------- handoff ----------
 
-function git(cwd, args, env = {}) {
+function git(cwd, args, env = {}, { throwOnError = false } = {}) {
   const r = spawnSync("git", ["-C", cwd, ...args], {
     encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024,
   });
-  if (r.status !== 0) die(`git ${args[0]} failed in ${cwd}: ${(r.stderr || "").trim().split("\n")[0]}`);
+  if (r.status !== 0) {
+    const msg = `git ${args[0]} failed in ${cwd}: ${(r.stderr || "").trim().split("\n")[0]}`;
+    if (throwOnError) throw new Error(msg);
+    die(msg);
+  }
   return r.stdout;
 }
 
@@ -836,16 +840,16 @@ function git(cwd, args, env = {}) {
  * as a binary patch, through a throwaway index so the worktree and its index stay as
  * they are. Returns the changed paths and the patch file, or null when it's clean.
  */
-function exportChanges(worktree, patchFile) {
-  const files = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"])
+function exportChanges(worktree, patchFile, opts = {}) {
+  const files = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], {}, opts)
     .split("\0").filter(Boolean).map((l) => l.slice(3));
   if (!files.length) return null;
   const tmpIndex = path.join(os.tmpdir(), `fleet-route-index-${process.pid}-${Date.now()}`);
   try {
     const env = { GIT_INDEX_FILE: tmpIndex };
-    git(worktree, ["read-tree", "HEAD"], env);
-    git(worktree, ["add", "-A"], env);
-    const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env);
+    git(worktree, ["read-tree", "HEAD"], env, opts);
+    git(worktree, ["add", "-A"], env, opts);
+    const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env, opts);
     fs.writeFileSync(patchFile, patch, { mode: 0o600 });
   } finally {
     fs.rmSync(tmpIndex, { force: true });
@@ -1177,7 +1181,7 @@ const IN_PROGRESS_STATUSES = new Set(["in progress", "doing", "in-progress"]);
 const PR_STATE_ORDER = { OPEN: 0, MERGED: 1, CLOSED: 2 };
 const CLEANUP_IDLE_HOURS = Number(CONFIG.cleanup?.idle_hours ?? 24);
 const REVIEW_PASS_RE = /\b(listo para (fusionar|merge)|ready to merge)\b/i;
-const REVIEW_FAIL_RE = /\b(requiere (cambios|discusi[oó]n)|needs (changes|discussion)|cambios requeridos)\b/i;
+const REVIEW_FAIL_RE = /\b(requiere (cambios|discusi[oó]n)|needs (changes|discussion)|cambios requeridos|listo tras corregir los bloqueantes|ready once the blockers are fixed)\b/i;
 
 function isPersonalSlug(slug) {
   const owner = slug?.split("/")[0];
@@ -1474,7 +1478,7 @@ function cleanup(opts) {
           fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
           const targetPatch = path.join(handoffDir, `${sess.id}-${dateStamp}.patch`);
           try {
-            exportChanges(worktree, targetPatch);
+            exportChanges(worktree, targetPatch, { throwOnError: true });
             patchFile = targetPatch;
           } catch {
             skipReasons.push("failed to save uncommitted tracked changes patch");
@@ -1556,7 +1560,7 @@ function cleanup(opts) {
         fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
         const targetPatch = path.join(handoffDir, `${sess.id}-${dateStamp}.patch`);
         try {
-          exportChanges(worktree, targetPatch);
+          exportChanges(worktree, targetPatch, { throwOnError: true });
           patchFile = targetPatch;
         } catch {
           skipReasons.push("failed to save uncommitted tracked changes patch");

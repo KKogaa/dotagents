@@ -924,6 +924,7 @@ test("cleanup immediately closes non-personal open PRs once reviewer passed + CI
   const readyOid = makeBranch("svc", "w-ready", "feature/65-ready");
   const redCiOid = makeBranch("svc", "w-red-ci", "feature/66-red");
   const reqChangesOid = makeBranch("svc", "w-req-chg", "feature/67-changes");
+  const blockersAfterPassOid = makeBranch("svc", "w-blockers", "feature/68-blockers");
   const personalOpenOid = makeBranch("personal", "w-pers-open", "feat/10-open");
 
   fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
@@ -951,6 +952,16 @@ test("cleanup immediately closes non-personal open PRs once reviewer passed + CI
         comments: [],
       },
       {
+        number: 68, state: "OPEN", headRefName: "feature/68-blockers", headRefOid: blockersAfterPassOid,
+        url: "https://github.com/acme-org/svc/pull/68", reviewDecision: "REVIEW_REQUIRED",
+        statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        reviews: [
+          { state: "COMMENTED", body: "Ready to merge", submittedAt: iso(-120e3) },
+          { state: "COMMENTED", body: "Ready once the blockers are fixed", submittedAt: iso(-60e3) },
+        ],
+        comments: [],
+      },
+      {
         number: 10, state: "OPEN", headRefName: "feat/10-open", headRefOid: personalOpenOid,
         url: "https://github.com/KKogaa/personal/pull/10", reviewDecision: "APPROVED",
         statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
@@ -965,6 +976,7 @@ test("cleanup immediately closes non-personal open PRs once reviewer passed + CI
     session("w-ready", "agy", [okTurn(justNow)], { projectId: "svc", branch: "feature/65-ready", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
     session("w-red-ci", "agy", [okTurn(justNow)], { projectId: "svc", branch: "feature/66-red", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
     session("w-req-chg", "agy", [okTurn(justNow)], { projectId: "svc", branch: "feature/67-changes", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
+    session("w-blockers", "agy", [okTurn(justNow)], { projectId: "svc", branch: "feature/68-blockers", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
     session("w-pers-open", "agy", [okTurn(justNow)], { projectId: "personal", branch: "feat/10-open", activity: { state: "idle", lastActivityAt: justNow }, lastActivityAt: justNow, prs: [] }),
   ]);
 
@@ -978,4 +990,29 @@ test("cleanup immediately closes non-personal open PRs once reviewer passed + CI
   assert.deepEqual(res.killed, ["w-ready"]);
   assert.equal(res.candidates[0].reason, "pr-ready-for-merge");
   assert.equal(res.candidates[0].resumeCommand, "ao spawn --claim-pr 65");
+});
+
+test("cleanup survives a dirty worktree whose git patch export fails and continues killing safe sessions", () => {
+  const t = setup([], { projects: {}, gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  const unbornWt = path.join(t.home, ".ao", "data", "worktrees", "standalone", "sessions", "st-unborn");
+  const cleanWt = path.join(t.home, ".ao", "data", "worktrees", "standalone", "sessions", "st-clean");
+  fs.mkdirSync(unbornWt, { recursive: true });
+  fs.mkdirSync(cleanWt, { recursive: true });
+  assert.equal(spawnSync("git", ["-C", unbornWt, "init", "-q", "-b", "main"], { encoding: "utf8" }).status, 0);
+  fs.writeFileSync(path.join(unbornWt, "staged.txt"), "unborn\n");
+  assert.equal(spawnSync("git", ["-C", unbornWt, "add", "staged.txt"], { encoding: "utf8" }).status, 0);
+
+  const oldTs = iso(-30 * 3600e3);
+  t.write([
+    session("st-unborn", "agy", [okTurn(oldTs)], { projectId: "", branch: null, activity: { state: "idle", lastActivityAt: oldTs }, lastActivityAt: oldTs, prs: [] }),
+    session("st-clean", "agy", [okTurn(oldTs)], { projectId: "", branch: null, activity: { state: "idle", lastActivityAt: oldTs }, lastActivityAt: oldTs, prs: [] }),
+  ]);
+
+  const r = t.run("cleanup", "--kill", "--kill-dirty", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.deepEqual(res.killed, ["st-clean"]);
+  assert.equal(res.skipped.length, 1);
+  assert.equal(res.skipped[0].session, "st-unborn");
+  assert.match(res.skipped[0].reasons[0], /failed to save uncommitted tracked changes patch/);
 });
