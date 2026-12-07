@@ -279,8 +279,11 @@ burn flagship reasoning tokens on routine checks.
 - Quota left: never estimate it from token counts, from how much work was done, or from
   memory. `fleet-route pick` already reads it from toktop (`toktop quota --json`: %
   used and reset time per harness and window, agy split into its Gemini and Claude/GPT
-  pools) and skips a harness or pool whose window is used up until it resets; a pick
-  past the threshold carries a `note:` (`warnings` in `--json`). Mention that note to
+  pools) and skips a harness or pool once a window reaches `quota.block_at_used_pct`
+  (80% in `fleet-models.json`, so the fleet leaves 20% of every window for the human)
+  until it resets; a pick past the 70% threshold carries a `note:` (`warnings` in
+  `--json`). Never route around that reserve by marking a harness `ok` or picking a
+  model by hand. Mention that note to
   the human when you start long work on it. To answer "how much is left", run
   `fleet-route usage` or `toktop quota` and quote it, with the reset time. If it says
   quota wasn't read (toktop missing or failing), say so; don't fill in a number.

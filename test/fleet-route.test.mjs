@@ -701,11 +701,11 @@ test("toktop quota on a harness without pools blocks the harness", () => {
 });
 
 test("toktop quota past the threshold is picked but flagged", () => {
-  const t = setup([], { toktop: [quota("agy", "Gemini Models", "weekly", 90)] });
+  const t = setup([], { toktop: [quota("agy", "Gemini Models", "weekly", 75)] });
   const r = JSON.parse(t.run("pick", "developer", "--json", "--no-sync").out);
   assert.equal(r.model, "gemini-4-neon-medium");
-  assert.deepEqual(r.warnings.map((w) => w.split(",")[0]), ["toktop: weekly quota 90% used"]);
-  assert.match(t.run("pick", "developer", "--no-sync").out, /note: toktop: weekly quota 90% used/);
+  assert.deepEqual(r.warnings.map((w) => w.split(",")[0]), ["toktop: weekly quota 75% used"]);
+  assert.match(t.run("pick", "developer", "--no-sync").out, /note: toktop: weekly quota 75% used/);
 });
 
 test("stale, failed, old or already-reset toktop readings are ignored", () => {
