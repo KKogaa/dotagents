@@ -62,6 +62,13 @@ when the task touches it.
   `src/main` file: no nested, inner or local class, record, enum or interface (JUnit
   5 `@Nested` test classes are allowed). Move each type to its own file, placed by
   the hexagonal rule below.
+- **Records first (Java).** Use `record` for every immutable data type: DTOs,
+  domain models and value objects, map keys, results, `sealed` variants and adapter
+  payloads (Lombok `@Builder` past ~5 fields, invariants in the compact constructor).
+  Use a Lombok class only for JPA entities (`@Getter @Setter @NoArgsConstructor`,
+  never `@Data`), objects with real mutable state, and types a framework must
+  instantiate and mutate. This wins over a repo instruction that shows domain
+  models as Lombok classes; see `java-best-practices`.
 - **Hexagonal placement.** In hexagonal projects, use the repo's own package and
   folder names, but put every type in the layer that owns it by these rules:
   - `application/service/` holds only the use-case implementations (the beans that
