@@ -1,7 +1,7 @@
 // Unit tests for the worker cleanup systemd user timer in bin/dotagents doctor.
 // Uses a fake `workmux` and fake `systemctl` on PATH with throwaway HOME/XDG dirs.
 //   node --test test/dotagents-timer.test.mjs
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,10 +9,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const tempDirs = [];
+after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "dotagents");
 
 function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extraEnv = {}, agyHooks = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotagents-timer-test-"));
+  tempDirs.push(dir);
   const bin = path.join(dir, "bin");
   const home = path.join(dir, "home");
   const xdgCfg = path.join(dir, "config");

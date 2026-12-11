@@ -108,9 +108,11 @@ Everything runs inside WSL; Windows only hosts it. Work through this list in ord
    `agy plugin validate <dir> --strict`. `doctor` warns when the two versions differ.
 8. **workmux** (runs fleet workers). Install it and tmux, then run
    `workmux setup --hooks` in a terminal so workmux can see each harness's status
-   (`doctor` checks both). Trust the workspace folders once in agy
-   (`trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`) and Claude Code,
-   or every new worker stops at the folder-trust dialog.
+   (`doctor` checks both). `fleet-route spawn` trusts each agy worker's worktree for you
+   (it adds the exact path to `trustedWorkspaces` in
+   `~/.gemini/antigravity-cli/settings.json`, since agy doesn't trust subfolders). For
+   Claude Code, accept the folder-trust dialog once in a parent folder of your repos, or
+   every new Claude worker stops at it.
 9. **No per-repo registration.** Workers are plain git worktrees next to each repo, so
    there is nothing to register on a new machine.
 10. **Other skills** that other installers put in `~/.agents/skills` or

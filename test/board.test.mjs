@@ -1,13 +1,16 @@
 // Regression tests for bin/board (focusing on `board stale`). Runs the real script
 // against fake `gh` and `workmux` binaries on PATH in a throwaway directory.
 //   node --test test/board.test.mjs
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const tempDirs = [];
+after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "board");
 
@@ -71,6 +74,7 @@ function item(num, status, assignees = ["KKogaa"]) {
 
 function setup({ items, openPrs = [], branches = [], worktrees = [], failPrList = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-test-"));
+  tempDirs.push(dir);
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });

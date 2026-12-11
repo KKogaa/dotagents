@@ -2,13 +2,16 @@
 // (and `gh`, `toktop`) on PATH and a throwaway HOME and XDG_STATE_HOME, so no real worker,
 // tmux window or state is touched.
 //   node --test test/fleet-route.test.mjs
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const tempDirs = [];
+after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "fleet-route");
 const SECRET = "ghp_FAKEsecretVALUEthatMustNeverPrint";
@@ -28,6 +31,8 @@ else if (a[0] === "capture") {
   const t = (fx.captures || {})[a[1]];
   if (t == null) { process.stderr.write("agent_not_found\\n"); process.exit(5); }
   out(t);
+} else if (a[0] === "add" && a.includes("--dry-run")) {
+  out("Worktree: " + path.join(process.cwd() + "__worktrees", opt("--name")) + "\\nBranch:   x\\n");
 } else if (a[0] === "add") {
   if (fx.addFails) { process.stderr.write("Error: boom\\n"); process.exit(1); }
   fs.mkdirSync(path.join(process.cwd() + "__worktrees", opt("--name")), { recursive: true });
@@ -90,6 +95,7 @@ const agent = (worktree, kind, status, extra = {}) => ({
 
 function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers = {}, state: initial = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-route-test-"));
+  tempDirs.push(dir);
   const bin = path.join(dir, "bin");
   const home = path.join(dir, "home");
   fs.mkdirSync(bin);
@@ -295,7 +301,7 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   const r = t.runIn(repo, "spawn", "developer", "feat/7-login", "--prompt", "Implement story #7", "--no-sync");
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /proj:feat-7-login: developer on agy gemini-4-neon-medium/);
-  const add = t.wmCalls().find((c) => c.args[0] === "add");
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run"));
   const arg = (f) => add.args[add.args.indexOf(f) + 1];
   assert.deepEqual([add.args[1], arg("--name"), arg("-a"), arg("--base")],
     ["feat/7-login", "feat-7-login", "agy --model gemini-4-neon-medium", "origin/develop"]);
@@ -309,7 +315,7 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
 
   const pr = t.runIn(repo, "spawn", "reviewer", "--pr", "12", "--prompt", "Review PR #12", "--no-sync", "--skip", "agy", "--json");
   assert.equal(pr.code, 0, pr.err);
-  const prAdd = t.wmCalls().filter((c) => c.args[0] === "add")[1];
+  const prAdd = t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--dry-run"))[1];
   assert.deepEqual([prAdd.args[1], prAdd.args[prAdd.args.indexOf("--pr") + 1], prAdd.args.includes("--base")], ["pr-12", "12", false]);
   assert.equal(JSON.parse(pr.out).agent, "reviewer");
 
@@ -318,6 +324,42 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   const f = failed.runIn(repo2, "spawn", "developer", "feat/8", "--prompt", "x", "--no-sync");
   assert.equal(f.code, 1);
   assert.match(f.err, /workmux add failed .*boom/);
+});
+
+test("spawn trusts an agy worker's exact worktree path before starting it, once, keeping agy's other settings", () => {
+  const t = setup();
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const settingsFile = path.join(t.home, ".gemini", "antigravity-cli", "settings.json");
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  fs.writeFileSync(settingsFile, JSON.stringify({ model: "x", permissions: { allow: ["a"] }, trustedWorkspaces: ["/elsewhere"] }));
+  const wtPath = path.join(fs.realpathSync(repo) + "__worktrees", "feat-7");
+  const r = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
+  assert.equal(r.code, 0, r.err);
+  const calls = t.wmCalls().filter((c) => c.args[0] === "add");
+  assert.deepEqual(calls.map((c) => c.args.includes("--dry-run")), [true, false], "trusted before the real add");
+  const settings = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+  assert.deepEqual(settings, { model: "x", permissions: { allow: ["a"] }, trustedWorkspaces: ["/elsewhere", wtPath] });
+  assert.equal(t.state().workers["proj:feat-7"].trusted, true);
+
+  t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")).trustedWorkspaces, ["/elsewhere", wtPath], "idempotent");
+
+  const claude = t.runIn(repo, "spawn", "developer", "feat/8", "--prompt", "x", "--no-sync", "--skip", "agy");
+  assert.equal(claude.code, 0, claude.err);
+  assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).trustedWorkspaces.length, 2, "only agy workers are trusted");
+
+  const fresh = setup();
+  const repo2 = repoAt(path.join(fresh.dir, "proj"));
+  assert.equal(fresh.runIn(repo2, "spawn", "developer", "feat/9", "--prompt", "x", "--no-sync").code, 0);
+  const created = path.join(fresh.home, ".gemini", "antigravity-cli", "settings.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(created, "utf8")).trustedWorkspaces, [path.join(fs.realpathSync(repo2) + "__worktrees", "feat-9")]);
+
+  fs.writeFileSync(created, "{ not json");
+  const bad = fresh.runIn(repo2, "spawn", "developer", "feat/10", "--prompt", "x", "--no-sync");
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /not valid JSON/);
+  assert.equal(fs.readFileSync(created, "utf8"), "{ not json", "a broken file is never overwritten");
+  assert.ok(!fresh.wmCalls().some((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && c.args[1] === "feat/10"));
 });
 
 test("wait settles on done and waiting, and doesn't trust agy's done when its output asks the human", () => {
@@ -433,7 +475,7 @@ test("handoff saves uncommitted work as a patch, leaves the old worktree alone, 
   assert.equal(fs.readFileSync(path.join(copy, "a.txt"), "utf8"), "one\ntwo\n");
   assert.ok(fs.existsSync(path.join(copy, "new.txt")) && !fs.existsSync(path.join(copy, "ignored.txt")));
 
-  const add = t.wmCalls().find((c) => c.args[0] === "add");
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run"));
   assert.equal(add.args[add.args.indexOf("--base") + 1], "feat/c1");
   assert.match(add.args[1], /^feat\/c1-handoff-/);
   const state = t.state();

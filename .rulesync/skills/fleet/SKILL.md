@@ -134,9 +134,10 @@ session and no push event from workers. You learn what a worker did by blocking 
   worker: ask the human to run `workmux setup --hooks` (it is interactive). Worktrees sit
   next to the repo, so a worker finds a workspace's `.claude/fleet.md`, `AGENTS.md` and
   `CLAUDE.md` by walking up parent folders. agy and Claude Code ask to trust a new folder
-  before they start: the workspace folder must already be trusted (agy:
-  `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`; Claude Code: accept the
-  dialog once in the workspace folder), or every worker stops at that dialog.
+  before they start. For agy, `fleet-route spawn` adds the worker's exact worktree path to
+  `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json` first (agy doesn't
+  trust subfolders of a trusted folder). For Claude Code, accept the dialog once in a parent
+  folder of the repos (Claude Code does trust subfolders), or every Claude worker stops at it.
 - **Parallel workers (across repos and within a single repo):** every worker has its own
   worktree and branch, so the fleet can run several `developer` workers in parallel both
   across repos **and within the same repo** when stories are safely independent:

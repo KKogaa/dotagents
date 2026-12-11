@@ -11,7 +11,9 @@
 //       Start a worker: picks the harness, writes the prompt (worker rules + task) and runs
 //       `workmux add <branch> -b -a <cmd> -P <prompt>` in the repo (default: the current one).
 //       The base defaults to origin/develop when it exists, else origin's default branch;
-//       --pr checks out that PR instead (branch defaults to pr-<n>). The worker is recorded
+//       --pr checks out that PR instead (branch defaults to pr-<n>). For a harness that asks
+//       to trust a new folder (agy), the worktree path is added to its trusted list first
+//       (`trust_file` in fleet-models.json). The worker is recorded
 //       so wait, send, handoff and cleanup know its repo, harness and model. Prints its
 //       target (<project>:<name>). --from records it as the handoff of that worker (the
 //       spawn `handoff` prints passes it). Exit 3 when no harness is available.
@@ -924,6 +926,43 @@ const agentOf = (target) => (CONFIG.roles[target] ? CONFIG.roles[target].agents?
 const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-");
 
 /**
+ * Trust a worker's folder in a harness that asks before it starts in a new folder (agy:
+ * `trust_file` in fleet-models.json, its `trustedWorkspaces` list). agy doesn't trust the
+ * subfolders of a trusted folder, so the exact worktree path is added. Idempotent; other
+ * keys are kept. Returns true when it added the path. Throws FleetError on an unreadable file.
+ */
+function trustFolder(harness, dir) {
+  const setting = CONFIG.harnesses[harness]?.trust_file;
+  if (!setting) return false;
+  const file = setting.replace(/^~(?=\/)/, os.homedir());
+  let settings = {};
+  if (fs.existsSync(file)) {
+    try {
+      settings = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e) {
+      throw new FleetError(`can't trust ${dir} for ${harness}: ${file} is not valid JSON (${e.message}); fix it or trust the folder by hand`);
+    }
+  }
+  const trusted = Array.isArray(settings.trustedWorkspaces) ? settings.trustedWorkspaces : [];
+  if (trusted.includes(dir)) return false;
+  settings.trustedWorkspaces = [...trusted, dir];
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.fleet-route-${process.pid}`;
+  const mode = fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode });
+  fs.renameSync(tmp, file);
+  return true;
+}
+
+/** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
+function plannedWorktree(args, repo) {
+  const r = workmux([...args, "--dry-run"], { cwd: repo, timeout: 60e3 });
+  const line = r.code === 0 ? r.out.split("\n").find((l) => l.startsWith("Worktree:")) : null;
+  if (!line) throw new FleetError(`workmux add --dry-run failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no worktree in its plan"}`);
+  return line.slice("Worktree:".length).trim();
+}
+
+/**
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
  */
@@ -949,6 +988,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${String(task).trim()}\n`, { mode: 0o600 });
   const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
+  const trusted = CONFIG.harnesses[choice.harness]?.trust_file ? trustFolder(choice.harness, plannedWorktree(args, repo)) : false;
   const r = workmux(args, { cwd: repo, timeout: 300e3 });
   if (r.code !== 0) {
     throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
@@ -956,7 +996,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const worker = {
     name, project, repo, path: workmux(["path", name], { cwd: repo }).out.trim() || null, branch: localBranch,
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
-    role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(),
+    role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: true } : {}),
   };
   saveWorker(worker);
   if (from) {
