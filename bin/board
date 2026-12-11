@@ -9,7 +9,7 @@
 //   board claim <issue>               assign yourself, move to In Progress
 //   board move <issue> <status>       todo | in-progress | in-review | done | <name>
 //   board release <issue>             unassign yourself, move back to Todo
-//   board stale [--release]           In Progress stories with no open PR, branch, or live ao session
+//   board stale [--release]           In Progress stories with no open PR, branch, or live workmux worker
 //
 // Options: --repo owner/name (default: the current repo), --project owner/number
 // (default: the one Project linked to the repo), --json.
@@ -287,37 +287,22 @@ function matchesIssueNum(text, num) {
   return new RegExp(`(?<!\\w)#${num}\\b`).test(s) || new RegExp(`(?:^|[/\\-_])${num}(?:$|[/\\-_])`).test(s);
 }
 
-function projectIdsForRepo(repo) {
-  const repoName = repo.split("/")[1]?.toLowerCase();
-  const r = spawnSync("ao", ["project", "ls", "--json"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
-  if (r.error || r.status !== 0) return repoName ? new Set([repoName]) : null;
-  try {
-    const projects = JSON.parse(r.stdout || "{}").projects || [];
-    const ids = new Set();
-    for (const p of projects) {
-      const g = spawnSync("ao", ["project", "get", p.id, "--json"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
-      const proj = g.status === 0 ? JSON.parse(g.stdout || "{}").project : null;
-      const m = String(proj?.repo || "").match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
-      const slug = m ? `${m[1]}/${m[2]}` : null;
-      if (slug && slug.toLowerCase() === repo.toLowerCase()) ids.add(p.id);
-      else if (!slug && p.id?.toLowerCase() === repoName) ids.add(p.id);
-    }
-    return ids;
-  } catch {
-    return repoName ? new Set([repoName]) : null;
-  }
-}
+const repoSlug = (dir) => {
+  const r = spawnSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
+  const m = String(r.stdout || "").trim().match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+  return r.status === 0 && m ? `${m[1]}/${m[2]}` : null;
+};
 
-function liveAoSessions(repo) {
-  const r = spawnSync("ao", ["session", "ls", "--json"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+/** workmux worktrees of this repo with an open window or a tracked agent (`workmux list --all --json`). */
+function liveWorktrees(repo) {
+  const r = spawnSync("workmux", ["list", "--all", "--json"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
   if (r.error || r.status !== 0) return [];
   try {
-    const parsed = JSON.parse(r.stdout || "{}");
-    const projectIds = projectIdsForRepo(repo);
-    return (parsed.data || []).filter((s) =>
-      !s.isTerminated &&
-      !["terminated", "exited"].includes(s.status) &&
-      (!projectIds || !s.projectId || projectIds.has(s.projectId)));
+    const slugs = new Map();
+    const slugOf = (p) => (slugs.has(p) ? slugs.get(p) : slugs.set(p, repoSlug(p)).get(p));
+    return JSON.parse(r.stdout || "[]").filter((w) =>
+      !w.is_main && (w.is_open || (w.agent_statuses || []).length) &&
+      String(slugOf(w.project_path) || "").toLowerCase() === repo.toLowerCase());
   } catch {
     return [];
   }
@@ -334,7 +319,7 @@ function cmdStale(repo, project, opts) {
     "--json", "number,headRefName,title,body"], { json: true }) || [];
   const rawBranches = gh(["api", `repos/${repo}/branches?per_page=100`, "--paginate", "--jq", ".[].name"]) || "";
   const branches = rawBranches.split("\n").map((b) => b.trim()).filter((b) => b && !["main", "master", "develop"].includes(b));
-  const sessions = liveAoSessions(repo);
+  const worktrees = liveWorktrees(repo);
 
   const stale = [];
   for (const it of inProgress) {
@@ -343,9 +328,8 @@ function cmdStale(repo, project, opts) {
     if (hasPr) continue;
     const hasBranch = branches.some((b) => new RegExp(`(?:^|[/\\-_])${it.number}(?:$|[/\\-_])`).test(b));
     if (hasBranch) continue;
-    const hasSession = sessions.some((s) =>
-      matchesIssueNum(s.displayName, it.number) || (!String(s.branch || "").startsWith("ao/") && matchesIssueNum(s.branch, it.number)));
-    if (hasSession) continue;
+    const hasWorker = worktrees.some((w) => matchesIssueNum(w.handle, it.number) || matchesIssueNum(w.branch, it.number));
+    if (hasWorker) continue;
     stale.push({
       number: it.number,
       title: it.title,
@@ -401,7 +385,7 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release|stale> [args] 
   move <issue> <status>       todo | in-progress | in-review | done | <column name>
   release <issue>             unassign yourself and move back to Todo
   stale [--release]           In Progress stories with no open PR, no remote branch
-                              matching the issue number, and no live ao session;
+                              matching the issue number, and no live workmux worker;
                               prints the \`board release <n>\` fix (or runs it with --release)
 
 Pick the account with GH_TOKEN, e.g. GH_TOKEN=$(gh auth token -u <login>) board next`;

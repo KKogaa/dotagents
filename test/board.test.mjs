@@ -1,5 +1,5 @@
 // Regression tests for bin/board (focusing on `board stale`). Runs the real script
-// against fake `gh` and `ao` binaries on PATH in a throwaway directory.
+// against fake `gh` and `workmux` binaries on PATH in a throwaway directory.
 //   node --test test/board.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -45,18 +45,11 @@ else if (a[0] === "api" && a[1] === "graphql") {
 } else process.exit(1);
 `;
 
-const FAKE_AO = `#!/usr/bin/env node
+const FAKE_WORKMUX = `#!/usr/bin/env node
 const fs = require("fs");
-const fx = JSON.parse(fs.readFileSync(process.env.FAKE_AO_FIXTURE, "utf8"));
 const a = process.argv.slice(2);
-if (a[0] === "session" && a[1] === "ls") {
-  process.stdout.write(JSON.stringify({ data: fx.sessions || [] }));
-} else if (a[0] === "project" && a[1] === "ls") {
-  process.stdout.write(JSON.stringify({ projects: fx.projects || [{ id: "toktop" }, { id: "other" }] }));
-} else if (a[0] === "project" && a[1] === "get") {
-  const map = { toktop: { id: "toktop", repo: "https://github.com/KKogaa/toktop.git" }, other: { id: "other", repo: "https://github.com/KKogaa/other.git" } };
-  process.stdout.write(JSON.stringify({ project: map[a[2]] || { id: a[2] } }));
-} else process.exit(1);
+if (a[0] === "list" && a.includes("--all") && a.includes("--json")) process.stdout.write(fs.readFileSync(process.env.FAKE_WM_FIXTURE, "utf8"));
+else process.exit(1);
 `;
 
 function item(num, status, assignees = ["KKogaa"]) {
@@ -76,21 +69,32 @@ function item(num, status, assignees = ["KKogaa"]) {
   };
 }
 
-function setup({ items, openPrs = [], branches = [], sessions = [], failPrList = false }) {
+function setup({ items, openPrs = [], branches = [], worktrees = [], failPrList = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-test-"));
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, "ao"), FAKE_AO, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "workmux"), FAKE_WORKMUX, { mode: 0o755 });
+  // Main checkouts whose origin tells board which GitHub repo a worktree belongs to.
+  const repos = {};
+  for (const name of ["toktop", "other"]) {
+    repos[name] = path.join(dir, name);
+    fs.mkdirSync(repos[name]);
+    spawnSync("git", ["-C", repos[name], "init", "-q"]);
+    spawnSync("git", ["-C", repos[name], "remote", "add", "origin", `https://github.com/KKogaa/${name}.git`]);
+  }
   const ghFixture = path.join(dir, "gh.json");
-  const aoFixture = path.join(dir, "ao.json");
+  const wmFixture = path.join(dir, "workmux.json");
   fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, branches, failPrList }));
-  fs.writeFileSync(aoFixture, JSON.stringify({ sessions }));
+  fs.writeFileSync(wmFixture, JSON.stringify(worktrees.map((w) => ({
+    project: w.repo, project_path: repos[w.repo], handle: w.handle, branch: w.branch, path: path.join(`${repos[w.repo]}__worktrees`, w.handle),
+    is_main: false, mode: "window", has_uncommitted_changes: false, is_open: w.is_open, agent_statuses: w.agent_statuses || [], created_at: 0,
+  }))));
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     FAKE_GH_FIXTURE: ghFixture,
     FAKE_GH_LOG: path.join(dir, "gh.log"),
-    FAKE_AO_FIXTURE: aoFixture,
+    FAKE_WM_FIXTURE: wmFixture,
   };
   const run = (...args) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8" });
@@ -102,7 +106,7 @@ function setup({ items, openPrs = [], branches = [], sessions = [], failPrList =
   return { run, ghCalls };
 }
 
-test("board stale finds only In Progress stories with no open PR, branch, or live ao session", () => {
+test("board stale finds only In Progress stories with no open PR, branch, or live workmux worker", () => {
   const t = setup({
     items: [
       item(10, "Todo"),
@@ -114,11 +118,11 @@ test("board stale finds only In Progress stories with no open PR, branch, or liv
     ],
     openPrs: [{ number: 50, headRefName: "feat/11-has-pr", title: "Has PR", body: "Closes #11" }],
     branches: ["main", "feat/12-has-branch"],
-    sessions: [
-      { id: "toktop-1", projectId: "toktop", displayName: "toktop: #13 active work", branch: "ao/toktop-1/root", status: "working", isTerminated: false },
-      { id: "toktop-2", projectId: "toktop", displayName: "toktop: #19 dead spawn", branch: "ao/toktop-2/root", status: "exited", isTerminated: false },
-      { id: "toktop-19", projectId: "toktop", displayName: "toktop: unrelated task", branch: "ao/toktop-19/root", status: "working", isTerminated: false },
-      { id: "other-24", projectId: "other", displayName: "other: #24 unrelated repo", branch: "feat/24-other", status: "working", isTerminated: false },
+    worktrees: [
+      { repo: "toktop", handle: "feat-13-active", branch: "feat/13-active", is_open: true, agent_statuses: ["working"] },
+      { repo: "toktop", handle: "feat-19-dead", branch: "feat/19-dead", is_open: false },
+      { repo: "toktop", handle: "chore-cleanup", branch: "chore/cleanup", is_open: true },
+      { repo: "other", handle: "feat-24-other", branch: "feat/24-other", is_open: true, agent_statuses: ["working"] },
     ],
   });
 
@@ -143,7 +147,6 @@ test("board stale --release unassigns and moves stale stories back to Todo", () 
     ],
     openPrs: [{ number: 50, headRefName: "feat/11-ok", title: "OK", body: "" }],
     branches: ["main"],
-    sessions: [],
   });
 
   const r = t.run("stale", "--repo", "KKogaa/toktop", "--release", "--json");
