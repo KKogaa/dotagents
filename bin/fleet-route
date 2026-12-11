@@ -3,7 +3,8 @@
 // fleet workers in workmux (git worktree + tmux window per worker).
 //
 //   fleet-route pick <role|agent> [--json | --agent-cmd] [--skip h1,h2] [--no-sync]
-//       First available candidate. --agent-cmd prints the agent command for
+//       First available candidate; with `quota.balance` set, a later one with clearly more
+//       quota left once the first is past the soft limit. --agent-cmd prints the agent command for
 //       `workmux add -a '<cmd>'` (harness CLI with its model and effort flags). Runs `sync`
 //       first unless --no-sync. Exit 3 when none is available.
 //   fleet-route spawn <role|agent> [<branch>] (--prompt-file f | --prompt text) [--repo dir]
@@ -403,6 +404,10 @@ function quotaFor(key, threshold) {
   };
 }
 
+/** The fullest of the quota windows, or null without a reading. Any one full window stops
+ * a harness, so the fullest is what's left, however soon the others reset. */
+const usedPct = (rows) => (rows.length ? Math.max(...rows.map((q) => q.used_pct)) : null);
+
 /** Per-harness availability: readiness, manual marks, toktop quota, and calibrated limits. */
 function harnessStatus({ withUsage = true } = {}) {
   const now = Date.now();
@@ -423,6 +428,7 @@ function harnessStatus({ withUsage = true } = {}) {
     const hq = quotaFor(h, threshold);
     if (hq.blocks.length) (s.available = false, s.reasons.push(...hq.blocks));
     s.quota = hq.rows;
+    s.used_pct = usedPct(hq.rows);
     s.warnings = hq.warnings;
     const pools = Object.keys(cfg.pools || {});
     if (pools.length) {
@@ -431,7 +437,8 @@ function harnessStatus({ withUsage = true } = {}) {
         const pm = state.marks?.[`${h}:${p}`];
         const pq = quotaFor(`${h}:${p}`, threshold);
         const reasons = [...(markActive(pm, now) ? [describeMark(pm)] : []), ...pq.blocks];
-        s.pools[p] = { available: !reasons.length, reasons, quota: pq.rows, warnings: pq.warnings };
+        const used_pct = usedPct([...hq.rows, ...pq.rows]);
+        s.pools[p] = { available: !reasons.length, reasons, quota: pq.rows, used_pct, warnings: pq.warnings };
       }
     }
     if (usage[h]) {
@@ -479,33 +486,65 @@ function agentCommand(c) {
   return [h.command, h.model_flag, c.model, ...effort].map(shq).join(" ");
 }
 
-/** First available candidate for a role, or { choice: null } with why each was skipped. */
+/** Why a candidate can't be picked now, or null when it can. */
+function skipReason(c, status, skip) {
+  if (markKeys(c.harness, c.model).some((k) => skip.has(k))) return "skipped";
+  const s = status[c.harness];
+  if (!s?.available) return s ? s.reasons.join("; ") : "unknown harness";
+  const pool = poolOf(c.harness, c.model);
+  if (pool && s.pools?.[pool] && !s.pools[pool].available) return `${pool} pool ${s.pools[pool].reasons.join("; ")}`;
+  return null;
+}
+
+/** How used a candidate's quota is (its pool's when it has one), or null without a reading. */
+function candidateUsed(c, status) {
+  const s = status[c.harness];
+  const pool = poolOf(c.harness, c.model);
+  return pool ? s.pools[pool].used_pct : s.used_pct;
+}
+
+/**
+ * The preferred candidate, unless it is past `quota.balance.soft_used_pct` and a later one
+ * is at least `min_advantage_pct` points less used: then the first such one, with why.
+ * A later candidate with no quota reading, or with `"balance": false`, is never taken.
+ */
+function balance(allowed, status) {
+  const [preferred, ...later] = allowed;
+  const cfg = QUOTA.balance;
+  const used = cfg ? candidateUsed(preferred, status) : null;
+  if (used === null || used < cfg.soft_used_pct) return { pick: preferred };
+  const target = later.find((c) => {
+    const other = c.balance === false ? null : candidateUsed(c, status);
+    return other !== null && used - other >= cfg.min_advantage_pct;
+  });
+  if (!target) return { pick: preferred };
+  const other = candidateUsed(target, status);
+  const reason = `${preferred.harness} ${preferred.model} is ${Math.round(used)}% used (soft limit ${cfg.soft_used_pct}%); ` +
+    `${target.harness} ${target.model} is ${Math.round(other)}% used`;
+  const from = { harness: preferred.harness, model: preferred.model, used_pct: used };
+  return { pick: target, balanced: { from, reason } };
+}
+
+/**
+ * First available candidate for a role, balanced by quota left, or { choice: null }.
+ * `tried` says why each unavailable candidate ahead of the choice was skipped.
+ */
 function choose(target, skip = new Set()) {
   const bad = disallowed();
   if (bad.length) die(`fleet-models.json uses models outside "allowed": ${bad.join(", ")}`);
   const [role, def] = roleFor(target);
   const status = harnessStatus();
-  const tried = [];
-  for (const c of def.candidates) {
-    const s = status[c.harness];
-    const keys = markKeys(c.harness, c.model);
-    if (keys.some((k) => skip.has(k))) {
-      tried.push({ ...c, skipped: "skipped" });
-      continue;
-    }
-    if (!s?.available) {
-      tried.push({ ...c, skipped: s ? s.reasons.join("; ") : "unknown harness" });
-      continue;
-    }
-    const pool = poolOf(c.harness, c.model);
-    if (pool && s.pools?.[pool] && !s.pools[pool].available) {
-      tried.push({ ...c, skipped: `${pool} pool ${s.pools[pool].reasons.join("; ")}` });
-      continue;
-    }
-    const warnings = [...(s.warnings || []), ...(pool ? s.pools?.[pool]?.warnings || [] : [])];
-    return { role, choice: { ...c, agentCmd: agentCommand(c), ...(warnings.length ? { warnings } : {}) }, tried };
-  }
-  return { role, choice: null, tried };
+  const checked = def.candidates.map((c) => ({ c, skipped: skipReason(c, status, skip) }));
+  const allowed = checked.filter((x) => !x.skipped).map((x) => x.c);
+  const { pick: c, balanced } = allowed.length ? balance(allowed, status) : {};
+  const ahead = c ? checked.slice(0, def.candidates.indexOf(c)) : checked;
+  const tried = ahead.filter((x) => x.skipped).map((x) => ({ ...x.c, skipped: x.skipped }));
+  if (!c) return { role, choice: null, tried };
+  const pool = poolOf(c.harness, c.model);
+  const s = status[c.harness];
+  const warnings = [...(s.warnings || []), ...(pool ? s.pools?.[pool]?.warnings || [] : [])];
+  const choice = { ...c, agentCmd: agentCommand(c), ...(warnings.length ? { warnings } : {}), ...(balanced ? { balanced } : {}) };
+  return { role, choice, tried };
 }
 
 const splitList = (s) => String(s || "").split(",").filter(Boolean);
@@ -518,6 +557,7 @@ function pick(target, opts) {
     else if (opts.json) console.log(JSON.stringify({ role, ...choice, skipped: tried }, null, 2));
     else {
       console.log(`${role}: ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}`);
+      if (choice.balanced) console.log(`  balanced: ${choice.balanced.reason}`);
       for (const w of choice.warnings || []) console.log(`  note: ${w}`);
       for (const t of tried) console.log(`  skipped ${t.harness} ${t.model}: ${t.skipped}`);
     }
@@ -847,11 +887,12 @@ function usageReport(json) {
       console.log(`${indent}quota ${windowName(q.window).padEnd(6)} ${String(Math.round(q.used_pct)).padStart(3)}% used${q.resets_at ? `, resets ${q.resets_at}` : ""}`);
     }
   };
+  const used = (pct) => (pct === null ? "" : `, ${Math.round(pct)}% used`);
   for (const s of Object.values(status)) {
-    console.log(`${s.harness}: ${s.available ? "available" : "unavailable"}${s.reasons.length ? ` (${s.reasons.join("; ")})` : ""}`);
+    console.log(`${s.harness}: ${s.available ? "available" : "unavailable"}${used(s.used_pct)}${s.reasons.length ? ` (${s.reasons.join("; ")})` : ""}`);
     quotaLines(s.quota || [], "  ");
     for (const [p, ps] of Object.entries(s.pools || {})) {
-      console.log(`  pool ${p}: ${ps.available ? "available" : "unavailable"}${ps.reasons.length ? ` (${ps.reasons.join("; ")})` : ""}`);
+      console.log(`  pool ${p}: ${ps.available ? "available" : "unavailable"}${used(ps.used_pct)}${ps.reasons.length ? ` (${ps.reasons.join("; ")})` : ""}`);
       quotaLines(ps.quota || [], "    ");
     }
     if (!s.windows) {

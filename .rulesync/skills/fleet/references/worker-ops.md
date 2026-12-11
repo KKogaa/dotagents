@@ -1,4 +1,4 @@
-# Worker operations: parallel waves, cleanup and quota marks
+# Worker operations: parallel waves, cleanup, quota balancing and marks
 
 Detail for the `fleet` skill's workmux section: how to plan a parallel wave, and how
 `fleet-route cleanup` and `fleet-route sync` apply the rules in SKILL.md.
@@ -63,6 +63,19 @@ created, reviewer passed, CI green, clean) or abandoned.
   (`dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; checked
   by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
   `systemctl --user disable --now dotagents-cleanup.timer`. (macOS `launchd`: follow-up.)
+
+## Balancing by quota left (`quota.balance`)
+
+`pick`, `spawn` and `handoff` keep the candidate order until the first available
+candidate is `soft_used_pct` (60) used. Then they take the first later candidate that is
+at least `min_advantage_pct` (15) points less used, and `pick` says so (`balanced:`, or
+`balanced.from` and `balanced.reason` in `--json`). "Used" is the fullest of a harness's
+or pool's toktop windows (5h, weekly), shown by `fleet-route usage`.
+
+Never taken this way: a candidate with no quota reading, or marked `"balance": false` in
+`fleet-models.json` (the Copilot and OpenCode fallbacks, so a role never drops to a much
+weaker model just to even out quota). Both are still used when everything above them is
+blocked. `block_at_used_pct` always applies. Remove `quota.balance` to turn it off.
 
 ## Quota marks (`fleet-route sync`)
 
