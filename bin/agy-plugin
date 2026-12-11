@@ -2,8 +2,8 @@
 // agy-plugin: install the dotagents fleet into Antigravity CLI (agy), which rulesync
 // doesn't target. Builds a native agy plugin from what rulesync generated for Claude
 // Code, validates it with `agy plugin validate --strict`, and installs it at
-// ~/.gemini/config/plugins/dotagents/ (global, so every agy session and ao agy worker
-// sees it).
+// ~/.gemini/config/plugins/dotagents/ (global, so every agy session and workmux agy
+// worker sees it).
 //
 //   agy-plugin build    build, validate and install (only touches that one folder)
 //   agy-plugin check    exit 0 if the installed plugin matches a fresh build, 1 if not

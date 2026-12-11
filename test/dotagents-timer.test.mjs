@@ -1,7 +1,7 @@
-// Unit tests for the ao cleanup systemd user timer in bin/dotagents doctor.
-// Uses a fake `ao` and fake `systemctl` on PATH with throwaway HOME/XDG dirs.
+// Unit tests for the worker cleanup systemd user timer in bin/dotagents doctor.
+// Uses a fake `workmux` and fake `systemctl` on PATH with throwaway HOME/XDG dirs.
 //   node --test test/dotagents-timer.test.mjs
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,10 +9,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const tempDirs = [];
+after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "dotagents");
 
-function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extraEnv = {} } = {}) {
+function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extraEnv = {}, agyHooks = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotagents-timer-test-"));
+  tempDirs.push(dir);
   const bin = path.join(dir, "bin");
   const home = path.join(dir, "home");
   const xdgCfg = path.join(dir, "config");
@@ -22,8 +26,14 @@ function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extr
   fs.mkdirSync(xdgCfg, { recursive: true });
   fs.mkdirSync(xdgState, { recursive: true });
 
-  fs.writeFileSync(path.join(bin, "ao"), "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"ao 0.15.4\" ;;\n  status) echo '{\"state\":\"ready\"}' ;;\n  agent) printf 'ID\\tLABEL\\tINSTALL\\tAUTH\\nagy\\tAgy\\tinstalled\\tauthorized\\n' ;;\n  session|orchestrator) echo '{\"data\":[]}' ;;\nesac\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "workmux"), "#!/bin/sh\necho \"workmux 0.1.286\"\n", { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "systemctl"), `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(showOutput + "\n")});\n`, { mode: 0o755 });
+
+  fs.writeFileSync(path.join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  if (agyHooks !== null) {
+    fs.mkdirSync(path.join(home, ".gemini", "config"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".gemini", "config", "hooks.json"), agyHooks);
+  }
 
   if (timerExists) {
     const unitDir = path.join(xdgCfg, "systemd", "user");
@@ -46,14 +56,14 @@ function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extr
   return JSON.parse(r.stdout);
 }
 
-test("dotagents doctor reports missing, opted-out, and active ao cleanup timer on Linux", { skip: process.platform !== "linux" }, () => {
+test("dotagents doctor reports missing, opted-out, and active worker cleanup timer on Linux", { skip: process.platform !== "linux" }, () => {
   const missing = runDoctorWithFakeSystemctl({ timerExists: false });
-  const missMsg = missing.results.find((r) => r.message.includes("ao cleanup timer"));
+  const missMsg = missing.results.find((r) => r.message.includes("worker cleanup timer"));
   assert.equal(missMsg?.level, "warn");
   assert.match(missMsg?.message, /not installed/);
 
   const optedOut = runDoctorWithFakeSystemctl({ timerExists: false, extraEnv: { DOTAGENTS_NO_CLEANUP_TIMER: "1" } });
-  const skipMsg = optedOut.results.find((r) => r.message.includes("ao cleanup timer"));
+  const skipMsg = optedOut.results.find((r) => r.message.includes("worker cleanup timer"));
   assert.equal(skipMsg?.level, "skip");
   assert.match(skipMsg?.message, /disabled/);
 
@@ -61,7 +71,19 @@ test("dotagents doctor reports missing, opted-out, and active ao cleanup timer o
     timerExists: true,
     showOutput: "active\nenabled\nSun 2026-12-06 23:00:00 -05",
   });
-  const okMsg = active.results.find((r) => r.message.includes("ao cleanup timer"));
+  const okMsg = active.results.find((r) => r.message.includes("worker cleanup timer"));
   assert.equal(okMsg?.level, "ok");
   assert.match(okMsg?.message, /installed \(active, last ran Sun 2026-12-06 23:00:00 -05\)/);
+});
+
+test("dotagents doctor checks workmux, tmux and workmux's status hooks per installed harness", () => {
+  const without = runDoctorWithFakeSystemctl();
+  const find = (res, text) => res.results.find((r) => r.message.includes(text));
+  assert.equal(find(without, "workmux 0.1.286")?.level, "ok");
+  assert.ok(find(without, "tmux"));
+  const missing = find(without, "workmux status hooks for agy");
+  assert.equal(missing?.level, "warn");
+  assert.match(missing.message, /workmux setup --hooks/);
+  const withHooks = runDoctorWithFakeSystemctl({ agyHooks: JSON.stringify({ Stop: [{ command: "workmux set-window-status done" }] }) });
+  assert.equal(find(withHooks, "workmux status hooks for agy")?.level, "ok");
 });

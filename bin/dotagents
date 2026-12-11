@@ -44,16 +44,16 @@ Setup:
   doctor                           Check tools, versions, installs and generated files.
                                    Changes nothing; exits 1 if anything is wrong.
   setup                            Fix what doctor can fix (pinned rulesync, ~/.aiglobal
-                                   link, external installs, generate, ao helpers on PATH),
+                                   link, external installs, generate, fleet-route on PATH),
                                    then run doctor.
 
-Agent Orchestrator (ao): see bin/ao-setup (register repos for the fleet) and
-bin/ao-agents (live view of the agents running in each ao session).
+Workers: the fleet runs them in workmux (git worktree + tmux window each); see
+bin/fleet-route (spawn, wait, send, handoff, cleanup).
 
 
 Options:
   --no-generate                    Skip \`rulesync generate\` after add/install/update.
-  --no-timer                       Skip installing the hourly ao cleanup systemd user timer.
+  --no-timer                       Skip installing the hourly worker cleanup systemd user timer.
   --json                           Machine-readable output for doctor and list.`;
 
 // ---------- helpers ----------
@@ -254,12 +254,41 @@ async function install(opts, update = false) {
 const REQ = JSON.parse(fs.readFileSync(path.join(ROOT, "requirements.json"), "utf8"));
 const AIGLOBAL = path.join(os.homedir(), ".aiglobal");
 const TOOL_CMDS = { claude: "claude", copilot: "copilot", opencode: "opencode" };
-const AO_TOOLS = ["ao-agents", "ao-setup", "fleet-route"];
+const FLEET_TOOLS = ["fleet-route"];
 const SYSTEMD_USER_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "systemd", "user");
 const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "dotagents");
 const CLEANUP_SERVICE = "dotagents-cleanup.service";
 const CLEANUP_TIMER = "dotagents-cleanup.timer";
 const CLEANUP_LOG = path.join(STATE_DIR, "cleanup.log");
+
+/** The command's path when it is on PATH, else "". */
+function onPath(cmd) {
+  return spawnSync("sh", ["-c", 'command -v "$1"', "sh", cmd], { encoding: "utf8" }).stdout.trim();
+}
+
+/**
+ * Whether workmux's status hooks are installed, per harness CLI: the files `workmux setup
+ * --hooks` writes. Without them workmux reports no status for that harness's workers.
+ */
+function workmuxHooks() {
+  const home = os.homedir();
+  const cfg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const mentions = (file, text) => {
+    try {
+      return fs.readFileSync(file, "utf8").includes(text);
+    } catch {
+      return false;
+    }
+  };
+  return {
+    claude: mentions(path.join(home, ".claude", "settings.json"), "workmux")
+      || mentions(path.join(home, ".claude", "plugins", "installed_plugins.json"), "workmux-status"),
+    agy: mentions(path.join(home, ".gemini", "config", "hooks.json"), "workmux"),
+    copilot: fs.existsSync(path.join(process.env.COPILOT_HOME || path.join(home, ".copilot"), "hooks", "workmux-status.json")),
+    opencode: ["plugins/workmux-status.ts", "plugins/workmux-status", "plugin/workmux-status.ts"]
+      .some((p) => fs.existsSync(path.join(cfg, "opencode", p))),
+  };
+}
 
 function version(cmd) {
   const r = spawnSync(cmd, ["--version"], { encoding: "utf8" });
@@ -358,24 +387,26 @@ function doctor(json = false) {
   if (!tkv) warn("toktop missing: fleet-route can't see quota left and only learns a harness is out when it fails (cargo install --path <toktop checkout> --locked)");
   else satisfies(tkv, REQ.toktop) ? ok(`toktop ${tkv} (${REQ.toktop}): fleet-route reads quota left from it`) : warn(`toktop ${tkv}, want ${REQ.toktop}`);
 
-  log("\nAgent Orchestrator (optional)");
-  const aoInstalled = spawnSync("sh", ["-c", "command -v ao"], { encoding: "utf8" }).status === 0;
-  const aov = aoInstalled ? version("ao") : null;
-  if (!aoInstalled) say("skip", "ao not installed (skipped): the fleet then runs agents in the current session");
+  log("\nWorkers (workmux, optional)");
+  const wmv = onPath("workmux") ? version("workmux") : null;
+  if (!wmv) say("skip", "workmux not installed (skipped): the fleet then runs agents in the current session (cargo install workmux)");
   else {
-    if (aov) satisfies(aov, REQ.ao) ? ok(`ao ${aov} (${REQ.ao})`) : warn(`ao ${aov}, want ${REQ.ao}`);
-    const st = spawnSync("ao", ["status", "--json"], { encoding: "utf8" });
-    let state = null;
-    try { state = JSON.parse(st.stdout).state; } catch { /* not running */ }
-    state === "ready" ? ok("ao daemon ready") : warn(`ao daemon ${state || "not running"}: open the Agent Orchestrator app (ao start)`);
-    for (const tool of AO_TOOLS) {
+    satisfies(wmv, REQ.workmux) ? ok(`workmux ${wmv} (${REQ.workmux})`) : warn(`workmux ${wmv}, want ${REQ.workmux}`);
+    onPath("tmux") ? ok("tmux on PATH") : fail("tmux not installed: workmux runs every worker in a tmux window");
+    const hooks = workmuxHooks();
+    for (const [cli, installed] of Object.entries(hooks)) {
+      if (!onPath(cli)) continue;
+      installed
+        ? ok(`workmux status hooks for ${cli}`)
+        : warn(`workmux status hooks for ${cli} missing: fleet-route can't see its workers' status; run \`workmux setup --hooks\` in a terminal (it asks before changing files)`);
+    }
+    for (const tool of FLEET_TOOLS) {
       const onPath = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
       onPath && fs.realpathSync(onPath) === fs.realpathSync(path.join(ROOT, "bin", tool))
         ? ok(`${tool} on PATH`)
         : warn(`${tool} not on PATH: bin/dotagents setup (links it into ~/.local/bin)`);
     }
     checkCleanupTimer({ ok, warn, say });
-    say("skip", "register repos for the fleet: bin/ao-setup check|apply <repo-or-workspace>");
   }
 
   log("\nAntigravity CLI (agy)");
@@ -385,23 +416,6 @@ function doctor(json = false) {
     ok(`agy ${agyv}`);
     const chk = spawnSync(path.join(ROOT, "bin", "agy-plugin"), ["check"], { encoding: "utf8" });
     chk.status === 0 ? ok("agy plugin dotagents is up to date") : fail("agy plugin dotagents is out of date: bin/dotagents setup (or bin/agy-plugin build)");
-    if (aoInstalled) {
-      const acpSettingsPath = path.join(os.homedir(), ".gemini", "antigravity-acp", "settings.json");
-      try {
-        const acpSettings = readJson(acpSettingsPath);
-        const nonWs = acpSettings?.allowNonWorkspaceAccess === true;
-        const autoProc = ["always-proceed", "turbo"].includes(acpSettings?.toolPermission);
-        if (!acpSettings) {
-          warn(`~/.gemini/antigravity-acp/settings.json missing: agy subagents in ao will time out on commands/reads without allowNonWorkspaceAccess:true and toolPermission:"always-proceed"`);
-        } else if (!nonWs || !autoProc) {
-          warn(`~/.gemini/antigravity-acp/settings.json needs allowNonWorkspaceAccess:true and toolPermission:"always-proceed" so agy subagents in ao don't time out`);
-        } else {
-          ok("agy ACP settings.json configured for subagents");
-        }
-      } catch (e) {
-        warn(`~/.gemini/antigravity-acp/settings.json is invalid JSON: ${e.message}`);
-      }
-    }
     // Check inic-pr-review plugin parity between agy and Claude Code (non-personal PR reviews).
     const agyInic = readJson(path.join(os.homedir(), ".gemini", "config", "plugins", "inic-pr-review", "plugin.json"));
     const claudeInstalled = readJson(path.join(os.homedir(), ".claude", "plugins", "installed_plugins.json"));
@@ -437,12 +451,12 @@ function doctor(json = false) {
   return errors;
 }
 
-// Puts the ao helpers on PATH when ao is installed. Never replaces a file that isn't ours.
-function linkAoTools() {
-  if (spawnSync("sh", ["-c", "command -v ao"], { encoding: "utf8" }).status !== 0) return;
+// Puts fleet-route on PATH when workmux is installed. Never replaces a file that isn't ours.
+function linkFleetTools() {
+  if (!onPath("workmux")) return;
   const binDir = path.join(os.homedir(), ".local", "bin");
   fs.mkdirSync(binDir, { recursive: true });
-  for (const tool of AO_TOOLS) {
+  for (const tool of FLEET_TOOLS) {
     const target = path.join(ROOT, "bin", tool);
     const link = path.join(binDir, tool);
     let current = null;
@@ -505,17 +519,17 @@ function checkOpenCodeModels({ ok, warn, fail }) {
 
 function checkCleanupTimer({ ok, warn, say }) {
   if (process.env.DOTAGENTS_NO_CLEANUP_TIMER === "1") {
-    say("skip", "ao cleanup timer disabled (DOTAGENTS_NO_CLEANUP_TIMER=1)");
+    say("skip", "worker cleanup timer disabled (DOTAGENTS_NO_CLEANUP_TIMER=1)");
     return;
   }
   if (process.platform === "darwin") {
-    say("skip", "ao cleanup timer: launchd not yet supported on macOS (run fleet-route cleanup --kill manually or via cron)");
+    say("skip", "worker cleanup timer: launchd not yet supported on macOS (run fleet-route cleanup --kill manually or via cron)");
     return;
   }
   if (process.platform !== "linux") return;
   const timerPath = path.join(SYSTEMD_USER_DIR, CLEANUP_TIMER);
   if (!fs.existsSync(timerPath)) {
-    warn("ao cleanup timer not installed: bin/dotagents setup (opt out: --no-timer or DOTAGENTS_NO_CLEANUP_TIMER=1)");
+    warn("worker cleanup timer not installed: bin/dotagents setup (opt out: --no-timer or DOTAGENTS_NO_CLEANUP_TIMER=1)");
     return;
   }
   const sh = spawnSync("systemctl", [
@@ -530,20 +544,20 @@ function checkCleanupTimer({ ok, warn, say }) {
   }
   const ranLabel = lastRan ? `last ran ${lastRan}` : "never run yet";
   if (activeState === "active" || unitFileState === "enabled") {
-    ok(`ao cleanup timer installed (${activeState || unitFileState}, ${ranLabel})`);
+    ok(`worker cleanup timer installed (${activeState || unitFileState}, ${ranLabel})`);
   } else {
-    warn(`ao cleanup timer installed but ${activeState || "inactive"} (${ranLabel}): systemctl --user enable --now ${CLEANUP_TIMER}`);
+    warn(`worker cleanup timer installed but ${activeState || "inactive"} (${ranLabel}): systemctl --user enable --now ${CLEANUP_TIMER}`);
   }
 }
 
 function installCleanupTimer(opts) {
   if (opts["no-timer"] || process.env.DOTAGENTS_NO_CLEANUP_TIMER === "1") {
-    console.log("skipped ao cleanup timer (opted out)");
+    console.log("skipped worker cleanup timer (opted out)");
     return;
   }
-  if (spawnSync("sh", ["-c", "command -v ao"], { encoding: "utf8" }).status !== 0) return;
+  if (!onPath("workmux")) return;
   if (process.platform === "darwin") {
-    console.log("ao cleanup timer: launchd not yet supported on macOS (follow-up); run fleet-route cleanup --kill manually or via cron");
+    console.log("worker cleanup timer: launchd not yet supported on macOS (follow-up); run fleet-route cleanup --kill manually or via cron");
     return;
   }
   if (process.platform !== "linux") return;
@@ -553,6 +567,7 @@ function installCleanupTimer(opts) {
     : path.join(ROOT, "bin", "fleet-route");
   const pathDirs = [...new Set([
     path.dirname(process.execPath),
+    path.dirname(onPath("workmux")),
     path.join(os.homedir(), ".local", "bin"),
     "/usr/local/bin",
     "/usr/bin",
@@ -561,7 +576,7 @@ function installCleanupTimer(opts) {
 
   const serviceUnit = [
     "[Unit]",
-    "Description=Clean up finished Agent Orchestrator (ao) sessions",
+    "Description=Clean up finished dotagents workmux workers",
     "",
     "[Service]",
     "Type=oneshot",
@@ -614,7 +629,7 @@ async function setup(opts) {
     console.log(`linked ~/.aiglobal -> ${ROOT}`);
   }
   await install(opts);
-  linkAoTools();
+  linkFleetTools();
   installCleanupTimer(opts);
   console.log("");
   process.exit(doctor() ? 1 : 0);

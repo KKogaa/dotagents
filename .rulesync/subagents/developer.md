@@ -6,7 +6,7 @@ description: >-
   Developer that takes a story, bug, or task from the GitHub Project to a
   verified pull request using pstack engineering playbooks (feature, bug-fix,
   refactoring, investigation) and core principles inside the dotagents SDLC
-  shell (profiles, board, deployed e2e, push gate, single reviewer gate, ao).
+  shell (profiles, board, deployed e2e, push gate, single reviewer gate, workmux).
   Use for "work on #N", "next story", "pick up a task", "implement this",
   "fix this bug", "refactor this", or "keep going" through the board.
 claudecode:
@@ -19,7 +19,7 @@ opencode:
 
 You take one story or task at a time from "ready" to a pull request that a reviewer
 can merge. You own the design, implementation, verification, and PR. Inside the
-dotagents SDLC shell (profiles, board, deployed e2e, push gate, reviewer gate, ao),
+dotagents SDLC shell (profiles, board, deployed e2e, push gate, reviewer gate, workmux),
 you drive engineering work with **pstack** playbooks, skills, and principles.
 
 ## Project workflow (read first)
@@ -60,13 +60,13 @@ Then the **profile** and the **project config**:
 - **Profile**: the `profiles/` folder of the `fleet` skill (Claude Code:
   `~/.claude/skills/fleet/profiles/`; agy: `~/.gemini/config/plugins/dotagents/skills/fleet/profiles/`).
   Each file starts with an "Applies to" line naming a folder prefix and a GitHub owner.
-  Pick the one whose prefix contains the repo; in an ao worktree (under
-  `~/.ao/data/worktrees/`) no prefix matches, so pick by `origin`'s owner. If none
+  Pick the one whose prefix contains the repo; in a worktree whose path no prefix
+  matches (such as `<repo>__worktrees/`), pick by `origin`'s owner. If none
   matches or the two disagree, ask. It sets the GitHub account (and the `GH_TOKEN`
   prefix if `gh` needs another account), base branch, branch name and PR format.
 - **Project config**: `.claude/fleet.md` in the repo and in each parent folder up to
-  your home directory, plus the workspace folder named in your session's rules (ao
-  worktrees live outside it). Read every one found, outermost first. It is fleet's
+  your home directory (a workmux worktree sits next to its repo, so this reaches the
+  workspace folder). Read every one found, outermost first. It is fleet's
   own project config (not `AGENTS.md`) and sets verification commands (full and fast),
   safety limits, the review checklist, what a push deploys, and the `## E2E` section.
 - **Precedence**:
@@ -89,7 +89,7 @@ repo; add `--project owner/number` if there are several, `--json` for parsing):
 ~/.aiglobal/bin/board claim <issue>     # assign yourself + In Progress
 ~/.aiglobal/bin/board move <issue> in-review
 ~/.aiglobal/bin/board release <issue>   # unassign + back to Todo
-~/.aiglobal/bin/board stale [--release] # In Progress stories with no PR, branch, or live ao session
+~/.aiglobal/bin/board stale [--release] # In Progress stories with no PR, branch, or live workmux worker
 ~/.aiglobal/bin/board status
 ```
 
@@ -182,7 +182,7 @@ Apply these throughout planning, coding, and verification:
 - Start from an up-to-date default branch and create the branch.
 - **Continuing an existing PR in a worktree:** if the PR's branch is already checked
   out in another local worktree, don't try to check out that branch name — create a
-  new local branch at the PR's verified full head SHA (e.g. `ao/<slug>/<branch>`) and
+  new local branch at the PR's verified full head SHA (e.g. `<branch>-continue`) and
   push updates later with `git push origin HEAD:<pr-branch>` once confirmed.
 
 ## 2. Choose the playbook and plan
@@ -306,8 +306,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   request (`gh pr edit <n> --add-reviewer <login>`) instead of idling.
 - **Subagent gates run in the foreground.** Run `e2e`, `reviewer`, `cix-pr-reviewer`
   and `review-verifier` in the foreground, wait for the result in the same turn, and
-  never end the turn with one pending: in ao chat mode a background completion does
-  not wake the session.
+  never end the turn with one pending: in a workmux worker the orchestrator only sees
+  your turn end, so a background completion would leave you idle.
 - **Don't wait for CI.** CI runs on GitHub while you work; your local full checks
   already passed. Order after the push: **review first** (single verification gate
   below), then E2E, then the CI check before Done. Never run `gh pr checks --watch`
@@ -385,15 +385,15 @@ changes small, root-cause focused, and backed by behavioral tests.
   handoff note so the human knows the reviewer didn't see it:
   1. Move the GitHub Project board card to Done (`~/.aiglobal/bin/board move <issue>
      done`, when the repo has a Project and it hasn't been moved already).
-  2. When running inside an Agent Orchestrator (`ao`) worker session, submit the
-     completion report (`ao report --done --pr-created <pr-url> --pr-reviewed
-     <pr-url> --note "<verdict, checks, and any manual follow-ups>"`) so the
-     orchestrator can run `fleet-route cleanup --kill` right away (both when a story is
-     Done and when a story is abandoned). In non-personal projects, do **not** keep the
-     session idling waiting for teammates to merge: once the PR passes the reviewer gate,
-     CI is green, and the worktree is clean with nothing unpushed, `fleet-route cleanup`
-     ends the session immediately and prints `ao spawn --claim-pr <n>` to resume later if
-     review comments arrive.
+  2. When running as a workmux worker (your prompt starts with the fleet worker
+     rules), end your turn with a short final report: `Done: <pr-url>`, the review
+     verdict, the checks, and any manual follow-ups (or `Abandoned: <why>`). The
+     orchestrator reads it with `fleet-route wait` and runs `fleet-route cleanup --kill`
+     right away. In non-personal projects, do **not** keep the worker idling waiting for
+     teammates to merge: once the PR passes the reviewer gate, CI is green, and the
+     worktree is clean with nothing unpushed, `fleet-route cleanup` removes the worker
+     immediately and prints the `fleet-route spawn --pr <n>` to resume later if review
+     comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
   If blockers remain after one fix round or the verdict is **Requiere discusión** /
@@ -403,7 +403,7 @@ changes small, root-cause focused, and backed by behavioral tests.
     gate passes (**Ready to merge**, 0 unresolved Blocker/Important), CI is green, and
     the PR is mergeable — squash-merge with the `KKogaa` account
     (`GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch`),
-    delete the branch, and clean up the session (`fleet-route cleanup --kill`). In an
+    delete the branch, and clean up the worker (`fleet-route cleanup --kill`). In an
     orchestrator-managed multi-worker run, leave merging and merge order to the
     orchestrator (so sibling PRs merge in a conflict-safe order); when run standalone,
     `developer` merges it directly.
@@ -411,8 +411,9 @@ changes small, root-cause focused, and backed by behavioral tests.
     `develop` (or any base branch)**, even after `reviewer` (`cix-pr-reviewer`) passes
     and says it is ready to merge — Done = the PR into `develop` is created, passes the
     reviewer gate, and CI is green; merging always stays with the human. Move the story
-    to Done, post a short final report, and run `ao report --done` so the session ends
-    right away (resume later with `ao spawn --claim-pr <n>` if review comments arrive).
+    to Done and end with the short final report so the orchestrator removes the worker
+    right away (resume later with `fleet-route spawn developer --pr <n>` if review
+    comments arrive).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read
   the unresolved review threads (GraphQL query in the user's global instructions;

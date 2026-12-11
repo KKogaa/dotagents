@@ -69,8 +69,9 @@ owner and route immediately without running `git remote get-url origin`.
   and follow sections 1–7, then apply [Single verifier gate → move to Done](#single-verifier-gate--move-to-done).
 
 **Foreground only.** Run `review-verifier` and `cix-pr-reviewer` in the foreground,
-wait for the result in the same turn, and never end the turn with one pending: in ao
-chat mode a background completion does not wake the session.
+wait for the result in the same turn, and never end the turn with one pending: in a
+workmux worker the orchestrator only sees your turn end, so a background completion
+would leave you idle.
 
 ## Scope and overbuild check (both engines)
 
@@ -165,7 +166,7 @@ card yourself, and leave the CI wait to the caller.
   - **Personal projects (`origin` owned by `KKogaa`):** passing this gate (with green
     CI and mergeable PR) unlocks auto-merge: the orchestrator (or standalone
     `developer`) squash-merges with `KKogaa`, deletes the branch, and cleans up the
-    session. The read-only `reviewer` never merges itself.
+    worker. The read-only `reviewer` never merges itself.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
     created and passing this gate. Passing this gate **never merges the PR into
     `develop`** (or any base branch); leave the PR open for human review and merging.
