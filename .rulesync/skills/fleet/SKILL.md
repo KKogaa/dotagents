@@ -162,6 +162,7 @@ session and no push event from workers. You learn what a worker did by blocking 
   The base defaults to `origin/develop` when the repo has it, else origin's default
   branch; `--base <branch>` overrides it, `--pr <n>` checks out a PR instead, `--repo <dir>`
   targets another repo. It prints the worker as `<project>:<name>`; use that everywhere.
+  The workmux dashboard shows each worker as `<agent> · <model>/<effort>` (when workmux supports `--label`).
   Only workers started by `spawn` (or `handoff`) are recorded, so `cleanup` never touches
   the human's own workmux worktrees. For a one-off by hand,
   `workmux add <branch> -b -a "$(fleet-route pick developer --agent-cmd)" -P <prompt>` works
