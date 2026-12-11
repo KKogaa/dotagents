@@ -14,7 +14,7 @@ after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true 
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "dotagents");
 
-function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extraEnv = {}, agyHooks = null } = {}) {
+function fakeEnv({ showOutput = "", extraEnv = {}, agyHooks = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotagents-timer-test-"));
   tempDirs.push(dir);
   const bin = path.join(dir, "bin");
@@ -26,8 +26,18 @@ function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extr
   fs.mkdirSync(xdgCfg, { recursive: true });
   fs.mkdirSync(xdgState, { recursive: true });
 
-  fs.writeFileSync(path.join(bin, "workmux"), "#!/bin/sh\necho \"workmux 0.1.286\"\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, "systemctl"), `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(showOutput + "\n")});\n`, { mode: 0o755 });
+  const cargo = path.join(dir, "cargo", "bin");
+  const tmuxDir = path.join(dir, "tmux", "bin");
+  fs.mkdirSync(cargo, { recursive: true });
+  fs.mkdirSync(tmuxDir, { recursive: true });
+  fs.writeFileSync(path.join(cargo, "workmux"), "#!/bin/sh\necho \"workmux 0.1.286\"\n", { mode: 0o755 });
+  fs.symlinkSync(path.join(cargo, "workmux"), path.join(bin, "workmux"));
+  fs.writeFileSync(path.join(tmuxDir, "tmux"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const systemctlLog = path.join(dir, "systemctl.log");
+  fs.writeFileSync(path.join(bin, "systemctl"), `#!/usr/bin/env node
+require("node:fs").appendFileSync(${JSON.stringify(systemctlLog)}, process.argv.slice(2).join(" ") + "\\n");
+process.stdout.write(${JSON.stringify(showOutput + "\n")});
+`, { mode: 0o755 });
 
   fs.writeFileSync(path.join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   if (agyHooks !== null) {
@@ -35,26 +45,38 @@ function runDoctorWithFakeSystemctl({ timerExists = false, showOutput = "", extr
     fs.writeFileSync(path.join(home, ".gemini", "config", "hooks.json"), agyHooks);
   }
 
-  if (timerExists) {
-    const unitDir = path.join(xdgCfg, "systemd", "user");
-    fs.mkdirSync(unitDir, { recursive: true });
-    fs.writeFileSync(path.join(unitDir, "dotagents-cleanup.timer"), "[Timer]\nOnCalendar=hourly\n");
-  }
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${tmuxDir}:${process.env.PATH}`,
+    HOME: home,
+    XDG_CONFIG_HOME: xdgCfg,
+    XDG_STATE_HOME: xdgState,
+    FLEET_ROUTE_TOKTOP: "off",
+    GH_TOKEN: "test-token",
+    ...extraEnv,
+  };
+  return { env, cargo, tmuxDir, systemctlLog, unitDir: path.join(xdgCfg, "systemd", "user") };
+}
 
-  const r = spawnSync(process.execPath, [SCRIPT, "doctor", "--json"], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      HOME: home,
-      XDG_CONFIG_HOME: xdgCfg,
-      XDG_STATE_HOME: xdgState,
-      FLEET_ROUTE_TOKTOP: "off",
-      ...extraEnv,
-    },
-  });
+function doctor(env) {
+  const r = spawnSync(process.execPath, [SCRIPT, "doctor", "--json"], { encoding: "utf8", env });
   return JSON.parse(r.stdout);
 }
+
+function installTimer(env) {
+  const code = `import { installCleanupTimer } from ${JSON.stringify(SCRIPT)}; installCleanupTimer({});`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+function runDoctorWithFakeSystemctl({ timerExists = false, ...opts } = {}) {
+  const fake = fakeEnv(opts);
+  if (timerExists) installTimer(fake.env);
+  return doctor(fake.env);
+}
+
+const timerResult = (res) => res.results.find((r) => r.message.includes("worker cleanup timer"));
 
 test("dotagents doctor reports missing, opted-out, and active worker cleanup timer on Linux", { skip: process.platform !== "linux" }, () => {
   const missing = runDoctorWithFakeSystemctl({ timerExists: false });
@@ -86,4 +108,45 @@ test("dotagents doctor checks workmux, tmux and workmux's status hooks per insta
   assert.match(missing.message, /workmux setup --hooks/);
   const withHooks = runDoctorWithFakeSystemctl({ agyHooks: JSON.stringify({ Stop: [{ command: "workmux set-window-status done" }] }) });
   assert.equal(find(withHooks, "workmux status hooks for agy")?.level, "ok");
+});
+
+const AO_UNIT = [
+  "[Unit]",
+  "Description=Clean up finished Agent Orchestrator (ao) sessions",
+  "",
+  "[Service]",
+  "Type=oneshot",
+  'Environment="PATH=/usr/local/bin:/usr/bin:/bin"',
+  "ExecStart=/bin/true",
+  "",
+].join("\n");
+
+test("setup rewrites a stale cleanup unit with workmux's and tmux's dirs on PATH, and doctor flags it until then", { skip: process.platform !== "linux" }, () => {
+  const fake = fakeEnv({ showOutput: "active\nenabled\nn/a" });
+  const service = path.join(fake.unitDir, "dotagents-cleanup.service");
+  fs.mkdirSync(fake.unitDir, { recursive: true });
+  fs.writeFileSync(service, AO_UNIT);
+  fs.writeFileSync(path.join(fake.unitDir, "dotagents-cleanup.timer"), "[Timer]\nOnCalendar=hourly\n");
+
+  const before = timerResult(doctor(fake.env));
+  assert.equal(before?.level, "warn");
+  assert.match(before.message, /stale \(dotagents-cleanup\.service, dotagents-cleanup\.timer differs/);
+
+  assert.match(installTimer(fake.env), /wrote dotagents-cleanup\.service, dotagents-cleanup\.timer/);
+  const unit = fs.readFileSync(service, "utf8");
+  assert.match(unit, /Description=Clean up finished dotagents workmux workers/);
+  const unitPath = unit.match(/Environment="PATH=([^"]+)"/)[1].split(":");
+  assert.ok(unitPath.includes(fake.cargo), unitPath.join(":"));
+  assert.ok(unitPath.includes(fake.tmuxDir), unitPath.join(":"));
+  assert.deepEqual(fs.readFileSync(fake.systemctlLog, "utf8").trim().split("\n"), [
+    "--user daemon-reload",
+    "--user enable --now dotagents-cleanup.timer",
+  ]);
+  assert.equal(timerResult(doctor(fake.env))?.level, "ok");
+
+  fs.rmSync(fake.systemctlLog);
+  assert.match(installTimer(fake.env), /units up to date/);
+  assert.deepEqual(fs.readFileSync(fake.systemctlLog, "utf8").trim().split("\n"), [
+    "--user enable --now dotagents-cleanup.timer",
+  ]);
 });
