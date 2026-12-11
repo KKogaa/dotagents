@@ -31,6 +31,8 @@ else if (a[0] === "capture") {
   const t = (fx.captures || {})[a[1]];
   if (t == null) { process.stderr.write("agent_not_found\\n"); process.exit(5); }
   out(t);
+} else if (a[0] === "add" && a.includes("--help")) {
+  out("Usage: workmux add [OPTIONS]\\n" + (fx.labelSupport ? "      --label <LABEL>  Dashboard label\\n" : ""));
 } else if (a[0] === "add" && a.includes("--dry-run")) {
   out("Worktree: " + path.join(process.cwd() + "__worktrees", opt("--name")) + "\\nBranch:   x\\n");
 } else if (a[0] === "add") {
@@ -311,7 +313,7 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   const r = t.runIn(repo, "spawn", "developer", "feat/7-login", "--prompt", "Implement story #7", "--no-sync");
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /proj:feat-7-login: developer on agy gemini-4-neon-medium/);
-  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run"));
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
   const arg = (f) => add.args[add.args.indexOf(f) + 1];
   assert.deepEqual([add.args[1], arg("--name"), arg("-a"), arg("--base")],
     ["feat/7-login", "feat-7-login", "agy --model gemini-4-neon-medium", "origin/develop"]);
@@ -325,7 +327,7 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
 
   const pr = t.runIn(repo, "spawn", "reviewer", "--pr", "12", "--prompt", "Review PR #12", "--no-sync", "--skip", "agy", "--json");
   assert.equal(pr.code, 0, pr.err);
-  const prAdd = t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--dry-run"))[1];
+  const prAdd = t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"))[1];
   assert.deepEqual([prAdd.args[1], prAdd.args[prAdd.args.indexOf("--pr") + 1], prAdd.args.includes("--base")], ["pr-12", "12", false]);
   assert.equal(JSON.parse(pr.out).agent, "reviewer");
 
@@ -334,6 +336,39 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   const f = failed.runIn(repo2, "spawn", "developer", "feat/8", "--prompt", "x", "--no-sync");
   assert.equal(f.code, 1);
   assert.match(f.err, /workmux add failed .*boom/);
+});
+
+test("spawn passes --label agent · model/effort to workmux add (and the dry run) when it supports the flag", () => {
+  const t = setup({ labelSupport: true });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const r = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync", "--skip", "agy");
+  assert.equal(r.code, 0, r.err);
+  const w = t.state().workers["proj:feat-7"];
+  const adds = t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--help"));
+  assert.ok(adds.length >= 1);
+  const label = `developer · ${w.model}/${w.effort}`;
+  assert.ok(w.effort);
+  adds.forEach((c) => assert.equal(c.args[c.args.indexOf("--label") + 1], label));
+});
+
+test("spawn labels without /effort when the worker has none", () => {
+  const t = setup({ labelSupport: true });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const r = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
+  assert.equal(r.code, 0, r.err);
+  const w = t.state().workers["proj:feat-7"];
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+  assert.equal(add.args[add.args.indexOf("--label") + 1], w.effort ? `developer · ${w.model}/${w.effort}` : `developer · ${w.model}`);
+});
+
+test("spawn omits --label on a workmux that does not know it, and checks support once", () => {
+  const t = setup();
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const r = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
+  assert.equal(r.code, 0, r.err);
+  const calls = t.wmCalls();
+  assert.ok(calls.filter((c) => c.args[0] === "add" && !c.args.includes("--help")).every((c) => !c.args.includes("--label")));
+  assert.equal(calls.filter((c) => c.args[0] === "add" && c.args.includes("--help")).length, 1);
 });
 
 test("spawn trusts an agy worker's exact worktree path before starting it, once, keeping agy's other settings", () => {
@@ -345,7 +380,7 @@ test("spawn trusts an agy worker's exact worktree path before starting it, once,
   const wtPath = path.join(fs.realpathSync(repo) + "__worktrees", "feat-7");
   const r = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
   assert.equal(r.code, 0, r.err);
-  const calls = t.wmCalls().filter((c) => c.args[0] === "add");
+  const calls = t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--help"));
   assert.deepEqual(calls.map((c) => c.args.includes("--dry-run")), [true, false], "trusted before the real add");
   const settings = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
   assert.deepEqual(settings, { model: "x", permissions: { allow: ["a"] }, trustedWorkspaces: ["/elsewhere", wtPath] });
@@ -562,7 +597,7 @@ test("handoff saves uncommitted work as a patch, leaves the old worktree alone, 
   assert.equal(fs.readFileSync(path.join(copy, "a.txt"), "utf8"), "one\ntwo\n");
   assert.ok(fs.existsSync(path.join(copy, "new.txt")) && !fs.existsSync(path.join(copy, "ignored.txt")));
 
-  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run"));
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
   assert.equal(add.args[add.args.indexOf("--base") + 1], "feat/c1");
   assert.match(add.args[1], /^feat\/c1-handoff-/);
   const state = t.state();

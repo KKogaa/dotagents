@@ -1020,6 +1020,19 @@ function setTrust(harness, dir, trust) {
   return true;
 }
 
+let labelSupported;
+
+/** Whether this workmux's `add` takes --label (older ones don't); checked once per run. */
+function supportsLabel() {
+  labelSupported ??= /--label\b/.test(workmux(["add", "--help"]).out);
+  return labelSupported;
+}
+
+/** The dashboard label for a worker: "developer · sonnet/medium", or "developer · sonnet" without effort. */
+function workerLabel(agent, choice) {
+  return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
+}
+
 /** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
 function plannedWorktree(args, repo) {
   const r = workmux([...args, "--dry-run"], { cwd: repo, timeout: WORKMUX.dry_run_timeout_seconds * 1000 });
@@ -1053,6 +1066,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const rules = fs.readFileSync(WORKER_RULES, "utf8").replaceAll("{{agent}}", agent).trim();
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${String(task).trim()}\n`, { mode: 0o600 });
   const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
+    ...(supportsLabel() ? ["--label", workerLabel(agent, choice)] : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
   const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;

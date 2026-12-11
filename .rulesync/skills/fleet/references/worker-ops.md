@@ -64,6 +64,10 @@ created, reviewer passed, CI green, clean) or abandoned.
   by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
   `systemctl --user disable --now dotagents-cleanup.timer`. (macOS `launchd`: follow-up.)
 
+## Dashboard label
+
+`spawn` and `handoff` pass `--label "<agent> · <model>/<effort>"` (e.g. `developer · sonnet/medium`; no `/effort` when there is none) to `workmux add`, so the dashboard shows who runs there. Support is detected once per run from `workmux add --help`; older workmux gets no flag.
+
 ## Balancing by quota left (`quota.balance`)
 
 `pick`, `spawn` and `handoff` keep the candidate order until the first available
