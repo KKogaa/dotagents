@@ -225,9 +225,10 @@ in front of the task, so the worker acts directly as the named agent, and record
 worker (repo, branch, harness, model) for `wait`, `send`, `handoff` and `cleanup`. The
 base branch defaults to `origin/develop` when it exists, else origin's default branch.
 Because worktrees sit next to the repo, a workspace's `AGENTS.md` and `.claude/fleet.md`
-are found by walking up. agy reports no "waiting" status to workmux, so when an agy worker
-shows done, `fleet-route` reads its output (`workmux capture`) and reports it as waiting
-when it ends by asking the human something.
+are found by walking up. A worker that asks in plain text still shows done in workmux (and
+agy reports no "waiting" status at all), so when any worker shows done, `fleet-route` reads
+its output (`workmux capture`) and reports it as waiting when it ends by asking the human
+something.
 
 ### What changed from Agent Orchestrator (ao)
 

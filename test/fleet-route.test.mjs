@@ -469,6 +469,62 @@ test("send maps workmux send's outcome and applies the agy gate check", () => {
   assert.equal(gone.run("send", "a1", "x").code, 6);
 });
 
+// The bottom of a Claude Code pane: the turn's timing line, the input box (which can hold
+// grey suggested text, wrapped over several lines) and the footer.
+const claudeScreen = (message, input = "") => [
+  message,
+  "",
+  "✻ Churned for 3m 3s · done 10:18 AM",
+  "",
+  "─".repeat(100),
+  `❯ ${input}`,
+  "─".repeat(100),
+  "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+  "  PR #8",
+].join("\n");
+
+const PUSH_GATE = [
+  "● Tests pass and the change is committed locally.",
+  "",
+  "  Can I push feat/usage-based-routing to KKogaa/dotagents, open a PR into main, run the reviewer",
+  "  and publish its comments, and resolve the threads that get fixed?",
+].join("\n");
+
+const SUMMARY = [
+  "● Done: https://github.com/KKogaa/proj/pull/8",
+  "",
+  "  Review verdict: Ready to merge. All 62 tests pass and CI is green.",
+].join("\n");
+
+const claudeWait = (screen, ...cmd) => {
+  const t = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": screen } },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } });
+  return t.run(...cmd);
+};
+
+test("a Claude Code worker that shows done but asked its push gate in plain text counts as waiting", () => {
+  const screen = claudeScreen(PUSH_GATE, "yes, push it, open the PR and run the reviewer");
+  const waited = claudeWait(screen, "wait", "c1", "--any");
+  assert.equal(waited.code, 2, waited.out);
+  assert.match(waited.out, /claude-code shows done, but its last output asks the human/);
+  assert.equal(claudeWait(screen, "send", "c1", "go on").code, 2);
+});
+
+test("a finished Claude Code worker stays done, whatever its input box suggests", () => {
+  const suggestions = ["", "yes, push it, open the PR and run the reviewer", "can you also confirm the docs are right\n  and should we merge it now?"];
+  for (const suggestion of suggestions) {
+    const screen = claudeScreen(SUMMARY, suggestion);
+    const waited = claudeWait(screen, "wait", "c1", "--any");
+    assert.equal(waited.code, 0, `${suggestion}: ${waited.out}`);
+    assert.equal(claudeWait(screen, "send", "c1", "thanks").code, 0);
+  }
+});
+
+test("Claude Code's chrome doesn't push the question out of the lines that are checked", () => {
+  const chrome = Array(12).fill("✻ Worked for 1h 2m 3s · done 10:18 AM").join("\n");
+  assert.equal(claudeWait(`${PUSH_GATE}\n${chrome}`, "wait", "c1", "--any").code, 2);
+});
+
 test("handoff saves uncommitted work as a patch, leaves the old worktree alone, and spawns on another harness", () => {
   const t = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": "You've hit your limit · resets 3pm" } },
     { copilotUsers: [{ host: "h", login: "l" }] });
@@ -626,6 +682,51 @@ test("without quota.balance the first available candidate wins however used it i
   const r = pickDeveloper(t);
   assert.equal(r.model, "sonnet");
   assert.equal(r.balanced, undefined);
+});
+
+test("balancing is off when either of its settings is missing or not a number", () => {
+  const broken = [
+    (b) => delete b.soft_used_pct,
+    (b) => (b.soft_used_pct = "60"),
+    (b) => delete b.min_advantage_pct,
+    (b) => (b.min_advantage_pct = null),
+  ];
+  for (const breakIt of broken) {
+    const r = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }), config: (c) => breakIt(c.quota.balance) }));
+    assert.equal(r.model, "sonnet", String(breakIt));
+    assert.equal(r.balanced, undefined);
+  }
+});
+
+test("spawn says when it balanced, in text and --json, and records it on the worker", () => {
+  const t = setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }) });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const text = t.runIn(repo, "spawn", "developer", "feat/1", "--prompt", "x", "--no-sync");
+  assert.equal(text.code, 0, text.err);
+  assert.match(text.out, /^  balanced: claude-code sonnet is 70% used \(soft limit 60%\); agy claude-opus-5-5-medium is 40% used$/m);
+  const json = JSON.parse(t.runIn(repo, "spawn", "developer", "feat/2", "--prompt", "x", "--no-sync", "--json").out);
+  assert.deepEqual(json.balanced.from, { harness: "claude-code", model: "sonnet", used_pct: 70 });
+  assert.deepEqual(t.state().workers["proj:feat-2"].balanced, json.balanced);
+
+  const even = setup({}, { toktop: balanceQuotas({ claude: 10, agyClaude: 10 }) });
+  const repo2 = repoAt(path.join(even.dir, "proj"));
+  assert.doesNotMatch(even.runIn(repo2, "spawn", "developer", "feat/1", "--prompt", "x", "--no-sync").out, /balanced/);
+  assert.equal(even.state().workers["proj:feat-1"].balanced, undefined);
+});
+
+test("handoff says when it balanced, in text and --json, and records it on the new worker", () => {
+  const t = setup({ agents: [agent("a1", "agy", "done")], captures: { "proj:a1": "stopped" } },
+    { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }) });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj"), { branch: "feat/a1" }));
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: {}, workers: { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium", { repo, path: repo, branch: "feat/a1" }) },
+  }));
+  assert.match(t.run("handoff", "a1", "--no-sync").out, /^  balanced: claude-code sonnet is 70% used/m);
+  const plan = JSON.parse(t.run("handoff", "a1", "--json", "--spawn", "--no-sync").out);
+  assert.equal(plan.to.model, "claude-opus-5-5-medium");
+  assert.deepEqual(plan.balanced.from, { harness: "claude-code", model: "sonnet", used_pct: 70 });
+  assert.deepEqual(t.state().workers[plan.spawned].balanced, plan.balanced);
 });
 
 test("balancing stays on the preferred candidate under the soft limit, or when the gain is too small", () => {
