@@ -232,7 +232,9 @@ rulesync, agy through the `dotagents` plugin that `bin/agy-plugin` builds.
 
 `~/.aiglobal/fleet-models.json` lists, for each role, the harness and model to try in
 order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in
-and has quota left (read from toktop, see below):
+and has quota left (read from toktop, see below). Once that one is past
+`quota.balance.soft_used_pct` (60%), a later candidate with clearly more quota left wins
+instead (details: `references/worker-ops.md`):
 
 Top-level roles use flagship models tiered by effort. Core agents inherit the session
 model; mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`,

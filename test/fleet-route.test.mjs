@@ -93,7 +93,7 @@ const agent = (worktree, kind, status, extra = {}) => ({
   workdir: `/nowhere/proj__worktrees/${worktree}`, agent_kind: kind, updated_ts: ts(-60e3), ...extra,
 });
 
-function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers = {}, state: initial = {} } = {}) {
+function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers = {}, state: initial = {}, config = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-route-test-"));
   tempDirs.push(dir);
   const bin = path.join(dir, "bin");
@@ -129,8 +129,18 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     FLEET_ROUTE_TOKTOP: toktop ? toktopBin : "off",
     FAKE_TOKTOP_FIXTURE: path.join(dir, "toktop.json"), FAKE_TOKTOP_LOG: path.join(dir, "toktop.log"),
   };
+  // fleet-route reads fleet-models.json next to its own bin/, so an edited config needs a copy.
+  let script = SCRIPT;
+  if (config) {
+    const models = JSON.parse(fs.readFileSync(path.join(path.dirname(SCRIPT), "..", "fleet-models.json"), "utf8"));
+    config(models);
+    fs.mkdirSync(path.join(dir, "repo", "bin"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "repo", "fleet-models.json"), JSON.stringify(models));
+    script = path.join(dir, "repo", "bin", "fleet-route.mjs");
+    fs.copyFileSync(SCRIPT, script);
+  }
   const run = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8", cwd: dir });
+    const r = spawnSync(process.execPath, [script, ...args], { env, encoding: "utf8", cwd: dir });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const runIn = (cwd, ...args) => {
@@ -587,6 +597,58 @@ test("handoff from agy moves to agy Claude when toktop says only the Gemini pool
   ] });
   const plan = JSON.parse(t.run("handoff", "a1", "--json", "--no-sync").out);
   assert.deepEqual([plan.to.harness, plan.to.model.startsWith("claude-")], ["agy", true]);
+});
+
+// agy's Gemini pool is used up, so implement's preferred candidate is claude-code sonnet,
+// followed by claude-code opus, agy's Claude pool, copilot and opencode.
+const balanceQuotas = ({ claude, agyClaude, opencode }) => [
+  quota("agy", "Gemini Models", "weekly", 100),
+  quota("claude-code", "all", "five_hour", 10),
+  quota("claude-code", "all", "weekly", claude),
+  ...(agyClaude === undefined ? [] : [quota("agy", "Claude and GPT models", "weekly", agyClaude)]),
+  ...(opencode === undefined ? [] : [quota("opencode", "z.ai", "weekly", opencode)]),
+];
+const pickDeveloper = (t) => JSON.parse(t.run("pick", "developer", "--json", "--no-sync").out);
+
+test("balancing moves past a candidate over the soft limit to a later one with clearly more quota left", () => {
+  const t = setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }) });
+  const r = pickDeveloper(t);
+  assert.equal(r.model, "claude-opus-5-5-medium");
+  assert.deepEqual(r.balanced.from, { harness: "claude-code", model: "sonnet", used_pct: 70 });
+  assert.equal(r.balanced.reason, "claude-code sonnet is 70% used (soft limit 60%); agy claude-opus-5-5-medium is 40% used");
+  assert.deepEqual(r.skipped.map((s) => s.model), ["gemini-4-neon-medium"]);
+  assert.match(t.run("pick", "developer", "--no-sync").out, /balanced: claude-code sonnet is 70% used/);
+  assert.match(t.run("usage").out, /^claude-code: available, 70% used$/m);
+});
+
+test("without quota.balance the first available candidate wins however used it is", () => {
+  const t = setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }), config: (c) => delete c.quota.balance });
+  const r = pickDeveloper(t);
+  assert.equal(r.model, "sonnet");
+  assert.equal(r.balanced, undefined);
+});
+
+test("balancing stays on the preferred candidate under the soft limit, or when the gain is too small", () => {
+  for (const quotas of [{ claude: 59, agyClaude: 5 }, { claude: 70, agyClaude: 56 }]) {
+    const r = pickDeveloper(setup({}, { toktop: balanceQuotas(quotas) }));
+    assert.equal(r.model, "sonnet", JSON.stringify(quotas));
+    assert.equal(r.balanced, undefined);
+  }
+});
+
+test("balancing never moves to a candidate with no reading or a fallback-only one", () => {
+  const t = setup({}, { copilotUsers: [{ login: "x" }], toktop: balanceQuotas({ claude: 70, opencode: 1 }) });
+  const r = pickDeveloper(t);
+  assert.equal(r.model, "sonnet");
+  assert.equal(r.balanced, undefined);
+});
+
+test("balancing never picks a candidate at the hard block", () => {
+  const r = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 80 }) }));
+  assert.equal(r.model, "sonnet");
+  const blocked = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 80, agyClaude: 79 }) }));
+  assert.equal(blocked.model, "claude-opus-5-5-medium");
+  assert.equal(blocked.balanced, undefined);
 });
 
 test("agy usage counts Claude models and groups them by pool", () => {
