@@ -68,14 +68,16 @@ created, reviewer passed, CI green, clean) or abandoned.
 
 `pick`, `spawn` and `handoff` keep the candidate order until the first available
 candidate is `soft_used_pct` (60) used. Then they take the first later candidate that is
-at least `min_advantage_pct` (15) points less used, and `pick` says so (`balanced:`, or
-`balanced.from` and `balanced.reason` in `--json`). "Used" is the fullest of a harness's
+at least `min_advantage_pct` (15) points less used, and each command says so (`balanced:`,
+or `balanced.from` and `balanced.reason` in `--json`; `spawn` also records it on the
+worker). "Used" is the fullest of a harness's
 or pool's toktop windows (5h, weekly), shown by `fleet-route usage`.
 
 Never taken this way: a candidate with no quota reading, or marked `"balance": false` in
 `fleet-models.json` (the Copilot and OpenCode fallbacks, so a role never drops to a much
 weaker model just to even out quota). Both are still used when everything above them is
-blocked. `block_at_used_pct` always applies. Remove `quota.balance` to turn it off.
+blocked. `block_at_used_pct` always applies. Remove `quota.balance` to turn it off; it is
+also off when either of its two settings is missing or not a number.
 
 ## Quota marks (`fleet-route sync`)
 

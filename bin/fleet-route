@@ -18,11 +18,14 @@
 //       dialog for someone else's code); cleanup removes it again. The worker is recorded
 //       so wait, send, handoff and cleanup know its repo, harness and model. Prints its
 //       target (<project>:<name>). --from records it as the handoff of that worker (the
-//       spawn `handoff` prints passes it). Exit 3 when no harness is available.
+//       spawn `handoff` prints passes it). Says when it balanced, as pick does, and records
+//       it on the worker. Exit 3 when no harness is available.
 //   fleet-route wait <worker> [--timeout 10m] [--interval 5s] [--any] [--first-turn] [--json]
-//       Wait until the worker's turn ends (workmux status done or waiting). agy reports no
-//       waiting status, so an agy worker that shows done is read with `workmux capture` and
-//       treated as waiting when its last output asks the human something (a gate).
+//       Wait until the worker's turn ends (workmux status done or waiting). A worker that
+//       asks in plain text ends its turn as done, so every worker that shows done is read
+//       with `workmux capture` and treated as waiting when its last output (above the input
+//       box) asks the human something (a gate). agy reports no waiting status at all, so an
+//       agy worker still working at the timeout is checked the same way.
 //       --first-turn (default timeout 3m) checks a fresh worker started.
 //       Exit 0 done, 2 waiting for the human, 4 usage limit, 5 timeout,
 //       6 agent gone or never started.
@@ -46,8 +49,8 @@
 //   fleet-route handoff <worker> [--agent developer] [--from-model <model>] [--spawn] [--json]
 //       Move a stopped worker's work to a new worker on the next available harness or
 //       quota pool: saves its uncommitted changes as a patch, writes a handoff prompt and
-//       prints (or with --spawn runs) the spawn, branched from the old branch. The old
-//       worker is left untouched.
+//       prints (or with --spawn runs) the spawn, branched from the old branch. Says when it
+//       balanced, as pick does. The old worker is left untouched.
 //   fleet-route cleanup [--repo dir] [--kill] [--kill-dirty] [--idle 24h] [--json]
 //       List finished workers (merged/closed PR, non-personal open PR that passed reviewer +
 //       CI green with no idle wait, dead spawns, idle finished/pushed workers, idle/done
@@ -507,11 +510,13 @@ function candidateUsed(c, status) {
  * The preferred candidate, unless it is past `quota.balance.soft_used_pct` and a later one
  * is at least `min_advantage_pct` points less used: then the first such one, with why.
  * A later candidate with no quota reading, or with `"balance": false`, is never taken.
+ * Balancing is off unless both settings are numbers.
  */
 function balance(allowed, status) {
   const [preferred, ...later] = allowed;
   const cfg = QUOTA.balance;
-  const used = cfg ? candidateUsed(preferred, status) : null;
+  const configured = Number.isFinite(cfg?.soft_used_pct) && Number.isFinite(cfg?.min_advantage_pct);
+  const used = configured ? candidateUsed(preferred, status) : null;
   if (used === null || used < cfg.soft_used_pct) return { pick: preferred };
   const target = later.find((c) => {
     const other = c.balance === false ? null : candidateUsed(c, status);
@@ -549,6 +554,10 @@ function choose(target, skip = new Set()) {
 
 const splitList = (s) => String(s || "").split(",").filter(Boolean);
 
+function printBalanced(balanced) {
+  if (balanced) console.log(`  balanced: ${balanced.reason}`);
+}
+
 function pick(target, opts) {
   if (!opts["no-sync"]) sync({ quiet: true });
   const { role, choice, tried } = choose(target, new Set(splitList(opts.skip)));
@@ -557,7 +566,7 @@ function pick(target, opts) {
     else if (opts.json) console.log(JSON.stringify({ role, ...choice, skipped: tried }, null, 2));
     else {
       console.log(`${role}: ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}`);
-      if (choice.balanced) console.log(`  balanced: ${choice.balanced.reason}`);
+      printBalanced(choice.balanced);
       for (const w of choice.warnings || []) console.log(`  note: ${w}`);
       for (const t of tried) console.log(`  skipped ${t.harness} ${t.model}: ${t.skipped}`);
     }
@@ -604,14 +613,28 @@ function capture(w, lines = WORKMUX.capture_lines) {
 
 const GATE = (WORKMUX.gate_patterns || []).map((p) => new RegExp(p, "i"));
 const UI_LINE = (WORKMUX.ignore_lines || []).map((p) => new RegExp(p, "i"));
+const INPUT_BOX = WORKMUX.input_box
+  ? { rule: new RegExp(WORKMUX.input_box.rule), prompt: new RegExp(WORKMUX.input_box.prompt) }
+  : null;
+
+/**
+ * The lines above the harness's input box (a rule line followed by its prompt line). What
+ * sits in the box and under it isn't the worker's: Claude Code shows suggested replies there.
+ */
+function aboveInputBox(lines) {
+  if (!INPUT_BOX) return lines;
+  const top = lines.findLastIndex((l, i) => INPUT_BOX.rule.test(l) && INPUT_BOX.prompt.test(lines[i + 1] ?? ""));
+  return top < 0 ? lines : lines.slice(0, top);
+}
 
 /**
  * Whether the end of a worker's output asks the human something (a plan approval, the
- * push gate, a question). agy has no waiting status, so its "done" is checked with this.
- * Text is matched, never stored or printed.
+ * push gate, a question). A question in plain text ends the turn as "done" (agy also has no
+ * waiting status), so every "done" is checked with this. Text is matched, never stored or
+ * printed.
  */
 function asksHuman(text) {
-  const tail = String(text || "").split("\n").map((l) => l.trim())
+  const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
     .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
   return tail.some((l) => GATE.some((re) => re.test(l)));
 }
@@ -1042,6 +1065,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     name, project, repo, path: workmux(["path", name], { cwd: repo }).out.trim() || null, branch: localBranch,
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
+    ...(choice.balanced ? { balanced: choice.balanced } : {}),
   };
   saveWorker(worker);
   if (from) {
@@ -1077,6 +1101,7 @@ function spawnCmd(target, branch, opts) {
   }
   console.log(`${targetOf(w)}: ${w.agent} on ${w.harness} ${w.model}${w.effort ? ` (effort ${w.effort})` : ""}, ` +
     `branch ${w.branch} ${w.pr ? `(PR #${w.pr})` : `from ${w.base}`}`);
+  printBalanced(w.balanced);
   console.log(`  worktree: ${w.path}`);
   console.log(`  check it started: fleet-route wait ${targetOf(w)} --first-turn`);
 }
@@ -1091,7 +1116,7 @@ const handoffHint = (w) => `hand off with \`fleet-route handoff ${targetOf(w)}\`
 
 /**
  * The outcome for a worker whose turn ended, or that stopped: { outcome, code }. Quota
- * errors in its output are marked. agy's "done" is not trusted: when its last output asks
+ * errors in its output are marked. "done" is not trusted: when the worker's last output asks
  * the human something, it counts as waiting.
  */
 function settle(w, agent) {
@@ -1109,8 +1134,8 @@ function settle(w, agent) {
   if (agent.status === "waiting") {
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question`, code: 2 };
   }
-  if (agent.status === "done" && w.harness === "agy" && asksHuman(text)) {
-    return { outcome: `agy shows done, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\``, code: 2 };
+  if (agent.status === "done" && asksHuman(text)) {
+    return { outcome: `${w.harness} shows done, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\``, code: 2 };
   }
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
   return { outcome: "done; read its output before acting", code: 0 };
@@ -1291,6 +1316,7 @@ function planHandoff(sel, opts) {
   return {
     worker: targetOf(w), from: w.harness, fromModel: w.model || null, to: { harness: choice.harness, model: choice.model, effort: choice.effort || null },
     reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
+    ...(choice.balanced ? { balanced: choice.balanced } : {}),
     role, choice, target, branch, name, repo: w.repo, base: w.branch,
     spawn: ["fleet-route", "spawn", ...spawnArgs].map(shq).join(" "),
   };
@@ -1315,6 +1341,7 @@ function handoff(sel, opts) {
     return;
   }
   console.log(`handoff for ${plan.worker}: ${plan.from} -> ${plan.to.harness} ${plan.to.model}`);
+  printBalanced(plan.balanced);
   console.log(`  reason: ${plan.reason}`);
   console.log(`  task: ${plan.taskFile}`);
   console.log(`  uncommitted changes: ${plan.files ? `${plan.files} files in ${plan.patch}` : "none"}`);
@@ -1587,7 +1614,7 @@ function cleanup(opts) {
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
     const idlePastThreshold = lastMs > 0 && (now - lastMs) > idleMs;
     const waitingOnHuman = agent?.status === "waiting" ||
-      (agent?.status === "done" && w.harness === "agy" && asksHuman(capture(w)));
+      (agent?.status === "done" && asksHuman(capture(w)));
     if (waitingOnHuman && !idlePastThreshold) continue;
 
     const slug = slugOf(w.repo);

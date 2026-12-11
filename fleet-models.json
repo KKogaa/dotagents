@@ -1,5 +1,5 @@
 {
-  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits wins. Top-level roles use flagship models tiered by effort (`plan` at high, `developer`/`review` at medium, `scout` at low), while core agents inherit the session model everywhere and mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models (`flash_lite` tier -> `gemini-3.5-flash-lite` in agy, `sonnet` in Claude Code, `zai-coding-plan/glm-5.3-flash` in OpenCode) defined in their agent frontmatter. GitHub Copilot is the backup when claude-code and agy are unavailable or marked exhausted; opencode is the final fallback. Each harness names its CLI (`command`, also its workmux agent kind) and the flags that set the model and effort, which `fleet-route pick --agent-cmd` and `fleet-route spawn` pass to `workmux add -a`; `trust_file` is where a harness that asks to trust each new folder keeps its trusted list (agy's `trustedWorkspaces`), which `spawn` adds the worktree to. Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available). `pools` splits a harness into model families with separate quotas (agy's Gemini and Claude models): mark one with `fleet-route mark agy:gemini exhausted` and the other stays routable. `quota` reads quota left from `toktop quota --json`: a harness or pool whose window is at `block_at_used_pct` is skipped until that window resets, and one past its `threshold` is picked but flagged; readings older than `max_age_minutes` are ignored. `quota.balance` keeps the candidate order until the first available candidate is `soft_used_pct` used (its fullest window, 5h or weekly), then takes the first later one that is at least `min_advantage_pct` points less used; candidates with no reading, or marked `\"balance\": false` (fallbacks: Copilot, OpenCode), are never taken that way. Remove `quota.balance` to always take the first available.",
+  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits wins. Top-level roles use flagship models tiered by effort (`plan` at high, `developer`/`review` at medium, `scout` at low), while core agents inherit the session model everywhere and mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models (`flash_lite` tier -> `gemini-3.5-flash-lite` in agy, `sonnet` in Claude Code, `zai-coding-plan/glm-5.3-flash` in OpenCode) defined in their agent frontmatter. GitHub Copilot is the backup when claude-code and agy are unavailable or marked exhausted; opencode is the final fallback. Each harness names its CLI (`command`, also its workmux agent kind) and the flags that set the model and effort, which `fleet-route pick --agent-cmd` and `fleet-route spawn` pass to `workmux add -a`; `trust_file` is where a harness that asks to trust each new folder keeps its trusted list (agy's `trustedWorkspaces`), which `spawn` adds the worktree to. Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available). `pools` splits a harness into model families with separate quotas (agy's Gemini and Claude models): mark one with `fleet-route mark agy:gemini exhausted` and the other stays routable. `quota` reads quota left from `toktop quota --json`: a harness or pool whose window is at `block_at_used_pct` is skipped until that window resets, and one past its `threshold` is picked but flagged; readings older than `max_age_minutes` are ignored. `quota.balance` keeps the candidate order until the first available candidate is `soft_used_pct` used (its fullest window, 5h or weekly), then takes the first later one that is at least `min_advantage_pct` points less used; candidates with no reading, or marked `\"balance\": false` (fallbacks: Copilot, OpenCode), are never taken that way. Remove `quota.balance`, or either of its two settings, to always take the first available.",
   "quota": {
     "source": "toktop",
     "block_at_used_pct": 80,
@@ -10,7 +10,7 @@
     "idle_hours": 24
   },
   "workmux": {
-    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), and how it reads workers' terminal output (`workmux capture`): `quota_lines` and `quota_patterns` find quota errors in the last lines; `gate_lines`, `gate_patterns` and `ignore_lines` decide whether an agy worker that shows done is really waiting on the human (agy reports no waiting status).",
+    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), and how it reads workers' terminal output (`workmux capture`): `quota_lines` and `quota_patterns` find quota errors in the last lines; `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read.",
     "add_timeout_seconds": 300,
     "dry_run_timeout_seconds": 60,
     "command_timeout_seconds": 30,
@@ -23,7 +23,17 @@
       "\\b(confirm|approve|approval|go ahead|proceed|permission|allow|push gate|ok to push|shall i|should i|do you want|would you like|waiting for (your|the human)|reply (yes|with))\\b",
       "\\(y/n\\)|\\[y/n\\]"
     ],
-    "ignore_lines": ["for shortcuts", "esc to (interrupt|cancel)", "^[\\s│|>─╭╰╮╯▌]*$"]
+    "ignore_lines": [
+      "for shortcuts",
+      "esc to (interrupt|cancel)",
+      "^[\\s│|>─╭╰╮╯▌]*$",
+      "^❯",
+      "^───",
+      "^⏵⏵",
+      "^[✻✽✶✳✢·*] .+ for (\\d+[hms] ?)+(·|$)",
+      "^PR #\\d+( ·[^?]*)?$"
+    ],
+    "input_box": { "rule": "^───", "prompt": "^❯" }
   },
   "allowed": {
     "claude-code": ["opus", "sonnet"],

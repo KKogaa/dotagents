@@ -176,10 +176,11 @@ session and no push event from workers. You learn what a worker did by blocking 
   answer and waits for the next turn. Exit codes: 0 done (read its output with
   `workmux capture <worker>` before acting), 2 waiting for the human (relay the question;
   never answer a plan or approval gate on their behalf), 4 usage limit, 5 timeout,
-  6 agent gone. agy reports no waiting status: when an agy worker shows done (or still
-  shows working at the timeout), `fleet-route` reads its output and returns 2 if it ends
-  by asking the human something, so never treat an agy "done" as finished without that
-  check. For several workers at once, `workmux wait <a> <b> --status done --any`, then
+  6 agent gone. A worker that asks in plain text still shows done (and agy reports no
+  waiting status), so `fleet-route` reads the output of any worker that shows done (and of
+  an agy worker still working at the timeout) and returns 2 if it ends by asking the human
+  something; never treat workmux's "done" as finished without that check. For several
+  workers at once, `workmux wait <a> <b> --status done --any`, then
   `fleet-route wait <that worker> --any` for the checks. The human can watch all of them
   with `workmux dashboard` or `workmux sidebar`.
 - A worker done with a pending background subagent is stalled: `fleet-route send` it to
