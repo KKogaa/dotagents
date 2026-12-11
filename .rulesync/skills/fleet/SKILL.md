@@ -142,37 +142,14 @@ session and no push event from workers. You learn what a worker did by blocking 
   what the PR changes, or `wait --first-turn` exits 6 there. For Claude Code, accept the dialog once in a parent
   folder of the repos (Claude Code does trust subfolders), or every Claude worker stops at it.
 - **Parallel workers (across repos and within a single repo):** every worker has its own
-  worktree and branch, so the fleet can run several `developer` workers in parallel both
-  across repos **and within the same repo** when stories are safely independent:
-  1. **Clear stale claims and identify ready independent stories:** before planning a
-     wave, run `~/.aiglobal/bin/board stale` (or `--release`) to find In Progress
-     stories left behind by dead spawns (no open PR, no remote branch matching the
-     issue number, and no live workmux worker) and release them. Then run
-     `~/.aiglobal/bin/board ready` to list open, unassigned stories whose `dependsOn`
-     prerequisites are already closed/merged (`backlog plan <file>` shows the same as
-     parallel waves before issues exist). One worker per story; read each story's
-     notes for its owned boundaries and contracts.
-  2. **Check parallel safety before fanning out in one repo:** run stories in parallel
-     only when they have no unresolved `dependsOn` between them, have disjoint
-     file/module ownership (or at most agreed additive hooks), and do not compete on
-     schema migrations, lockfile/dependency churn, or overlapping edits to shared core
-     files.
-  3. **Serialize or stack when stories overlap:** if stories share a schema migration,
-     core refactor, or evolving contract, land the prerequisite/contract PR first. Pass
-     `--base <upstream-branch>` to stack a dependent worker only when the upstream
-     branch's contract is already stable.
-  4. **Coordinate boundaries, contracts, branches, PRs, and merge order:** every
-     parallel worker prompt (cross-repo or same-repo) carries the same **Coordination
-     contract** block so workers don't collide or drift:
-     ```markdown
-     ## Coordination contract
-     - Owned boundaries: <folders/modules/files this worker owns; sibling workers' areas not to edit>
-     - Shared contract: <topic/queue/endpoint/schema/interface, payload fields, error/idempotency rules>
-     - Board & branch: claim #<issue> before editing (`board claim <issue>`); one story per PR on its own branch
-     - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (rebase downstream PRs on base after upstream merges)
-     - Verification & review gate: every PR passes full checks, e2e (when configured), push gate, and its reviewer (`cix-pr-reviewer` in non-personal repos, `reviewer` in personal repos) before Done
-     ```
-     Never skip verification, push confirmation, or reviewer gates for parallel speed.
+  worktree and branch, so several `developer` workers can run at once, one per story. First
+  clear stale claims (`~/.aiglobal/bin/board stale [--release]`) and list ready stories
+  (`board ready`). Fan out in one repo only when stories have no unresolved `dependsOn`
+  between them, disjoint file/module ownership, and no competing migrations, lockfile churn
+  or shared core edits; otherwise land the prerequisite first or stack with `--base`. Every
+  parallel worker prompt carries the same **Coordination contract** block. Never skip
+  verification, push confirmation, or reviewer gates for parallel speed. Steps and the
+  block template: `references/worker-ops.md`.
 - Start a worker with `fleet-route spawn`: it picks the harness and model (see "Choosing
   the model"), writes the prompt (the fleet worker rules from
   `references/worker-rules.md`, which make it act **directly** as the agent, followed by
@@ -221,26 +198,11 @@ session and no push event from workers. You learn what a worker did by blocking 
     `fleet-route cleanup --kill` right away (no idle wait). Resume later for teammate
     comments with `fleet-route spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
 - **Worker cleanup:** when a story is Done (personal: merged; non-personal: PR created,
-  reviewer passed, CI green, clean) or abandoned, run `fleet-route cleanup --kill`.
-  - Dry run: `fleet-route cleanup [--repo <dir>] [--idle <dur>] [--json]` prints each
-    candidate's reason and skip reasons.
-  - Immediate (no idle wait): merged/closed PRs, 0-commit dead spawns (agent gone and
-    window closed), and non-personal open PRs that passed the reviewer gate with green CI,
-    a clean tree, and nothing unpushed (prints the `fleet-route spawn --pr` to resume).
-  - Idle past `cleanup.idle_hours` (`fleet-models.json`, default 24h): finished 0-commit
-    or pushed workers, reviewer workers, and superseded PRs.
-  - Commits ahead of base are safe when HEAD matches a merged PR's `headRefOid`, when
-    changed files match base (squash merge), or when every commit is on `origin/*` via
-    `git cherry`. Never removes working workers, workers waiting on the human under the
-    threshold, owned open PRs (except ready non-personal PRs), or unpushed commits.
-  - Removing is `workmux remove <name> --force --keep-branch` (the local branch stays).
-    Dirty worktrees: `--kill` writes uncommitted changes, untracked files included, to
-    `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` first and skips them
-    unless `--kill-dirty` is passed.
-  - Schedule: `dotagents setup` installs an hourly Linux systemd user timer
-    (`dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; checked
-    by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
-    `systemctl --user disable --now dotagents-cleanup.timer`. (macOS `launchd`: follow-up.)
+  reviewer passed, CI green, clean) or abandoned, run `fleet-route cleanup --kill`
+  (`fleet-route cleanup --json` is the dry run). It never removes working workers, workers
+  waiting on the human under the idle threshold, owned open PRs (except ready non-personal
+  PRs) or unpushed commits, and saves a dirty worktree as a patch first. What it removes
+  when, the safety checks and the hourly timer: `references/worker-ops.md`.
 - `developer` runs the single verification gate before moving a story to Done
   (invoking CIX's `cix-pr-reviewer` directly in non-personal projects, or `reviewer`
   in personal projects), so don't spawn a duplicate reviewer worker after every worker
@@ -272,20 +234,18 @@ rulesync, agy through the `dotagents` plugin that `bin/agy-plugin` builds.
 order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in
 and has quota left (read from toktop, see below):
 
-Top-level roles use flagship models tiered by effort (`plan` at `high`,
-`developer`/`review` at `medium`, `scout` at `low`), while core agents inherit the
-session model everywhere and mechanical/read-only subagents (`comment-sicko`, `e2e`,
-`review-verifier`, `product-explorer`) use lighter models (`flash_lite` tier in agy,
-which resolves to `gemini-3.5-flash-lite`; `sonnet` in Claude Code;
-`zai-coding-plan/glm-5.3-flash` in OpenCode) defined in their agent frontmatter:
+Top-level roles use flagship models tiered by effort. Core agents inherit the session
+model; mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`,
+`product-explorer`) use lighter models set in their agent frontmatter (agy `flash_lite`,
+Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 
 | Role | Agents | First choice | Then |
 |---|---|---|---|
-| `plan` | product-owner, tech-lead | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
-| `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
-| `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
-| `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium) |
-| `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low` |
+| `plan` | product-owner, tech-lead | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
+| `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 
 `light` is opt-in: spawn `developer` with `fleet-route spawn light ...` (not
 `spawn developer`) only for mechanical, low-risk tasks such as `no-comments` cleanup,
@@ -297,11 +257,10 @@ Don't respawn a task in a fresh session when its session stops or hits a limit, 
 don't run the same review on several harnesses at once: every new session re-reads the
 repo and instructions from scratch. Continue it with `fleet-route handoff <worker>`.
 
-GitHub Copilot follows those candidates with Copilot Fusion Auto (`--model auto`) for
-every role. Each harness entry in the file names its CLI and its model and effort flags,
-which become the worker's command (`copilot --model auto`, `claude --model opus --effort
-high`, `agy --model gemini-4-neon-medium`). The file is the source of truth; this table is
-a summary.
+Each harness entry in the file names its CLI and its model and effort flags, which
+become the worker's command (`copilot --model auto`, `claude --model opus --effort high`,
+`agy --model gemini-4-neon-medium`). The file is the source of truth; the table above
+mirrors its candidate order (a test keeps them in sync).
 
 - `fleet-route pick <role|agent> --agent-cmd` prints the agent command for
   `workmux add -a`; `--json` gives the choice and why others were skipped. `spawn` picks
@@ -321,18 +280,10 @@ a summary.
   quota wasn't read (toktop missing or failing), say so; don't fill in a number.
 - `fleet-route usage` also shows tokens per model over the last 5h and 7d, workers
   included.
-- Quota: `fleet-route pick` runs `fleet-route sync` first, which marks exhausted
-  harnesses from: quota errors in the last lines of live workers' output (`workmux
-  capture`, matched against `workmux.quota_patterns` in `fleet-models.json`) when the
-  error pins the reset down ("Resets in 2h10m", or OpenCode/z.ai's "Usage limit reached
-  for 5 hour", marked until that window's end because its reset time names no zone); and
-  agy's own logs (`~/.gemini/antigravity-cli/log`), since agy can stall instead of ending
-  its turn. Quota-like errors with no reset from 2+ workers on one harness within an hour
-  mark it with the reset unknown (circuit breaker), so new workers stop landing on a dead
-  plan. A later finished turn clears what `sync` marked; manual marks are never touched.
-  Claude Code's limit message gives a wall-clock reset with no date, so it is only
-  "suspected": toktop's reading is what blocks Claude Code. A single unexplained quota-like error is only "suspected". When a
-  harness reports a quota error `sync` can't read, mark it yourself:
+- Quota marks: `fleet-route pick` runs `fleet-route sync` first, which marks exhausted
+  harnesses from quota errors in live workers' output and agy's logs (how it reads them,
+  the circuit breaker and what clears a mark: `references/worker-ops.md`). When a harness
+  reports a quota error `sync` can't read, mark it yourself:
   `fleet-route mark <harness> exhausted --until <reset as ISO with zone> --reason "<short summary, no secrets>"`
   (or `--for <duration>` when the error gives a duration). If the error states no reset,
   or no time zone for it, leave `--until`/`--for` off: the harness then stays
