@@ -339,7 +339,7 @@ test("spawn trusts an agy worker's exact worktree path before starting it, once,
   assert.deepEqual(calls.map((c) => c.args.includes("--dry-run")), [true, false], "trusted before the real add");
   const settings = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
   assert.deepEqual(settings, { model: "x", permissions: { allow: ["a"] }, trustedWorkspaces: ["/elsewhere", wtPath] });
-  assert.equal(t.state().workers["proj:feat-7"].trusted, true);
+  assert.equal(t.state().workers["proj:feat-7"].trusted, wtPath);
 
   t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
   assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")).trustedWorkspaces, ["/elsewhere", wtPath], "idempotent");
@@ -360,6 +360,27 @@ test("spawn trusts an agy worker's exact worktree path before starting it, once,
   assert.match(bad.err, /not valid JSON/);
   assert.equal(fs.readFileSync(created, "utf8"), "{ not json", "a broken file is never overwritten");
   assert.ok(!fresh.wmCalls().some((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && c.args[1] === "feat/10"));
+});
+
+test("spawn never trusts a --pr agy worker, and takes the trust back when workmux add fails", () => {
+  const t = setup();
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const settingsFile = path.join(t.home, ".gemini", "antigravity-cli", "settings.json");
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  fs.writeFileSync(settingsFile, JSON.stringify({ model: "x", trustedWorkspaces: ["/elsewhere"] }));
+  const pr = t.runIn(repo, "spawn", "reviewer", "--pr", "12", "--prompt", "Review PR #12", "--no-sync");
+  assert.equal(pr.code, 0, pr.err);
+  assert.equal(t.state().workers["proj:pr-12"].harness, "agy");
+  assert.equal(t.state().workers["proj:pr-12"].trusted, undefined);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { model: "x", trustedWorkspaces: ["/elsewhere"] });
+  assert.ok(!t.wmCalls().some((c) => c.args.includes("--dry-run")), "no trust planned for a PR checkout");
+
+  t.write({ addFails: true });
+  const failed = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
+  assert.equal(failed.code, 1);
+  assert.match(failed.err, /workmux add failed/);
+  assert.ok(t.wmCalls().some((c) => c.args.includes("--dry-run") && c.args[1] === "feat/7"), "it was trusted before add");
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { model: "x", trustedWorkspaces: ["/elsewhere"] });
 });
 
 test("wait settles on done and waiting, and doesn't trust agy's done when its output asks the human", () => {
@@ -428,7 +449,7 @@ test("send maps workmux send's outcome and applies the agy gate check", () => {
   assert.equal(r.code, 2);
   const send = asks.wmCalls().find((c) => c.args[0] === "send");
   assert.deepEqual(send.args.slice(0, 6), ["send", "proj:a1", "--wait", "--until", "done,waiting", "--timeout"]);
-  assert.equal(send.args.at(-1), "yes, push");
+  assert.deepEqual(send.args.slice(-2), ["--", "yes, push"]);
 
   const dialog = setup({ agents: [agent("a1", "agy", "waiting")], sendExit: 3 }, { workers });
   assert.equal(dialog.run("send", "a1", "x").code, 2);
@@ -590,7 +611,7 @@ const boardItem = (num, repo = "KKogaa/proj") => ({
 });
 
 /** A worker whose worktree is its own repo, on `branch` with `commits` commits past main. */
-function workerRepo(t, name, branch, { commits = 1, dirty = false, origin = "https://github.com/KKogaa/proj.git", base = "main", ...extra } = {}) {
+function workerRepo(t, name, branch, { commits = 1, dirty = false, untracked = false, origin = "https://github.com/KKogaa/proj.git", base = "main", ...extra } = {}) {
   const wt = repoAt(path.join(t.dir, "wt", name), { branch, origin, base });
   for (let i = 0; i < commits; i++) {
     fs.writeFileSync(path.join(wt, `f${i}.txt`), `v${i}\n`);
@@ -599,6 +620,7 @@ function workerRepo(t, name, branch, { commits = 1, dirty = false, origin = "htt
   }
   const headOid = git(wt, "rev-parse", "HEAD");
   if (dirty) fs.writeFileSync(path.join(wt, "f0.txt"), "dirty\n");
+  if (untracked) fs.writeFileSync(path.join(wt, "notes.txt"), "new work\n");
   const real = fs.realpathSync(wt);
   return { headOid, w: worker(name, "agy", "gemini-4-neon-medium", { repo: real, path: real, branch, base, ...extra }) };
 }
@@ -607,15 +629,19 @@ test("cleanup dry-runs by default, uses the KKogaa token for personal repos, and
   const t = setup({ agents: [agent("r-fresh", "agy", "done", { updated_ts: ts(-10e3) })], captures: { "proj:r-fresh": "Ready to merge." }, list: [] }, {
     gh: { tokens: { KKogaa: SECRET }, prs: [], boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }], boardItems: [boardItem(19)] },
   });
-  const merged = workerRepo(t, "w-merged", "feat/1-done");
+  const merged = workerRepo(t, "w-merged", "feat/1-done", { trusted: "/wt/w-merged" });
   const dirty = workerRepo(t, "w-dirty", "feat/2-dirty", { dirty: true });
+  const untracked = workerRepo(t, "w-untracked", "feat/5-new", { untracked: true });
+  const settingsFile = path.join(t.home, ".gemini", "antigravity-cli", "settings.json");
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  fs.writeFileSync(settingsFile, JSON.stringify({ model: "x", trustedWorkspaces: ["/keep", "/wt/w-merged"] }));
   const diverged = workerRepo(t, "w-diverged", "feat/3-div", { commits: 2 });
   const dead = workerRepo(t, "w-dead", "feat/19-dead", { commits: 0 });
   const open = workerRepo(t, "w-open", "feat/4-open");
   const rIdle = workerRepo(t, "r-idle", "pr-104", { commits: 0, role: "review", agent: "reviewer", pr: 104, spawnedAt: iso(-26 * 3600e3) });
   const rFresh = workerRepo(t, "r-fresh", "pr-105", { commits: 0, role: "review", agent: "reviewer", pr: 104 });
   const gone = worker("w-gone", "agy", "x", { path: path.join(t.dir, "no-such-dir") });
-  const workers = Object.fromEntries([merged, dirty, diverged, dead, open, rIdle, rFresh].map((x) => [`proj:${x.w.name}`, x.w]));
+  const workers = Object.fromEntries([merged, dirty, untracked, diverged, dead, open, rIdle, rFresh].map((x) => [`proj:${x.w.name}`, x.w]));
   workers["proj:w-gone"] = gone;
   fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
   fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({ marks: {}, workers }));
@@ -626,6 +652,7 @@ test("cleanup dry-runs by default, uses the KKogaa token for personal repos, and
     prs: [
       { number: 101, state: "MERGED", headRefName: "feat/1-done", headRefOid: merged.headOid },
       { number: 102, state: "MERGED", headRefName: "feat/2-dirty", headRefOid: dirty.headOid },
+      { number: 106, state: "MERGED", headRefName: "feat/5-new", headRefOid: untracked.headOid },
       { number: 103, state: "MERGED", headRefName: "feat/3-div", headRefOid: "0000000000000000000000000000000000000000" },
       { number: 104, state: "OPEN", headRefName: "feat/4-open", headRefOid: "1111111111111111111111111111111111111111" },
     ],
@@ -637,7 +664,7 @@ test("cleanup dry-runs by default, uses the KKogaa token for personal repos, and
   const dryRes = JSON.parse(dry.out);
   assert.equal(dryRes.dryRun, true);
   assert.deepEqual(dryRes.candidates.map((c) => c.worker).sort(),
-    ["proj:r-idle", "proj:w-dead", "proj:w-dirty", "proj:w-diverged", "proj:w-gone", "proj:w-merged"]);
+    ["proj:r-idle", "proj:w-dead", "proj:w-dirty", "proj:w-diverged", "proj:w-gone", "proj:w-merged", "proj:w-untracked"]);
   assert.ok(!t.wmCalls().some((c) => c.args[0] === "remove"));
   assert.ok(t.ghCalls().some((c) => c.args[0] === "pr" && c.hasToken === true), "personal repo must use the KKogaa GH_TOKEN");
 
@@ -645,15 +672,20 @@ test("cleanup dry-runs by default, uses the KKogaa token for personal repos, and
   assert.equal(kill.code, 0, kill.err);
   const res = JSON.parse(kill.out);
   assert.deepEqual(res.killed.sort(), ["proj:r-idle", "proj:w-dead", "proj:w-merged"]);
-  assert.deepEqual(res.skipped.map((s) => s.worker).sort(), ["proj:w-dirty", "proj:w-diverged"]);
-  assert.match(res.skipped.find((s) => s.worker === "proj:w-dirty").reasons[0], /uncommitted tracked changes/);
+  assert.deepEqual(res.skipped.map((s) => s.worker).sort(), ["proj:w-dirty", "proj:w-diverged", "proj:w-untracked"]);
+  assert.match(res.skipped.find((s) => s.worker === "proj:w-dirty").reasons[0], /uncommitted changes/);
+  const onlyUntracked = res.skipped.find((s) => s.worker === "proj:w-untracked");
+  assert.deepEqual(onlyUntracked.reasons, ["has uncommitted changes"]);
+  assert.match(fs.readFileSync(onlyUntracked.patchFile, "utf8"), /notes\.txt[\s\S]*\+new work/);
+  assert.ok(fs.existsSync(path.join(untracked.w.path, "notes.txt")), "an untracked file is never deleted");
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { model: "x", trustedWorkspaces: ["/keep"] }, "a removed worker's trust is taken back");
   assert.match(res.skipped.find((s) => s.worker === "proj:w-diverged").reasons[0], /headRefOid/);
   assert.deepEqual(res.released, [{ repo: "KKogaa/proj", issue: 19, worker: "proj:w-dead" }]);
   const removes = t.wmCalls().filter((c) => c.args[0] === "remove");
   assert.deepEqual(removes.map((c) => c.args).sort(), [
     ["remove", "r-idle", "--force", "--keep-branch"], ["remove", "w-dead", "--force", "--keep-branch"], ["remove", "w-merged", "--force", "--keep-branch"]]);
   assert.equal(removes.find((c) => c.args[1] === "w-merged").cwd, merged.w.repo);
-  assert.deepEqual(Object.keys(t.state().workers).sort(), ["proj:r-fresh", "proj:w-dirty", "proj:w-diverged", "proj:w-open"]);
+  assert.deepEqual(Object.keys(t.state().workers).sort(), ["proj:r-fresh", "proj:w-dirty", "proj:w-diverged", "proj:w-open", "proj:w-untracked"]);
 });
 
 test("cleanup closes a non-personal open PR that passed review with green CI at once, with a resume hint, and skips claims owned elsewhere", () => {

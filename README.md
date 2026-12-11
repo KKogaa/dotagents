@@ -110,7 +110,8 @@ Everything runs inside WSL; Windows only hosts it. Work through this list in ord
    `workmux setup --hooks` in a terminal so workmux can see each harness's status
    (`doctor` checks both). `fleet-route spawn` trusts each agy worker's worktree for you
    (it adds the exact path to `trustedWorkspaces` in
-   `~/.gemini/antigravity-cli/settings.json`, since agy doesn't trust subfolders). For
+   `~/.gemini/antigravity-cli/settings.json`, since agy doesn't trust subfolders), except
+   a `--pr` worker, whose dialog you accept yourself. For
    Claude Code, accept the folder-trust dialog once in a parent folder of your repos, or
    every new Claude worker stops at it.
 9. **No per-repo registration.** Workers are plain git worktrees next to each repo, so

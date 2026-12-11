@@ -9,7 +9,10 @@
     "idle_hours": 24
   },
   "workmux": {
-    "$comment": "How fleet-route reads workers' terminal output (`workmux capture`): `quota_lines` and `quota_patterns` find quota errors in the last lines; `gate_lines`, `gate_patterns` and `ignore_lines` decide whether an agy worker that shows done is really waiting on the human (agy reports no waiting status).",
+    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), and how it reads workers' terminal output (`workmux capture`): `quota_lines` and `quota_patterns` find quota errors in the last lines; `gate_lines`, `gate_patterns` and `ignore_lines` decide whether an agy worker that shows done is really waiting on the human (agy reports no waiting status).",
+    "add_timeout_seconds": 300,
+    "dry_run_timeout_seconds": 60,
+    "command_timeout_seconds": 30,
     "capture_lines": 80,
     "quota_lines": 30,
     "quota_patterns": ["hit your (usage )?limit", "usage limit reached", "quota (reached|exceeded)", "resource.?exhausted", "rate limit(ed)? (reached|exceeded)", "out of credits"],

@@ -13,7 +13,8 @@
 //       The base defaults to origin/develop when it exists, else origin's default branch;
 //       --pr checks out that PR instead (branch defaults to pr-<n>). For a harness that asks
 //       to trust a new folder (agy), the worktree path is added to its trusted list first
-//       (`trust_file` in fleet-models.json). The worker is recorded
+//       (`trust_file` in fleet-models.json), except with --pr (the human accepts the
+//       dialog for someone else's code); cleanup removes it again. The worker is recorded
 //       so wait, send, handoff and cleanup know its repo, harness and model. Prints its
 //       target (<project>:<name>). --from records it as the handoff of that worker (the
 //       spawn `handoff` prints passes it). Exit 3 when no harness is available.
@@ -51,7 +52,7 @@
 //       CI green with no idle wait, dead spawns, idle finished/pushed workers, idle/done
 //       reviewer workers). Only workers started by spawn or handoff are considered. Idle
 //       threshold defaults to cleanup.idle_hours in fleet-models.json (24h). Dry-run by
-//       default; --kill saves dirty worktrees to
+//       default; --kill saves dirty worktrees (untracked files too) to
 //       ~/.local/state/dotagents/handoffs/<worker>-<date>.patch and skips them unless
 //       --kill-dirty is passed, verifies all commits are on origin/* or match the merged
 //       PR/base, removes the worktree and window (`workmux remove --force --keep-branch`),
@@ -532,7 +533,7 @@ function pick(target, opts) {
 const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`);
 
 /** Runs workmux; { code, out, err }. */
-function workmux(args, { cwd, timeout = 30e3 } = {}) {
+function workmux(args, { cwd, timeout = WORKMUX.command_timeout_seconds * 1000 } = {}) {
   const r = spawnSync("workmux", args, { cwd, encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
   return { code: r.error ? null : r.status, out: r.stdout || "", err: r.stderr || "", error: r.error };
 }
@@ -926,12 +927,13 @@ const agentOf = (target) => (CONFIG.roles[target] ? CONFIG.roles[target].agents?
 const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-");
 
 /**
- * Trust a worker's folder in a harness that asks before it starts in a new folder (agy:
- * `trust_file` in fleet-models.json, its `trustedWorkspaces` list). agy doesn't trust the
- * subfolders of a trusted folder, so the exact worktree path is added. Idempotent; other
- * keys are kept. Returns true when it added the path. Throws FleetError on an unreadable file.
+ * Add a worker's folder to, or remove it from, the trusted list of a harness that asks
+ * before it starts in a new folder (agy: `trust_file` in fleet-models.json, its
+ * `trustedWorkspaces` list). agy doesn't trust the subfolders of a trusted folder, so the
+ * exact worktree path is used. Idempotent; other keys are kept. Returns true when it changed
+ * the list. Throws FleetError on an unreadable file.
  */
-function trustFolder(harness, dir) {
+function setTrust(harness, dir, trust) {
   const setting = CONFIG.harnesses[harness]?.trust_file;
   if (!setting) return false;
   const file = setting.replace(/^~(?=\/)/, os.homedir());
@@ -940,12 +942,12 @@ function trustFolder(harness, dir) {
     try {
       settings = JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (e) {
-      throw new FleetError(`can't trust ${dir} for ${harness}: ${file} is not valid JSON (${e.message}); fix it or trust the folder by hand`);
+      throw new FleetError(`can't ${trust ? "trust" : "untrust"} ${dir} for ${harness}: ${file} is not valid JSON (${e.message}); fix it or trust the folder by hand`);
     }
   }
   const trusted = Array.isArray(settings.trustedWorkspaces) ? settings.trustedWorkspaces : [];
-  if (trusted.includes(dir)) return false;
-  settings.trustedWorkspaces = [...trusted, dir];
+  if (trusted.includes(dir) === trust) return false;
+  settings.trustedWorkspaces = trust ? [...trusted, dir] : trusted.filter((d) => d !== dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.fleet-route-${process.pid}`;
   const mode = fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
@@ -956,7 +958,7 @@ function trustFolder(harness, dir) {
 
 /** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
 function plannedWorktree(args, repo) {
-  const r = workmux([...args, "--dry-run"], { cwd: repo, timeout: 60e3 });
+  const r = workmux([...args, "--dry-run"], { cwd: repo, timeout: WORKMUX.dry_run_timeout_seconds * 1000 });
   const line = r.code === 0 ? r.out.split("\n").find((l) => l.startsWith("Worktree:")) : null;
   if (!line) throw new FleetError(`workmux add --dry-run failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no worktree in its plan"}`);
   return line.slice("Worktree:".length).trim();
@@ -988,15 +990,17 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${String(task).trim()}\n`, { mode: 0o600 });
   const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
-  const trusted = CONFIG.harnesses[choice.harness]?.trust_file ? trustFolder(choice.harness, plannedWorktree(args, repo)) : false;
-  const r = workmux(args, { cwd: repo, timeout: 300e3 });
+  const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
+  const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
+  const r = workmux(args, { cwd: repo, timeout: WORKMUX.add_timeout_seconds * 1000 });
   if (r.code !== 0) {
+    if (trusted) setTrust(choice.harness, trustDir, false);
     throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
   }
   const worker = {
     name, project, repo, path: workmux(["path", name], { cwd: repo }).out.trim() || null, branch: localBranch,
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
-    role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: true } : {}),
+    role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
   };
   saveWorker(worker);
   if (from) {
@@ -1099,29 +1103,29 @@ function waitFor(sel, opts) {
   const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
   const interval = Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
   const start = Date.now();
+  const polls = Math.ceil(timeout / interval) + 1;
   let seen = false;
   let sawWorking = false;
-  for (;;) {
+  let agent = null;
+  for (let i = 0; i < polls; i++) {
+    if (i) sleep(interval);
     const agents = liveAgents();
     if (!agents) die("could not read workmux status");
-    const agent = agentFor(w, agents);
+    agent = agentFor(w, agents);
     if (agent) seen = true;
     if (agent?.status === "working") sawWorking = true;
     const fresh = (agentAt(agent) || 0) >= start;
     if (agent && (firstTurn || (agent.status !== "working" && (opts.any || sawWorking || fresh)))) report(w, settle(w, agent), start, opts);
     if (!agent && seen) report(w, settle(w, null), start, opts);
-    if (Date.now() - start + interval > timeout) {
-      if (firstTurn && !seen) {
-        const s = settle(w, null);
-        report(w, s.code === 4 ? s : {
-          outcome: `never reported a status: look at its window (\`workmux dashboard\`; a folder-trust dialog stops it here) and check that status hooks are installed (\`workmux setup --hooks\`); release the claim and ${handoffHint(w)}`,
-          code: 6,
-        }, start, opts);
-      }
-      report(w, timedOut(w, agent), start, opts);
-    }
-    sleep(interval);
   }
+  if (firstTurn && !seen) {
+    const s = settle(w, null);
+    report(w, s.code === 4 ? s : {
+      outcome: `never reported a status: look at its window (\`workmux dashboard\`; a folder-trust dialog stops it here) and check that status hooks are installed (\`workmux setup --hooks\`); release the claim and ${handoffHint(w)}`,
+      code: 6,
+    }, start, opts);
+  }
+  report(w, timedOut(w, agent), start, opts);
 }
 
 /** `workmux send --wait` exit codes (see `workmux send --help`) to outcomes. */
@@ -1139,7 +1143,7 @@ function sendCmd(sel, text, opts) {
   const secs = Math.round(Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3) / 1000);
   const start = Date.now();
   const r = workmux(["send", targetOf(w), "--wait", "--until", "done,waiting", "--timeout", String(secs),
-    ...(opts.file ? ["--file", opts.file] : [text])], { timeout: (secs + 60) * 1000 });
+    ...(opts.file ? ["--file", opts.file] : ["--", text])], { timeout: (secs + 60) * 1000 });
   const handle = SEND_EXITS[r.code];
   report(w, handle ? handle(w) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, start, opts);
 }
@@ -1326,12 +1330,12 @@ function makeGhHelper() {
 
 function inspectWorktree(worktree, baseBranch) {
   if (!worktree || !fs.existsSync(path.join(worktree, ".git"))) {
-    return { exists: false, branch: null, headOid: null, dirtyTracked: false, commitsAhead: null, baseRef: null };
+    return { exists: false, branch: null, headOid: null, dirty: false, commitsAhead: null, baseRef: null };
   }
   const rawBranch = gitTry(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim();
   const branch = rawBranch && rawBranch !== "HEAD" ? rawBranch : null;
   const headOid = gitTry(worktree, ["rev-parse", "HEAD"])?.trim() || null;
-  const dirtyTracked = (gitTry(worktree, ["status", "--porcelain=v1", "--untracked-files=no"]) || "").trim().length > 0;
+  const dirty = (gitTry(worktree, ["status", "--porcelain=v1", "--untracked-files=normal"]) || "").trim().length > 0;
   let commitsAhead = null;
   let baseRef = null;
   for (const ref of [`origin/${baseBranch}`, baseBranch, "origin/HEAD"]) {
@@ -1344,7 +1348,7 @@ function inspectWorktree(worktree, baseBranch) {
       }
     }
   }
-  return { exists: true, branch, headOid, dirtyTracked, commitsAhead, baseRef };
+  return { exists: true, branch, headOid, dirty, commitsAhead, baseRef };
 }
 
 function allCommitsOnRemote(worktree, baseRef) {
@@ -1576,7 +1580,7 @@ function cleanup(opts) {
 
     const skipReasons = [];
     let patchFile = null;
-    if (wt.dirtyTracked) {
+    if (wt.dirty) {
       if (opts.kill) {
         fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
         const targetPatch = path.join(handoffDir, `${w.project}-${w.name}-${dateStamp}.patch`);
@@ -1584,10 +1588,10 @@ function cleanup(opts) {
           exportChanges(w.path, targetPatch, { throwOnError: true });
           patchFile = targetPatch;
         } catch {
-          skipReasons.push("failed to save uncommitted tracked changes patch");
+          skipReasons.push("failed to save a patch of uncommitted changes");
         }
       }
-      if (!opts["kill-dirty"]) skipReasons.push("has uncommitted tracked changes");
+      if (!opts["kill-dirty"]) skipReasons.push("has uncommitted changes");
     }
 
     const headMatchesPr = Boolean(wt.exists && wt.headOid && pr?.headRefOid && wt.headOid === pr.headRefOid);
@@ -1632,6 +1636,7 @@ function cleanup(opts) {
           item.action = "killed";
           killed.push(target);
           forgetWorker(w);
+          if (w.trusted) setTrust(w.harness, w.trusted, false);
           if (releaseIssue) {
             const rr = spawnSync(process.execPath, [boardScript, "release", String(releaseIssue), "--repo", slug], {
               encoding: "utf8", env: gh.envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],

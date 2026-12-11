@@ -136,7 +136,10 @@ session and no push event from workers. You learn what a worker did by blocking 
   `CLAUDE.md` by walking up parent folders. agy and Claude Code ask to trust a new folder
   before they start. For agy, `fleet-route spawn` adds the worker's exact worktree path to
   `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json` first (agy doesn't
-  trust subfolders of a trusted folder). For Claude Code, accept the dialog once in a parent
+  trust subfolders of a trusted folder), and `cleanup` removes it with the worker. A
+  `spawn --pr` worker checks out someone else's code, so it is never trusted for you: tell
+  the human to accept agy's trust dialog in its window (`workmux dashboard`) after reading
+  what the PR changes, or `wait --first-turn` exits 6 there. For Claude Code, accept the dialog once in a parent
   folder of the repos (Claude Code does trust subfolders), or every Claude worker stops at it.
 - **Parallel workers (across repos and within a single repo):** every worker has its own
   worktree and branch, so the fleet can run several `developer` workers in parallel both
@@ -231,7 +234,7 @@ session and no push event from workers. You learn what a worker did by blocking 
     `git cherry`. Never removes working workers, workers waiting on the human under the
     threshold, owned open PRs (except ready non-personal PRs), or unpushed commits.
   - Removing is `workmux remove <name> --force --keep-branch` (the local branch stays).
-    Dirty worktrees: `--kill` writes uncommitted tracked diffs to
+    Dirty worktrees: `--kill` writes uncommitted changes, untracked files included, to
     `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` first and skips them
     unless `--kill-dirty` is passed.
   - Schedule: `dotagents setup` installs an hourly Linux systemd user timer
