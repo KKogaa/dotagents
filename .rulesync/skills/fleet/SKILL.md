@@ -6,11 +6,11 @@ description: >-
   backlogs, tech-lead for project setup and technical decisions, developer
   (using pstack playbooks and skills inside the dotagents SDLC shell) to
   implement a story or task through to a PR, reviewer to review it. Also covers
-  running that work in Agent Orchestrator (ao) sessions — including parallel
-  sessions in isolated worktrees across repos or within a single repo when safe —
+  running that work in workmux workers (a git worktree and tmux window each) —
+  including parallel workers across repos or within a single repo when safe —
   with a prompt that names the agent. Use whenever the user asks to plan, build,
   implement, change, fix or review software, to "use my agents / fleet /
-  factory", or to run a task "in ao".
+  factory", or to run a task "in workmux" or "in a worker".
 targets:
   - '*'
 ---
@@ -54,7 +54,7 @@ but name them in a handoff when the work depends on them:
   for `KKogaa`; local-only ones such as `cix.md` for `CIX-SOFTWARE-LABS`). Each sets the
   GitHub account, base branch, branch name and PR format. Pick by the owner of the
   repo's `origin` remote (`git remote get-url origin`), never by folder path, so the
-  choice is the same in any clone, ao worktree or machine. No `origin`: ask which
+  choice is the same in any clone, worktree or machine. No `origin`: ask which
   profile applies.
 - **Project config** `.claude/fleet.md` in a repo or a workspace folder: how the repos relate, verification commands (full and
   fast), safety limits, review checklist, what a push deploys, and the E2E section.
@@ -107,37 +107,43 @@ Subagents and new sessions don't see this conversation. A good handoff carries:
   never-commit), and the decisions the human has made;
 - open decisions, with your recommendation, for the agent to confirm with the human;
 - the repo(s), base branch, ticket id, and paths to project config the agent might not
-  find on its own (see AO below);
+  find on its own (see workmux below);
 - safety limits: what must not run locally, which environments are off limits, and
   whether anything may send real messages or touch production data.
 
 If the request is still vague, ask the human the one or two questions that change the
 plan before handing off. Don't make them write the prompt.
 
-## Running the work in Agent Orchestrator (ao)
+## Running the work in workmux workers
 
-ao is the default place the fleet works. When `ao status` reports `ready`, send
-implementation and review work to ao sessions instead of running the agent in this
-session. Run it here only when ao isn't installed or running, when the human asks for
-it, or for read-only questions and discovery you need before writing the handoff. If
-you are already inside an ao worker (the prompt or rules say so), do the work here with
-the agent you were given; don't spawn yourself again.
+workmux is where the fleet works: each worker is a git worktree and branch next to the
+repo (`<repo>__worktrees/<name>`) with the agent running in its own tmux window. When
+`workmux` is installed and you are inside tmux, send implementation and review work to
+workers instead of running the agent in this session. Run it here only when workmux isn't
+installed, when the human asks for it, or for read-only questions and discovery you need
+before writing the handoff. If you are a worker yourself (your prompt starts with the
+fleet worker rules), do the work here with the agent you were given; don't spawn yourself
+again.
 
-- Setup: `~/.aiglobal/bin/ao-setup check <repo-or-workspace>` shows whether the repos
-  are registered with the fleet rules; `ao-setup apply <repo-or-workspace>` registers
-  them, sets the base branch (develop when the repo has one), stores the worker's
-  harness and model from the `implement` role and the orchestrator's from `orchestrate`
-  (so restarted sessions keep them; without a stored model agy falls back to Neon High),
-  and writes the rules. It is local and idempotent: run `apply` yourself when a repo
-  isn't set up or `check` reports a model change, and say so.
-- **Parallel sessions (across repos and within a single repo):** `ao project ls` lists
-  registered projects. Every `ao spawn` runs in its own isolated git worktree and
-  branch, so the fleet can run multiple `developer` sessions in parallel both across
-  repos **and within the same repo** when stories are safely independent:
+You, in the human's own session, are the orchestrator: there is no orchestrator
+session and no push event from workers. You learn what a worker did by blocking on
+`fleet-route wait` or `fleet-route send` and reading its output.
+
+- Setup: `~/.aiglobal/bin/dotagents doctor` checks workmux, tmux and workmux's status hooks
+  per harness. Without the hooks workmux reports no status, so `wait` can't see the
+  worker: ask the human to run `workmux setup --hooks` (it is interactive). Worktrees sit
+  next to the repo, so a worker finds a workspace's `.claude/fleet.md`, `AGENTS.md` and
+  `CLAUDE.md` by walking up parent folders. agy and Claude Code ask to trust a new folder
+  before they start: the workspace folder must already be trusted (agy:
+  `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`; Claude Code: accept the
+  dialog once in the workspace folder), or every worker stops at that dialog.
+- **Parallel workers (across repos and within a single repo):** every worker has its own
+  worktree and branch, so the fleet can run several `developer` workers in parallel both
+  across repos **and within the same repo** when stories are safely independent:
   1. **Clear stale claims and identify ready independent stories:** before planning a
      wave, run `~/.aiglobal/bin/board stale` (or `--release`) to find In Progress
      stories left behind by dead spawns (no open PR, no remote branch matching the
-     issue number, and no live ao session) and release them. Then run
+     issue number, and no live workmux worker) and release them. Then run
      `~/.aiglobal/bin/board ready` to list open, unassigned stories whose `dependsOn`
      prerequisites are already closed/merged (`backlog plan <file>` shows the same as
      parallel waves before issues exist). One worker per story; read each story's
@@ -148,9 +154,9 @@ the agent you were given; don't spawn yourself again.
      schema migrations, lockfile/dependency churn, or overlapping edits to shared core
      files.
   3. **Serialize or stack when stories overlap:** if stories share a schema migration,
-     core refactor, or evolving contract, land the prerequisite/contract PR first. Use
-     `ao spawn --base <upstream-branch>` to stack a dependent session only when the
-     upstream branch's contract is already stable.
+     core refactor, or evolving contract, land the prerequisite/contract PR first. Pass
+     `--base <upstream-branch>` to stack a dependent worker only when the upstream
+     branch's contract is already stable.
   4. **Coordinate boundaries, contracts, branches, PRs, and merge order:** every
      parallel worker prompt (cross-repo or same-repo) carries the same **Coordination
      contract** block so workers don't collide or drift:
@@ -163,93 +169,93 @@ the agent you were given; don't spawn yourself again.
      - Verification & review gate: every PR passes full checks, e2e (when configured), push gate, and its reviewer (`cix-pr-reviewer` in non-personal repos, `reviewer` in personal repos) before Done
      ```
      Never skip verification, push confirmation, or reviewer gates for parallel speed.
-- Pick the harness and model with `fleet-route` (see "Choosing the model" below), then
-  spawn so the worker acts **directly** as the assigned agent (avoiding a nested
-  wrapper subagent):
+- Start a worker with `fleet-route spawn`: it picks the harness and model (see "Choosing
+  the model"), writes the prompt (the fleet worker rules from
+  `references/worker-rules.md`, which make it act **directly** as the agent, followed by
+  your handoff) and runs `workmux add` in the repo:
 
   ```bash
-  ao spawn --project <project-id> --mode chat \
-    $(~/.aiglobal/bin/fleet-route pick developer --ao-flags) \
-    --name "<repo>: <short task>" \
-    --prompt "Act directly as the developer agent (read its agent instructions and execute them in this session; do not spawn a nested developer subagent). <handoff>"
+  cd <repo> && ~/.aiglobal/bin/fleet-route spawn developer feat/<issue>-<slug> --prompt-file <handoff.md>
   ```
 
-  Write long prompts to a file and pass `--prompt "$(cat <file>)"`.
-- **Spawn check (required after every `ao spawn`):** run
-  `fleet-route wait <id> --first-turn [--timeout 3m]` to confirm the worker actually
-  took its first turn. If it exits non-zero (dead spawn or quota error; quota errors
-  automatically run `fleet-route` mark/sync), release any board claim
-  (`board release <issue>`) and move the task with `fleet-route handoff <id>`.
+  The base defaults to `origin/develop` when the repo has it, else origin's default
+  branch; `--base <branch>` overrides it, `--pr <n>` checks out a PR instead, `--repo <dir>`
+  targets another repo. It prints the worker as `<project>:<name>`; use that everywhere.
+  Only workers started by `spawn` (or `handoff`) are recorded, so `cleanup` never touches
+  the human's own workmux worktrees. For a one-off by hand,
+  `workmux add <branch> -b -a "$(fleet-route pick developer --agent-cmd)" -P <prompt>` works
+  too, but isn't recorded.
+- **Spawn check (required after every spawn):** run
+  `fleet-route wait <worker> --first-turn` to confirm the worker started. If it exits
+  non-zero (6: never reported a status or its agent is gone; 4: quota error, already
+  marked), release any board claim (`board release <issue>`) and move the task with
+  `fleet-route handoff <worker>`.
+- **Waiting and talking to a worker:** `fleet-route wait <worker> [--timeout 10m]` blocks
+  until its turn ends; `fleet-route send <worker> "<text>"` (or `--file`) sends the human's
+  answer and waits for the next turn. Exit codes: 0 done (read its output with
+  `workmux capture <worker>` before acting), 2 waiting for the human (relay the question;
+  never answer a plan or approval gate on their behalf), 4 usage limit, 5 timeout,
+  6 agent gone. agy reports no waiting status: when an agy worker shows done (or still
+  shows working at the timeout), `fleet-route` reads its output and returns 2 if it ends
+  by asking the human something, so never treat an agy "done" as finished without that
+  check. For several workers at once, `workmux wait <a> <b> --status done --any`, then
+  `fleet-route wait <that worker> --any` for the checks. The human can watch all of them
+  with `workmux dashboard` or `workmux sidebar`.
+- A worker done with a pending background subagent is stalled: `fleet-route send` it to
+  collect the result in the foreground.
 - **Merge policy (by profile):**
   - **Personal projects (`origin` owner `KKogaa`):** auto-merge. Once a PR passes the
     reviewer gate (`Ready to merge`, 0 unresolved Blocker/Important), CI is green, and
     it is mergeable, squash-merge it with the `KKogaa` account
     (`GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch`)
-    and clean up the session. In multi-worker runs the orchestrator merges in a
+    and clean up the worker. In multi-worker runs you (the orchestrator) merge in a
     conflict-safe order (if a sibling PR then conflicts, send it back to its worker to
-    rebase and re-verify, then merge); when run standalone, `developer` merges it.
+    rebase and re-verify, then merge); a standalone `developer` merges it itself.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
     created, reviewer gate passed, CI green. **Never merge** (human merges). The worker
-    moves the story to Done, posts a short final report, and runs `ao report --done`;
-    the orchestrator runs `fleet-route cleanup --kill` right away (no idle wait). Resume
-    later for teammate comments with `ao spawn --claim-pr <n>`.
-- **Session cleanup:** when a story is Done (personal: merged; non-personal: PR created,
-  reviewer passed, CI green, clean) or abandoned, the worker reports done and the
-  orchestrator runs `fleet-route cleanup --kill`.
-  - Dry run: `fleet-route cleanup [--project <id>] [--idle <dur>] [--json]` prints each
+    moves the story to Done and ends with a short final report; you run
+    `fleet-route cleanup --kill` right away (no idle wait). Resume later for teammate
+    comments with `fleet-route spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
+- **Worker cleanup:** when a story is Done (personal: merged; non-personal: PR created,
+  reviewer passed, CI green, clean) or abandoned, run `fleet-route cleanup --kill`.
+  - Dry run: `fleet-route cleanup [--repo <dir>] [--idle <dur>] [--json]` prints each
     candidate's reason and skip reasons.
-  - Immediate (no idle wait): merged/closed PRs, 0-commit dead spawns, and non-personal
-    open PRs that passed the reviewer gate with green CI, a clean tree, and nothing
-    unpushed (prints `ao spawn --claim-pr <n>`).
+  - Immediate (no idle wait): merged/closed PRs, 0-commit dead spawns (agent gone and
+    window closed), and non-personal open PRs that passed the reviewer gate with green CI,
+    a clean tree, and nothing unpushed (prints the `fleet-route spawn --pr` to resume).
   - Idle past `cleanup.idle_hours` (`fleet-models.json`, default 24h): finished 0-commit
-    or pushed sessions, reviewer sessions, superseded PRs, and standalone sessions
-    (clean workspace if git-backed).
+    or pushed workers, reviewer workers, and superseded PRs.
   - Commits ahead of base are safe when HEAD matches a merged PR's `headRefOid`, when
     changed files match base (squash merge), or when every commit is on `origin/*` via
-    `git cherry`. Never kills active/working sessions, human-gate sessions under the
+    `git cherry`. Never removes working workers, workers waiting on the human under the
     threshold, owned open PRs (except ready non-personal PRs), or unpushed commits.
-  - Dirty worktrees: `--kill` writes uncommitted tracked diffs to
-    `~/.local/state/dotagents/handoffs/<session>-<date>.patch` first and skips killing
+  - Removing is `workmux remove <name> --force --keep-branch` (the local branch stays).
+    Dirty worktrees: `--kill` writes uncommitted tracked diffs to
+    `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` first and skips them
     unless `--kill-dirty` is passed.
   - Schedule: `dotagents setup` installs an hourly Linux systemd user timer
     (`dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; checked
     by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
     `systemctl --user disable --now dotagents-cleanup.timer`. (macOS `launchd`: follow-up.)
-- ao worktrees live outside the workspace folder (under `~/.ao/data/worktrees/`), so
-  workspace-level config isn't found by walking parent directories. `ao-setup` writes
-  the workspace path into each project's rules; still name any file the task depends on
-  in the prompt.
-- `--base` defaults to the project's configured base branch; pass it only to override.
 - `developer` runs the single verification gate before moving a story to Done
   (invoking CIX's `cix-pr-reviewer` directly in non-personal projects, or `reviewer`
-  in personal projects), so the orchestrator doesn't need to spawn a duplicate reviewer
-  session after every worker PR. Spawn a standalone reviewer session only for an
-  external PR or an on-demand review:
-  `ao spawn --project <project-id> --claim-pr <pr> --review $(~/.aiglobal/bin/fleet-route pick reviewer --ao-flags) --name "<repo>: review #<pr>" --prompt "Act directly as the reviewer agent to review PR #<pr> (do not spawn a nested reviewer subagent)."`
-- Follow up with `ao session ls`, `ao session history <id>` and `ao send --session <id> --message "..."`.
-  Relay the worker's questions to the human; never answer a plan or approval gate on
-  their behalf.
-- A worker idle with a pending background subagent is stalled: `ao send` it to collect
-  the result in the foreground.
-- Waiting: workers' `ao report` checkpoints reach the orchestrator without polling, so
-  prefer them. When you must block on a session (right after `ao send`), use
-  `fleet-route wait <id> [--timeout 10m]` (bounded at 30m, checks every 15s) instead of
-  a sleep loop. Exit 0 means its turn ended: read it, since it may be asking a gate
-  question. Exit 4 means a usage limit (see below), 5 a timeout. ao 0.15.4 has no
-  event stream or wait command for session status.
-- Permissions: `fleet-route permissions [--project <id>]` shows the ao project mode and
-  each harness's own rule counts (never rule contents or env values). ao applies one
-  mode per project and doesn't say how each harness maps it, so behavior can differ
-  between harnesses. A denied tool call stays denied: ask the human; never retry it
-  another way or loosen a permission to get around it.
+  in personal projects), so don't spawn a duplicate reviewer worker after every worker
+  PR. Spawn a reviewer worker only for an external PR or an on-demand review:
+  `fleet-route spawn reviewer --pr <pr> --repo <repo> --prompt "Review PR #<pr>."`
+- Keep a ledger at `~/.local/state/dotagents/orchestrators/<repo-or-workspace>.md`: the
+  goal, each worker (`<project>:<name>`) with its task and state, the decisions the human
+  made, the gates waiting on the human, and the next step. Update it after every spawn,
+  decision and worker report, in a few lines, never with secrets. If this session runs
+  out of quota, the human continues in another harness from that ledger; nothing it was
+  waiting on counts as approved.
+- Permissions: `fleet-route permissions` shows each harness's own rule counts (never rule
+  contents or env values). workmux starts each harness with its own settings, so behavior
+  can differ between harnesses. A denied tool call stays denied: ask the human; never retry
+  it another way or loosen a permission to get around it.
 - Credentials: never print, echo or pass token values in prompts, handoffs, reports or
   command arguments. Inspect config by key names, counts or `jq 'keys'`; `GH_TOKEN=$(gh
   auth token -u <login>) <cmd>` is fine because the value only reaches the child's
   environment. Don't revoke, rotate or edit tokens; tell the human what needs rotating.
-- To see which agents are running inside each session (Claude Code and Antigravity),
-  the human can run `ao-agents` (`~/.aiglobal/bin/ao-agents`, linked into `~/.local/bin`
-  by `dotagents setup`) in a terminal or an ao terminal tab. Mention it when you start
-  workers.
 
 ## Choosing the model
 
@@ -273,30 +279,29 @@ which resolves to `gemini-3.5-flash-lite`; `sonnet` in Claude Code;
 |---|---|---|---|
 | `plan` | product-owner, tech-lead | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
 | `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high` |
-| `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
-| `orchestrate` | the ao orchestrator session | Claude Code `sonnet` (low) | agy `gemini-4-neon-low`, Copilot `auto`, OpenCode flash, agy `claude-opus-5-5-low` |
+| `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium` |
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium) |
 | `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low` |
 
-`light` is opt-in: spawn `developer` with `fleet-route pick light --ao-flags` (not
-`pick developer`) only for mechanical, low-risk tasks such as `no-comments` cleanup,
+`light` is opt-in: spawn `developer` with `fleet-route spawn light ...` (not
+`spawn developer`) only for mechanical, low-risk tasks such as `no-comments` cleanup,
 docs, renames, formatting or dependency bumps. Anything with real logic, debugging or
 cross-repo changes stays on `implement`. Every gate (verification, push, reviewer)
 still applies.
 
 Don't respawn a task in a fresh session when its session stops or hits a limit, and
 don't run the same review on several harnesses at once: every new session re-reads the
-repo and instructions from scratch. Continue it with `fleet-route handoff <id>`.
+repo and instructions from scratch. Continue it with `fleet-route handoff <worker>`.
 
-GitHub Copilot follows those candidates with Copilot Fusion Auto (`auto`) for every
-role. AO accepts `--model auto` as a per-session override, but Copilot effort flags are
-not supported by AO. The Copilot Auto routing profile (such as `balance`) can be
-forwarded through AO project environment settings, but that applies to all sessions in
-the project rather than only fleet-routed sessions; this routing does not set it. The
-file is the source of truth; this table is a summary.
+GitHub Copilot follows those candidates with Copilot Fusion Auto (`--model auto`) for
+every role. Each harness entry in the file names its CLI and its model and effort flags,
+which become the worker's command (`copilot --model auto`, `claude --model opus --effort
+high`, `agy --model gemini-4-neon-medium`). The file is the source of truth; this table is
+a summary.
 
-- `fleet-route pick <role|agent> --ao-flags` prints the `--harness`, `--model` and
-  `--effort` flags for `ao spawn`; `--json` gives the choice and why others were skipped.
+- `fleet-route pick <role|agent> --agent-cmd` prints the agent command for
+  `workmux add -a`; `--json` gives the choice and why others were skipped. `spawn` picks
+  the same way.
   Exit code 3 means nothing is available: tell the human rather than picking a model
   yourself.
 - Quota left: never estimate it from token counts, from how much work was done, or from
@@ -310,18 +315,19 @@ file is the source of truth; this table is a summary.
   the human when you start long work on it. To answer "how much is left", run
   `fleet-route usage` or `toktop quota` and quote it, with the reset time. If it says
   quota wasn't read (toktop missing or failing), say so; don't fill in a number.
-- `fleet-route usage` also shows tokens per model over the last 5h and 7d, ao workers
+- `fleet-route usage` also shows tokens per model over the last 5h and 7d, workers
   included.
 - Quota: `fleet-route pick` runs `fleet-route sync` first, which marks exhausted
-  harnesses from: the usage limit ao records on Claude Code (and Codex) turns; quota
-  errors on other harnesses' failed turns when the error pins the reset down ("Resets in
-  2h10m", or OpenCode/z.ai's "Usage limit reached for 5 hour", marked until that window's
-  end because its reset time names no zone); and agy's own logs
-  (`~/.gemini/antigravity-acp/log`), since agy stalls ("no ACP output for 15m") instead
-  of failing the turn. Quota-like errors with no reset from 2+ sessions on one harness
-  within an hour mark it with the reset unknown (circuit breaker), so new workers stop
-  landing on a dead plan. A later completed turn clears what `sync` marked; manual marks
-  are never touched. A single unexplained quota-like error is only "suspected". When a
+  harnesses from: quota errors in the last lines of live workers' output (`workmux
+  capture`, matched against `workmux.quota_patterns` in `fleet-models.json`) when the
+  error pins the reset down ("Resets in 2h10m", or OpenCode/z.ai's "Usage limit reached
+  for 5 hour", marked until that window's end because its reset time names no zone); and
+  agy's own logs (`~/.gemini/antigravity-cli/log`), since agy can stall instead of ending
+  its turn. Quota-like errors with no reset from 2+ workers on one harness within an hour
+  mark it with the reset unknown (circuit breaker), so new workers stop landing on a dead
+  plan. A later finished turn clears what `sync` marked; manual marks are never touched.
+  Claude Code's limit message gives a wall-clock reset with no date, so it is only
+  "suspected": toktop's reading is what blocks Claude Code. A single unexplained quota-like error is only "suspected". When a
   harness reports a quota error `sync` can't read, mark it yourself:
   `fleet-route mark <harness> exhausted --until <reset as ISO with zone> --reason "<short summary, no secrets>"`
   (or `--for <duration>` when the error gives a duration). If the error states no reset,
@@ -330,24 +336,13 @@ file is the source of truth; this table is a summary.
 - agy quota pools: agy's Gemini and Claude models have separate quotas, so mark the
   pool of the model that hit the error (`agy:gemini` or `agy:claude`), not all of
   `agy`. The other pool stays routable. `fleet-route usage` shows agy quota and tokens per pool.
-- A session can't change harness, and a model is never switched inside a running
-  session. To move a stopped session's work, run `fleet-route handoff <id>` (after its
+- A worker can't change harness, and a model is never switched inside a running
+  worker. To move a stopped worker's work, run `fleet-route handoff <worker>` (after its
   turn ended): it saves the old worktree's uncommitted changes as a patch without
-  touching that worktree, writes a handoff prompt naming the new harness and model,
-  and prints the `ao spawn` (based on the old branch) for the next available candidate.
-  ao doesn't record a session's model, so for agy pass `--from-model <model>` (or mark
-  the pool first) and the handoff can move from Gemini to agy Claude; without either it
-  skips all of agy.
-  Show the human the plan, then run it or pass `--spawn`. Leave the old session alone;
-  the human decides whether to kill it.
-- The orchestrator runs out too. ao-setup gives each project's orchestrator the light
-  `orchestrate` role, whose first choice is a different quota from the developers'
-  first choice, and the orchestrator keeps a ledger at
-  `~/.local/state/dotagents/orchestrators/<project-id>.md` (goal, workers, the human's
-  decisions, pending gates, next step). When it stops, `fleet-route failover [--project
-  <id>]` finds orchestrators whose harness or pool is exhausted (or whose last turn hit
-  a limit) and plans one replacement each: a new `--kind orchestrator` session on the
-  next `orchestrate` candidate, whose prompt lists the project's live workers and points
-  at the ledger. `--spawn` starts it and sets the project's orchestrator harness to the
-  new one; `fleet-route handoff <orchestrator-id>` does the same for one session. Exit 3
-  means nowhere to go. Pending gates are never carried over as approved.
+  touching that worktree, writes a handoff task naming the new harness and model, and
+  prints the `fleet-route spawn` (a new branch from the old one; the new worker pushes to
+  the old branch, where any PR lives) for the next available candidate. For agy it uses
+  the model the worker was spawned with, so it can move from Gemini to agy Claude;
+  `--from-model <model>` overrides it, and a worker `spawn` didn't start skips all of agy
+  unless one pool is marked. Show the human the plan, then run it or pass `--spawn`.
+  Leave the old worker alone; the human decides whether to remove it.

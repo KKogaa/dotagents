@@ -30,5 +30,5 @@ The remote's default branch (`master` or `main`). Personal repos often deploy on
   GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch
   ~/.aiglobal/bin/fleet-route cleanup --kill
   ```
-- **Who merges:** the orchestrator in multi-worker `ao` runs (merging in a conflict-safe order; if a sibling PR conflicts after a merge, send it back to its worker to rebase and re-verify, then merge), or the `developer` agent when run standalone.
+- **Who merges:** the orchestrator in multi-worker runs (merging in a conflict-safe order; if a sibling PR conflicts after a merge, send it back to its worker to rebase and re-verify, then merge), or the `developer` agent when run standalone.
 - All other gates (verification, push confirmation, reviewer) remain mandatory before merging.

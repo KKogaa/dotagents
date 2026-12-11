@@ -11,7 +11,7 @@ All sources live in `.rulesync/`:
 | Folder | Contents |
 |---|---|
 | `subagents/` | `product-owner` and `product-explorer` (idea → discovery → GitHub backlog), `tech-lead` (decisions, repo, walking skeleton, CI), `developer` with its `e2e` subagent (story/bug/refactor → PR using pstack playbooks and principles inside the dotagents SDLC shell: push gate, deployed e2e, CI and review follow-up), `comment-sicko` (deletes comments from a diff for `no-comments`), `reviewer` (single verifier gate to Done: delegates to CIX's `cix-pr-reviewer` in non-personal projects, or runs with `review-verifier` in personal projects) |
-| `skills/` | `fleet` (routes work to the agents above and picks the harness and model, in this session or in Agent Orchestrator `ao` sessions), `how` (read-only codebase walkthrough), `grilling` (frontier-round design-tree interview), language best-practices (`java-best-practices`, `quarkus-best-practices`, `python-best-practices`, `go-best-practices`), `dotagents` (drives the installer), `pr-to-develop`, `no-comments` (adapted from pstack for Java/checkstyle), plus curated external skills: cherry-picked `pstack` skills (`sharpen`, `reframe`, `why`, `architect`, `blast-radius`, `tdd`, `correct`, `unslop`, `typescript-best-practices`), `mattpocock/skills` design/architecture skills (`domain-modeling`, `grill-with-docs`, `codebase-design`, `improve-codebase-architecture`), and `design`/`design-system`. `fleet/profiles/` holds one profile per GitHub owner (account, base branch, branch name, PR format) |
+| `skills/` | `fleet` (routes work to the agents above and picks the harness and model, in this session or in workmux workers), `how` (read-only codebase walkthrough), `grilling` (frontier-round design-tree interview), language best-practices (`java-best-practices`, `quarkus-best-practices`, `python-best-practices`, `go-best-practices`), `dotagents` (drives the installer), `pr-to-develop`, `no-comments` (adapted from pstack for Java/checkstyle), plus curated external skills: cherry-picked `pstack` skills (`sharpen`, `reframe`, `why`, `architect`, `blast-radius`, `tdd`, `correct`, `unslop`, `typescript-best-practices`), `mattpocock/skills` design/architecture skills (`domain-modeling`, `grill-with-docs`, `codebase-design`, `improve-codebase-architecture`), and `design`/`design-system`. `fleet/profiles/` holds one profile per GitHub owner (account, base branch, branch name, PR format) |
 | `rules/` | global instructions (kept local, see below) |
 
 Every agent here is standalone: it works in any repo, with no framework or project
@@ -106,16 +106,13 @@ Everything runs inside WSL; Windows only hosts it. Work through this list in ord
    `inic-pr-review@inic-pr-review-marketplace` (`/plugin`); in agy, put it in
    `~/.gemini/config/plugins/inic-pr-review/` and check it with
    `agy plugin validate <dir> --strict`. `doctor` warns when the two versions differ.
-8. **agy settings for Orchestrator.** In `~/.gemini/antigravity-acp/settings.json`
-   (create it, or merge into the existing file):
-   ```json
-   { "allowNonWorkspaceAccess": true, "toolPermission": "always-proceed" }
-   ```
-   Without these, agy subagents in ao sessions time out on commands and file reads.
-9. **Agent Orchestrator.** Install it so the `ao` CLI and its daemon run inside WSL,
-   where the repos and harnesses are, and start it. Then register each repo or
-   workspace folder: `bin/ao-setup check ~/projects/<workspace>`, then `apply`.
-   Registrations live in ao's own database, so redo this on every machine.
+8. **workmux** (runs fleet workers). Install it and tmux, then run
+   `workmux setup --hooks` in a terminal so workmux can see each harness's status
+   (`doctor` checks both). Trust the workspace folders once in agy
+   (`trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`) and Claude Code,
+   or every new worker stops at the folder-trust dialog.
+9. **No per-repo registration.** Workers are plain git worktrees next to each repo, so
+   there is nothing to register on a new machine.
 10. **Other skills** that other installers put in `~/.agents/skills` or
     `~/.claude/skills` (Jelou, Azure, ...) aren't part of this repo. Reinstall the ones
     you use from their own sources.
@@ -178,7 +175,7 @@ bin/board next                  # next ready story: P0 first, smallest first, de
 bin/board claim 12              # assign yourself, move to In Progress
 bin/board move 12 in-review
 bin/board release 12            # give it back
-bin/board stale [--release]     # In Progress stories with no PR, branch, or live ao session
+bin/board stale [--release]     # In Progress stories with no PR, branch, or live workmux worker
 bin/board status
 ```
 
@@ -201,35 +198,56 @@ gate to move a story to Done:
 - Publishing comments to the PR still requires explicit human confirmation (comment
   only; never approve or merge). Supports re-review after new commits.
 
-## Running the fleet in Agent Orchestrator (ao)
+## Running the fleet in workmux workers
 
-The `fleet` skill routes work to the agents above, and when the
-Agent Orchestrator (`ao`) daemon is
-running it sends implementation and review work to ao sessions: one worker per repo,
-each prompt naming the agent (`Use the developer agent to ...`), with `reviewer`
-running inside the developer flow as the single verifier gate to Done. ao is optional;
-without it the fleet runs agents in the current session.
-
-Set up a repo, or a workspace folder of repos, in one command:
+The `fleet` skill routes work to the agents above, and when
+[workmux](https://github.com/raine/workmux) is installed it sends implementation and
+review work to workers: each one a git worktree and branch next to its repo
+(`<repo>__worktrees/<name>`) with the agent in its own tmux window, the prompt naming
+the agent, and `reviewer` running inside the developer flow as the single verifier gate
+to Done. The human's own session is the orchestrator: it starts workers, blocks on them
+and relays their questions. Without workmux the fleet runs agents in the current session.
 
 ```bash
-bin/ao-setup check ~/projects/acme     # read-only: what's registered, what's missing
-bin/ao-setup apply ~/projects/acme     # register + configure (idempotent)
+cd ~/projects/acme/api
+fleet-route spawn developer feat/12-login --prompt-file handoff.md   # pick harness + workmux add
+fleet-route wait api:feat-12-login --first-turn                      # did it start?
+fleet-route wait api:feat-12-login                                   # 0 done, 2 asks the human, 4 quota, 5 timeout, 6 gone
+fleet-route send api:feat-12-login "Yes, push."                      # answer a gate, wait for the next turn
+workmux dashboard                                                     # watch every worker
 ```
 
-`apply` registers each repo as an ao project, sets the worker harness (`--agent`,
-default: `fleet-route`'s pick for `plan`) and the orchestrator harness
-(`--orchestrator-agent`, default: its pick for the light `orchestrate` role), sets the base branch for new worktrees (`--base`:
-`auto` picks `develop` when the repo has one), and writes a managed block into the
-project's standing rules that points sessions at the `fleet` skill. For a repo inside a
-workspace, the block also names the workspace folder: ao worktrees live outside it, so
-its `AGENTS.md` and `.claude/` config aren't found otherwise. Other rules already on
-the project are kept.
+`spawn` puts the fleet worker rules (`.rulesync/skills/fleet/references/worker-rules.md`)
+in front of the task, so the worker acts directly as the named agent, and records the
+worker (repo, branch, harness, model) for `wait`, `send`, `handoff` and `cleanup`. The
+base branch defaults to `origin/develop` when it exists, else origin's default branch.
+Because worktrees sit next to the repo, a workspace's `AGENTS.md` and `.claude/fleet.md`
+are found by walking up. agy reports no "waiting" status to workmux, so when an agy worker
+shows done, `fleet-route` reads its output (`workmux capture`) and reports it as waiting
+when it ends by asking the human something.
 
-`ao-agents` is a live terminal view of the agents running inside each ao session
-(ao's sidebar shows sessions, not the subagents inside them). Run it in a terminal or
-an ao terminal tab; `--once` prints a snapshot. `bin/dotagents setup` links both tools
-into `~/.local/bin`, and `doctor` checks ao, its daemon and the links.
+### What changed from Agent Orchestrator (ao)
+
+The fleet ran in ao until the `fleet-pre-workmux` tag. Moving to workmux lost:
+
+- **Recorded usage limits.** ao stored the usage limit (with its reset time) on Claude
+  Code and Codex turns. workmux has no turn record, so `sync` reads quota errors from
+  the last lines of workers' output instead; Claude Code's limit message names no date,
+  so it only counts as suspected, and toktop's reading is what blocks Claude Code.
+- **Push events.** `ao report` checkpoints reached the orchestrator unasked; now it blocks
+  on `fleet-route wait`/`send` (or `workmux wait`).
+- **Orchestrator sessions and failover.** There is no orchestrator session to hand off:
+  `fleet-route failover`, the `orchestrate` role and `--kind orchestrator` handoffs are
+  gone. The ledger stays as a file the orchestrator writes for the human
+  (`~/.local/state/dotagents/orchestrators/<repo-or-workspace>.md`).
+- **Per-project registration, rules and permission mode** (`ao-setup`): the rules now
+  travel in each worker's prompt, the base branch is picked at spawn, and each harness
+  uses its own permission settings.
+- **`ao-agents`** (subagents inside each session): use `workmux dashboard` or
+  `workmux sidebar`, which show workers, not the subagents inside them.
+- **Status without hooks.** ao watched its sessions itself; workmux only knows a worker's
+  status through the hooks `workmux setup --hooks` installs, and `workmux capture` only
+  works for an agent it tracks.
 
 ## Models: which harness runs what
 
@@ -241,8 +259,8 @@ skills, and the global rules as `rules/AGENTS.md`), validates it with
 after `rulesync generate`, and `doctor` checks it's up to date. OpenCode and Copilot
 CLI still get the generated files, but the fleet doesn't route work to them.
 
-`fleet-models.json` lists, per role (`plan`, `review`, `implement`, `orchestrate`,
-`light`, `scout`), the harness and model to try in order. Roles differ by effort:
+`fleet-models.json` lists, per role (`plan`, `review`, `implement`, `light`,
+`scout`), the harness and model to try in order. Roles differ by effort:
 Neon first (`high` for planning, `medium` for review and implementation, `low` for
 scouting and light tasks), then Claude Code (`opus`/`sonnet`), then agy's Opus, with
 Copilot and OpenCode as backups. `bin/fleet-route` picks the first that is installed,
@@ -251,23 +269,18 @@ list:
 
 ```bash
 fleet-route roles                          # the table
-fleet-route pick developer --ao-flags      # --harness agy --model gemini-4-neon-medium
+fleet-route pick developer --agent-cmd     # agy --model gemini-4-neon-medium (for workmux add -a)
 fleet-route usage                          # quota left (toktop) and tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
-fleet-route sync                           # mark quotas from ao turns, agy logs, repeated errors
-fleet-route failover --spawn               # replace orchestrators whose harness ran out
-fleet-route wait <id> --first-turn         # confirm a spawned worker took its first turn
-fleet-route cleanup [--kill]               # list (or safely kill) finished ao sessions
+fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors
+fleet-route handoff <worker> [--spawn]     # move a stopped worker to the next harness or pool
+fleet-route cleanup [--kill]               # list (or safely remove) finished workers
 ```
 
-`sync` (run by every `pick`) marks a harness from the limits ao records for Claude
-Code, quota errors whose reset the error pins down on other harnesses, agy's own logs
-(agy stalls instead of failing the turn), and a circuit breaker when 2+ sessions on one
-harness fail with quota errors within an hour. Orchestrators keep a ledger in
-`~/.local/state/dotagents/orchestrators/<project>.md`; `failover` hands a stopped one to
-a new orchestrator on the next `orchestrate` candidate with that ledger and the live
-worker list. To run it unattended, schedule it, for example from cron:
-`*/15 * * * * ~/.aiglobal/bin/fleet-route failover --spawn >/dev/null`.
+`sync` (run by every `pick` and `spawn`) marks a harness from quota errors in the last
+lines of workers' output whose reset the error pins down, agy's own logs (agy can stall
+instead of ending its turn), and a circuit breaker when 2+ workers on one harness show
+quota errors within an hour.
 
 Quota left comes from [toktop](https://github.com/KKogaa/toktop): `fleet-route` runs
 `toktop quota --json`, which asks `claude` (/usage) and `agy` (/quota) at most every 5
@@ -276,7 +289,7 @@ minutes and caches the answer. A harness, or an agy pool (Gemini, Claude and GPT
 `threshold` is still picked, with a note. Stale, failed or disabled readings are ignored,
 so without toktop routing falls back to the marks below. `FLEET_ROUTE_TOKTOP=off` turns it
 off, `=offline` reads toktop's cache only. `bin/dotagents doctor` warns when toktop is
-missing. Token counts per model still come from the session transcripts (ao workers
+missing. Token counts per model still come from the session transcripts (workers
 included). Quota errors are also read from logs by `sync`, and anything neither can see
 is recorded with `mark`. Inside a session, core agents inherit the session's routed
 model across all harnesses (agy, Claude Code, OpenCode); helper subagents
