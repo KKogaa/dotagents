@@ -532,6 +532,12 @@ function checkCleanupTimer({ ok, warn, say }) {
     warn("worker cleanup timer not installed: bin/dotagents setup (opt out: --no-timer or DOTAGENTS_NO_CLEANUP_TIMER=1)");
     return;
   }
+  const units = cleanupUnits();
+  const stale = units ? staleCleanupUnits(units) : [];
+  if (stale.length) {
+    warn(`worker cleanup timer is stale (${stale.join(", ")} differs from what setup writes): bin/dotagents setup`);
+    return;
+  }
   const sh = spawnSync("systemctl", [
     "--user", "show", CLEANUP_TIMER,
     "--property=ActiveState,UnitFileState,LastTriggerUSec", "--value",
@@ -550,31 +556,28 @@ function checkCleanupTimer({ ok, warn, say }) {
   }
 }
 
-function installCleanupTimer(opts) {
-  if (opts["no-timer"] || process.env.DOTAGENTS_NO_CLEANUP_TIMER === "1") {
-    console.log("skipped worker cleanup timer (opted out)");
-    return;
-  }
-  if (!onPath("workmux")) return;
-  if (process.platform === "darwin") {
-    console.log("worker cleanup timer: launchd not yet supported on macOS (follow-up); run fleet-route cleanup --kill manually or via cron");
-    return;
-  }
-  if (process.platform !== "linux") return;
-
+/**
+ * The cleanup service and timer units setup writes, or null when workmux isn't on PATH.
+ * PATH holds the resolved dirs of node, workmux and tmux, since systemd starts the
+ * service without the login shell's PATH.
+ */
+function cleanupUnits() {
+  const workmux = onPath("workmux");
+  if (!workmux) return null;
+  const tmux = onPath("tmux");
   const fleetRoute = fs.existsSync(AIGLOBAL)
     ? path.join(AIGLOBAL, "bin", "fleet-route")
     : path.join(ROOT, "bin", "fleet-route");
   const pathDirs = [...new Set([
     path.dirname(process.execPath),
-    path.dirname(onPath("workmux")),
+    path.dirname(fs.realpathSync(workmux)),
+    ...(tmux ? [path.dirname(fs.realpathSync(tmux))] : []),
     path.join(os.homedir(), ".local", "bin"),
     "/usr/local/bin",
     "/usr/bin",
     "/bin",
   ])].join(":");
-
-  const serviceUnit = [
+  const service = [
     "[Unit]",
     "Description=Clean up finished dotagents workmux workers",
     "",
@@ -584,8 +587,7 @@ function installCleanupTimer(opts) {
     `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && echo "=== $(date -Iseconds) ===" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetRoute}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
     "",
   ].join("\n");
-
-  const timerUnit = [
+  const timer = [
     "[Unit]",
     "Description=Run dotagents fleet-route cleanup hourly",
     "",
@@ -597,20 +599,51 @@ function installCleanupTimer(opts) {
     "WantedBy=timers.target",
     "",
   ].join("\n");
+  return { [CLEANUP_SERVICE]: service, [CLEANUP_TIMER]: timer };
+}
 
+/** Names of the installed cleanup units whose content differs from what setup would write. */
+function staleCleanupUnits(units) {
+  return Object.entries(units)
+    .filter(([name, content]) => {
+      const p = path.join(SYSTEMD_USER_DIR, name);
+      return !fs.existsSync(p) || fs.readFileSync(p, "utf8") !== content;
+    })
+    .map(([name]) => name);
+}
+
+export function installCleanupTimer(opts) {
+  if (opts["no-timer"] || process.env.DOTAGENTS_NO_CLEANUP_TIMER === "1") {
+    console.log("skipped worker cleanup timer (opted out)");
+    return;
+  }
+  if (process.platform === "darwin") {
+    console.log("worker cleanup timer: launchd not yet supported on macOS (follow-up); run fleet-route cleanup --kill manually or via cron");
+    return;
+  }
+  if (process.platform !== "linux") return;
+  const units = cleanupUnits();
+  if (!units) {
+    console.log("skipped worker cleanup timer: workmux not on PATH");
+    return;
+  }
+
+  const stale = staleCleanupUnits(units);
   fs.mkdirSync(SYSTEMD_USER_DIR, { recursive: true });
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(SYSTEMD_USER_DIR, CLEANUP_SERVICE), serviceUnit);
-  fs.writeFileSync(path.join(SYSTEMD_USER_DIR, CLEANUP_TIMER), timerUnit);
+  stale.forEach((name) => fs.writeFileSync(path.join(SYSTEMD_USER_DIR, name), units[name]));
 
-  const reload = spawnSync("systemctl", ["--user", "daemon-reload"], { encoding: "utf8" });
+  const reload = stale.length
+    ? spawnSync("systemctl", ["--user", "daemon-reload"], { encoding: "utf8" })
+    : { status: 0 };
   const enable = reload.status === 0
     ? spawnSync("systemctl", ["--user", "enable", "--now", CLEANUP_TIMER], { encoding: "utf8" })
     : reload;
+  const wrote = stale.length ? `wrote ${stale.join(", ")}` : "units up to date";
   if (enable.status === 0) {
-    console.log(`installed and enabled ${CLEANUP_TIMER} (hourly -> ${CLEANUP_LOG})`);
+    console.log(`worker cleanup timer: ${wrote}; ${CLEANUP_TIMER} enabled (hourly -> ${CLEANUP_LOG})`);
   } else {
-    console.log(`wrote ${CLEANUP_TIMER} to ${SYSTEMD_USER_DIR}, but could not enable via systemctl --user: ${(enable.stderr || enable.error?.message || "unavailable").trim()}`);
+    console.log(`worker cleanup timer: ${wrote} in ${SYSTEMD_USER_DIR}, but could not enable via systemctl --user: ${(enable.stderr || enable.error?.message || "unavailable").trim()}`);
   }
 }
 
@@ -661,21 +694,27 @@ function list(json = false) {
   for (const a of agents) console.log(`  ${a.name.padEnd(28)} ${a.source}/${a.path}@${a.sha.slice(0, 7)} (${a.format})`);
 }
 
-const { pos, opts } = parseArgs(process.argv.slice(2));
-const cmd = pos.shift();
-if (!cmd || opts.help) {
-  console.log(USAGE);
-  process.exit(cmd ? 0 : 1);
+async function main() {
+  const { pos, opts } = parseArgs(process.argv.slice(2));
+  const cmd = pos.shift();
+  if (!cmd || opts.help) {
+    console.log(USAGE);
+    process.exit(cmd ? 0 : 1);
+  }
+  const commands = {
+    "add-skill": () => addSkill(pos, opts),
+    "add-agent": () => addAgent(pos, opts),
+    "remove-agent": () => removeAgent(pos, opts),
+    install: () => install(opts),
+    update: () => install(opts, true),
+    list: () => list(!!opts.json),
+    doctor: () => process.exit(doctor(!!opts.json) ? 1 : 0),
+    setup: () => setup(opts),
+  };
+  if (!commands[cmd]) die(`unknown command "${cmd}"\n\n${USAGE}`);
+  await commands[cmd]();
 }
-const commands = {
-  "add-skill": () => addSkill(pos, opts),
-  "add-agent": () => addAgent(pos, opts),
-  "remove-agent": () => removeAgent(pos, opts),
-  install: () => install(opts),
-  update: () => install(opts, true),
-  list: () => list(!!opts.json),
-  doctor: () => process.exit(doctor(!!opts.json) ? 1 : 0),
-  setup: () => setup(opts),
-};
-if (!commands[cmd]) die(`unknown command "${cmd}"\n\n${USAGE}`);
-await commands[cmd]();
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
