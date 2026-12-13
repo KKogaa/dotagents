@@ -851,38 +851,40 @@ function spawnLockIsStale() {
   }
 }
 
+function tryAcquireSpawnLock(token) {
+  let fd;
+  try {
+    fd = fs.openSync(SPAWN_LOCK, "wx", 0o600);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    if (spawnLockIsStale()) fs.rmSync(SPAWN_LOCK, { force: true });
+    return null;
+  }
+  try {
+    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return () => {
+    let owner;
+    try {
+      owner = JSON.parse(fs.readFileSync(SPAWN_LOCK, "utf8"));
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    if (owner.token === token) fs.rmSync(SPAWN_LOCK, { force: true });
+  };
+}
+
 function acquireSpawnLock() {
   fs.mkdirSync(path.dirname(STATE), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + WORKMUX.spawn_lock_timeout_seconds * 1000;
+  const attempts = Math.ceil(WORKMUX.spawn_lock_timeout_seconds * 1000 / WORKMUX.spawn_lock_poll_ms);
   const token = randomUUID();
-  while (Date.now() < deadline) {
-    let fd;
-    try {
-      fd = fs.openSync(SPAWN_LOCK, "wx", 0o600);
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      if (spawnLockIsStale()) {
-        fs.rmSync(SPAWN_LOCK, { force: true });
-        continue;
-      }
-      sleep(WORKMUX.spawn_lock_poll_ms);
-      continue;
-    }
-    try {
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
-    } finally {
-      fs.closeSync(fd);
-    }
-    return () => {
-      let owner;
-      try {
-        owner = JSON.parse(fs.readFileSync(SPAWN_LOCK, "utf8"));
-      } catch (error) {
-        if (error.code === "ENOENT") return;
-        throw error;
-      }
-      if (owner.token === token) fs.rmSync(SPAWN_LOCK, { force: true });
-    };
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const release = tryAcquireSpawnLock(token);
+    if (release) return release;
+    sleep(WORKMUX.spawn_lock_poll_ms);
   }
   throw new FleetError(`timed out waiting for the spawn lock (${WORKMUX.spawn_lock_timeout_seconds}s)`, 3);
 }
