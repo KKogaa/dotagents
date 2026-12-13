@@ -1001,8 +1001,8 @@ function asksHuman(text) {
 
 function isRunningFooter(text) {
   const tail = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-5);
-  return tail.some((l) => /(?:[◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)\b.*(?:ctrl\+c interrupt|esc to interrupt)/i.test(l) ||
-    /^(?:[◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)$/i.test(l));
+  return tail.some((l) => /(?:[✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)\b.*(?:ctrl\+c interrupt|esc to interrupt)/i.test(l) ||
+    /^(?:[✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)$/i.test(l));
 }
 
 function openHumanPrompt(text) {
@@ -1658,8 +1658,6 @@ function timedOut(w, agent) {
   return { outcome: "timed out; still working", code: 5 };
 }
 
-const STATUS_READ_MAX_RETRIES = 3;
-
 function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
   const polls = Math.ceil(timeout / interval) + 1;
   let seen = false;
@@ -1670,8 +1668,8 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
     if (i) sleep(interval);
     const agents = liveAgents();
     if (!agents) {
-      if (statusReadRetries++ >= STATUS_READ_MAX_RETRIES) {
-        return { outcome: `could not read workmux status after ${STATUS_READ_MAX_RETRIES} retries`, code: 1, agent: null };
+      if (statusReadRetries++ >= WORKMUX.status_read_max_retries) {
+        return { outcome: `could not read workmux status after ${WORKMUX.status_read_max_retries} retries`, code: 1, agent: null };
       }
       continue;
     }

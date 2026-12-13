@@ -21,10 +21,11 @@
     "idle_hours": 24
   },
   "workmux": {
-    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), and how it reads workers' terminal output (`workmux capture`): `quota_lines`, `quota_patterns` and `rate_limit_patterns` distinguish quota errors (window/plan/credit exhaustion) from transient request-rate errors (429, concurrency, rate limit reached for requests); `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read.",
+    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), how many times it retries an unreadable status (`status_read_max_retries`), and how it reads workers' terminal output (`workmux capture`): `quota_lines`, `quota_patterns` and `rate_limit_patterns` distinguish quota errors (window/plan/credit exhaustion) from transient request-rate errors (429, concurrency, rate limit reached for requests); `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read.",
     "add_timeout_seconds": 300,
     "dry_run_timeout_seconds": 60,
     "command_timeout_seconds": 30,
+    "status_read_max_retries": 3,
     "spawn_lock_timeout_seconds": 330,
     "spawn_lock_poll_ms": 50,
     "capture_lines": 80,

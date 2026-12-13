@@ -612,6 +612,20 @@ test("wait only reports a current prompt, not an answered question in the scroll
   assert.doesNotMatch(r.out, /waiting for the human/);
 });
 
+test("a Claude running footer overrides an older question in the transcript", () => {
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const capture = [
+    "● Asked user Which path should I take?",
+    "└ Review gate: Allow one reviewer gate agent in this worker",
+    "Using tool: Read",
+    "✻ Working (3s · esc to interrupt)",
+  ].join("\n");
+  const t = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": capture } }, { workers });
+  const r = t.run("wait", "c1", "--any", "--timeout", "1s", "--interval", "1s");
+  assert.equal(r.code, 5, r.out);
+  assert.doesNotMatch(r.out, /waiting for the human/);
+});
+
 test("a done worker's answered-question marker is not a pending question", () => {
   const workers = { "proj:c1": worker("c1", "copilot", "auto") };
   const capture = [
@@ -664,6 +678,22 @@ test("wait retries transient workmux status read failures", () => {
   assert.equal(r.code, 0, r.out + r.err);
   assert.equal(t.wmCalls().filter((c) => c.args[0] === "status").length, 4);
   assert.equal(JSON.parse(r.out).retries, undefined);
+});
+
+test("wait uses the configured limit for transient status read retries", () => {
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const t = setup({
+    statusFailures: 3,
+    agents: [agent("c1", "claude", "done", { updated_ts: ts(5e3) })],
+    captures: { "proj:c1": "All done." },
+  }, {
+    workers,
+    config: (models) => { models.workmux.status_read_max_retries = 1; },
+  });
+  const r = t.run("wait", "c1", "--interval", "1s", "--json");
+  assert.equal(r.code, 1, r.out);
+  assert.match(JSON.parse(r.out).outcome, /could not read workmux status after 1 retries/);
+  assert.equal(t.wmCalls().filter((c) => c.args[0] === "status").length, 3);
 });
 
 test("wait ignores a transient startup waiting status until the first turn starts", () => {
