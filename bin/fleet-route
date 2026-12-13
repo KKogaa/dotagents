@@ -618,13 +618,15 @@ function roleFor(nameOrAgent) {
 }
 
 /**
- * The command that starts a candidate in workmux: the harness CLI with its model and effort
- * flags (`command`, `model_flag`, `effort_flag` in fleet-models.json), shell-quoted.
+ * The worker-only command that starts a candidate in workmux, shell-quoted.
  */
 function agentCommand(c) {
   const h = CONFIG.harnesses[c.harness];
+  const env = Object.entries(h.env || {}).map(([key, value]) => `${key}=${value}`);
+  const extraArgs = h.extra_args || [];
   const effort = c.effort && h.effort_flag ? [h.effort_flag, c.effort] : [];
-  return [h.command, h.model_flag, c.model, ...effort].map(shq).join(" ");
+  return [...(env.length ? ["env", ...env] : []), h.command, ...extraArgs, h.model_flag, c.model, ...effort]
+    .map(shq).join(" ");
 }
 
 /** Why a candidate can't be picked now, or null when it can. */
@@ -1525,13 +1527,23 @@ function chooseOrThrow(target, skip) {
 function spawnCmd(target, branch, opts) {
   const task = opts["prompt-file"] ? fs.readFileSync(opts["prompt-file"], "utf8") : opts.prompt;
   if (!task) die("spawn needs --prompt-file or --prompt");
+  const taskText = String(task).trim();
+  const maxTaskChars = CONFIG.prompt?.max_task_chars;
+  if (!Number.isSafeInteger(maxTaskChars) || maxTaskChars < 1) {
+    throw new FleetError("prompt.max_task_chars must be a positive integer");
+  }
+  const taskChars = Array.from(taskText).length;
+  const warning = taskChars > maxTaskChars
+    ? `task prompt is ${taskChars} characters (limit ${maxTaskChars}); keep handoffs concise and point to files or PRs`
+    : null;
+  if (warning && !opts.json) console.error(`fleet-route: warning: ${warning}`);
   if (!opts["no-sync"]) sync({ quiet: true });
   let w;
   let reservation;
   try {
     const selected = reserveChoice(target, new Set(splitList(opts.skip)));
     reservation = selected.reservation;
-    w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task,
+    w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation });
   } catch (e) {
     if (!reservation?.created) releaseSpawnReservation(reservation);
@@ -1539,7 +1551,7 @@ function spawnCmd(target, branch, opts) {
     throw e;
   }
   if (opts.json) {
-    console.log(JSON.stringify({ worker: targetOf(w), ...w }, null, 2));
+    console.log(JSON.stringify({ worker: targetOf(w), ...w, warnings: warning ? [warning] : [] }, null, 2));
     return;
   }
   console.log(`${targetOf(w)}: ${w.agent} on ${w.harness} ${w.model}${w.effort ? ` (effort ${w.effort})` : ""}, ` +

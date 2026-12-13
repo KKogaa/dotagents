@@ -97,7 +97,9 @@ write them from the request and confirm them before handing off.
 
 ## Before handing off
 
-Subagents and new sessions don't see this conversation. A good handoff carries:
+Subagents and new sessions don't see this conversation. Keep the task portion under
+2,500 characters and include the essentials below as concise decisions and pointers, not
+deliberation or pasted logs:
 
 - the goal and the acceptance criteria (what "done" means);
 - what you already found: the files and patterns to reuse, the root cause (for
@@ -111,8 +113,8 @@ Subagents and new sessions don't see this conversation. A good handoff carries:
 - safety limits: what must not run locally, which environments are off limits, and
   whether anything may send real messages or touch production data.
 
-If the request is still vague, ask the human the one or two questions that change the
-plan before handing off. Don't make them write the prompt.
+Scrub real PII from traces; mark any essential facts as never-commit. If the task is vague,
+ask only the questions that change the plan before handing it off.
 
 ## Running the work in workmux workers
 

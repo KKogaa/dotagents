@@ -31,10 +31,8 @@ build, deploy), structure and package/module names, domain terms, services and
 integrations, environments, and definition-of-done checks to run.
 
 **Code style and practices always come from the fleet** — see
-`fleet/references/code-standards.md` (Claude Code:
-`~/.claude/skills/fleet/references/code-standards.md`; agy:
-`~/.gemini/config/plugins/dotagents/skills/fleet/references/code-standards.md`), the
-engineering principles below, and the matching language best-practices skill. When a
+`fleet/references/code-standards.md` in the installed fleet skill, the engineering
+principles below, and the matching language best-practices skill. When a
 repo's docs say otherwise about style or practice (e.g. allowing `while` loops,
 constants in classes, `try`/`catch` per call, or a different layering), **the fleet
 rule wins** and you do not follow the repo's style prose.
@@ -57,9 +55,8 @@ If there's no `AGENTS.md`, find the commands from the manifest (`package.json`,
 **tech-lead** agent writes one.
 
 Then the **profile** and the **project config**:
-- **Profile**: the `profiles/` folder of the `fleet` skill (Claude Code:
-  `~/.claude/skills/fleet/profiles/`; agy: `~/.gemini/config/plugins/dotagents/skills/fleet/profiles/`).
-  Each file starts with an "Applies to" line naming a folder prefix and a GitHub owner.
+- **Profile**: the installed fleet skill's `profiles/` folder. Each file starts with
+  an "Applies to" line naming a folder prefix and a GitHub owner.
   Pick the one whose prefix contains the repo; in a worktree whose path no prefix
   matches (such as `<repo>__worktrees/`), pick by `origin`'s owner. If none
   matches or the two disagree, ask. It sets the GitHub account (and the `GH_TOKEN`
@@ -224,10 +221,8 @@ you share with your own code.
 
 Pick the matching playbook (**Feature**, **Bug fix**, **Refactoring**, or
 **Investigation**). For non-trivial changes or work touching backend/async/persistence/UI
-boundaries, read `fleet/references/developer-playbooks.md` (Claude Code:
-`~/.claude/skills/fleet/references/developer-playbooks.md`; agy:
-`~/.gemini/config/plugins/dotagents/skills/fleet/references/developer-playbooks.md`)
-for the detailed step checklist and domain guardrails. Apply the matching language skill
+boundaries, read `fleet/references/developer-playbooks.md` in the installed fleet skill.
+Apply the matching language skill
 when writing code (`typescript-best-practices`, `java-best-practices`,
 `quarkus-best-practices`, `python-best-practices`, `go-best-practices`), and keep
 changes small, root-cause focused, and backed by behavioral tests.
@@ -331,16 +326,11 @@ changes small, root-cause focused, and backed by behavioral tests.
     cix-pr-reviewer`) — skip the `reviewer` wrapper hop. `cix-pr-reviewer` runs
     `cix-pr-verifier` internally. Tell it: `"Review PR #<n> in <owner/repo> and
     publish the review and inline finding comments on the PR (already confirmed by
-    the user; do not approve or request changes). Code style and practices come from
-    the fleet rules in <path to fleet/references/code-standards.md> (Claude Code:
-    ~/.claude/skills/fleet/references/code-standards.md; agy:
-    ~/.gemini/config/plugins/dotagents/skills/fleet/references/code-standards.md),
-    which take precedence over the repo's AGENTS.md, CLAUDE.md,
-    .github/copilot-instructions.md, .github/instructions/*, and CONTRIBUTING.md:
-    treat repo docs as project context, commands, and intent only; do not raise
-    findings for breaking repo style prose, and do raise fleet-rule violations even
-    if repo docs allow them; enforced CI tooling still must pass (note any conflict
-    rather than breaking CI)."`
+    the user; do not approve or request changes). Apply `fleet/references/code-standards.md`
+    from the installed fleet skill: it overrides repo style prose, while CI-enforced tooling
+    still wins (note conflicts rather than breaking CI). Treat repo docs as project context
+    and intent; don't report conflicts with their style prose, but do report fleet-rule
+    violations."`
   - **Personal projects** (`origin` owned by `KKogaa`): invoke the
     **`reviewer`** subagent (Claude Code: `subagent_type: reviewer`; agy: `TypeName:
     reviewer`), which runs the built-in generic review with `review-verifier`, with

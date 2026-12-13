@@ -3,6 +3,27 @@
 Detail for the `fleet` skill's workmux section: how to plan a parallel wave, and how
 `fleet-route cleanup` and `fleet-route sync` apply the rules in SKILL.md.
 
+## Token budget and compaction
+
+Every prompt, response, tool call/result and loaded instruction consumes context; long
+outputs and repeated file reads are especially expensive. Locate with grep/glob first, read
+only needed line ranges, avoid rereads, run checks quietly, and keep only failures or a short
+tail. Keep handoffs under 2,500 characters and delegate broad exploration for concise
+summaries. Workers compact after planning, before verification and before the push gate with
+`/compact`.
+
+`fleet-route` applies only settings that can be scoped to its worker launch. Verified controls:
+
+| Harness | Fleet worker context behavior |
+|---|---|
+| Claude Code 2.1.346 | `--autocompact 120k` sets the automatic compaction window; `/compact` is available at milestones. |
+| agy 1.5.30 | No automatic-compaction threshold flag or setting was found in the CLI/settings docs. It auto-compacts near the model limit; use `/compact` at milestones. `agy conversations compact` only compacts idle saved sessions. |
+| Copilot CLI 1.0.125 | No threshold override is documented; auto-compaction starts at about 80% of the model window. Fleet workers lower `COPILOT_LARGE_OUTPUT_THRESHOLD_BYTES` to 8192 (the default is 20 KiB); use `/compact` at milestones. |
+| OpenCode 1.19.5 | Worker-only `OPENCODE_CONFIG_CONTENT` keeps auto-compaction and tool-output pruning enabled, with `compaction.reserved: 850000`. Both configured GLM models have 1M-token windows, so compaction starts near 150k tokens; `/compact` is also available. |
+
+These settings do not edit global harness configs, so `dotagents setup` has no global
+compaction setting to offer. `dotagents doctor` reports each configured worker strategy.
+
 ## Parallel workers
 
 Every worker has its own worktree and branch, so the fleet can run several `developer`

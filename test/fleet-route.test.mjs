@@ -233,9 +233,19 @@ test("--until needs an explicit zone and is stored in UTC", () => {
 test("pick --agent-cmd prints the harness CLI with the candidate's model and effort for workmux add -a", () => {
   const t = setup();
   assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd").out.trim(), "agy --model gemini-4-neon-medium");
-  assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy").out.trim(), "claude --model sonnet --effort medium");
+  assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy").out.trim(),
+    "claude --autocompact 120k --model sonnet --effort medium");
   const json = JSON.parse(t.run("pick", "reviewer", "--no-sync", "--json", "--skip", "agy").out);
-  assert.equal(json.agentCmd, "claude --model opus --effort high");
+  assert.equal(json.agentCmd, "claude --autocompact 120k --model opus --effort high");
+});
+
+test("worker launch settings apply to Copilot and OpenCode without changing other harnesses", () => {
+  const t = setup({}, { copilotUsers: [{ host: "https://github.com", login: "someone" }] });
+  const copilot = t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy,claude-code");
+  assert.equal(copilot.out.trim(), "env COPILOT_LARGE_OUTPUT_THRESHOLD_BYTES=8192 copilot --model auto");
+  const opencode = t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy,claude-code,copilot");
+  assert.match(opencode.out.trim(),
+    /^env 'OPENCODE_CONFIG_CONTENT=.*"reserved":850000.*' opencode --model zai-coding-plan\/glm-5\.4$/);
 });
 
 test("sync marks only the agy pool a 'resets in' error in a worker's output names, without printing it", () => {
@@ -404,6 +414,19 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   const f = failed.runIn(repo2, "spawn", "developer", "feat/8", "--prompt", "x", "--no-sync");
   assert.equal(f.code, 1);
   assert.match(f.err, /workmux add failed .*boom/);
+});
+
+test("spawn warns when the task exceeds the configured character limit in text and JSON", () => {
+  const t = setup({}, { config: (models) => { models.prompt.max_task_chars = 10; } });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const short = t.runIn(repo, "spawn", "developer", "feat/short", "--prompt", "1234567890", "--no-sync");
+  assert.doesNotMatch(short.err, /task prompt/);
+
+  const text = t.runIn(repo, "spawn", "developer", "feat/long", "--prompt", "12345678901", "--no-sync");
+  assert.match(text.err, /warning: task prompt is 11 characters \(limit 10\)/);
+
+  const json = t.runIn(repo, "spawn", "developer", "feat/json", "--prompt", "12345678901", "--no-sync", "--json");
+  assert.equal(JSON.parse(json.out).warnings[0], "task prompt is 11 characters (limit 10); keep handoffs concise and point to files or PRs");
 });
 
 test("spawn passes --label agent · model/effort to workmux add (and the dry run) when it supports the flag", () => {
