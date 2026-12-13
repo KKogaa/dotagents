@@ -177,13 +177,14 @@ session and no push event from workers. You learn what a worker did by blocking 
   answer and waits for the next turn. Exit codes: 0 done (read its output with
   `workmux capture <worker>` before acting), 2 waiting for the human (relay the question;
   never answer a plan or approval gate on their behalf), 4 usage limit, 5 timeout,
-  6 agent gone. A worker that asks in plain text still shows done (and agy reports no
-  waiting status), so `fleet-route` reads the output of any worker that shows done (and of
-  an agy worker still working at the timeout) and returns 2 if it ends by asking the human
-  something; never treat workmux's "done" as finished without that check. For several
-  workers at once, `workmux wait <a> <b> --status done --any`, then
-  `fleet-route wait <that worker> --any` for the checks. The human can watch all of them
-  with `workmux dashboard` or `workmux sidebar`.
+  6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s] [--max-retries 5]`
+  backs off, sends `"Continue where you left off."`, and keeps waiting). A worker that asks in
+  plain text still shows done (and agy reports no waiting status), so `fleet-route` checks
+  every done worker (and an agy worker still working at timeout) and returns 2 on a question.
+  Workmux `check` status is never treated as finished work: its `detail` (or capture) splits
+  transient rate limits (7) from quota limits (4). For several workers at once,
+  `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.
+  Watch all of them with `workmux dashboard` or `workmux sidebar`.
 - A worker done with a pending background subagent is stalled: `fleet-route send` it to
   collect the result in the foreground.
 - **Merge policy (by profile):**
@@ -233,10 +234,12 @@ fallback. Both primary harnesses have every fleet agent and skill: Claude Code t
 rulesync, agy through the `dotagents` plugin that `bin/agy-plugin` builds.
 
 `~/.aiglobal/fleet-models.json` lists, for each role, the harness and model to try in
-order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in
-and has quota left (read from toktop, see below). Once that one is past
-`quota.balance.soft_used_pct` (60%), a later candidate with clearly more quota left wins
-instead (details: `references/worker-ops.md`):
+order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in,
+under its `max_concurrent` live-worker cap and has quota left (read from toktop). Once its
+projected end-of-window usage (including a live-worker reservation) reaches
+`quota.balance.soft_projected_pct` (80%), the later candidate with the lowest projected
+usage wins when it has a clear advantage (2x if it has an unknown window; ties break toward
+the soonest reset; details: `references/worker-ops.md`):
 
 Top-level roles use flagship models tiered by effort. Core agents inherit the session
 model; mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`,
@@ -276,9 +279,9 @@ mirrors its candidate order (a test keeps them in sync).
   used and reset time per harness and window, agy split into its Gemini and Claude/GPT
   pools) and skips a harness or pool once a window reaches `quota.block_at_used_pct`
   (80% in `fleet-models.json`, so the fleet leaves 20% of every window for the human)
-  until it resets; a pick past the 70% threshold carries a `note:` (`warnings` in
-  `--json`). Never route around that reserve by marking a harness `ok` or picking a
-  model by hand. Mention that note to
+  until it resets; a pick past the 70% threshold or with an unknown (`used_pct: null`)
+  window carries a `note:` (`warnings` in `--json`). Never route around that reserve by
+  marking a harness `ok` or picking a model by hand. Mention that note to
   the human when you start long work on it. To answer "how much is left", run
   `fleet-route usage` or `toktop quota` and quote it, with the reset time. If it says
   quota wasn't read (toktop missing or failing), say so; don't fill in a number.

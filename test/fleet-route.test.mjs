@@ -4,7 +4,7 @@
 //   node --test test/fleet-route.test.mjs
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +17,7 @@ const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", 
 const SECRET = "ghp_FAKEsecretVALUEthatMustNeverPrint";
 const iso = (msFromNow) => new Date(Date.now() + msFromNow).toISOString();
 const ts = (msFromNow) => Math.floor((Date.now() + msFromNow) / 1000);
+const utcPlus8 = (msFromNow) => new Date(Date.now() + msFromNow + 8 * 3600e3).toISOString().replace("T", " ").slice(0, 19);
 
 const FAKE_WORKMUX = `#!/usr/bin/env node
 const fs = require("fs");
@@ -37,13 +38,30 @@ else if (a[0] === "capture") {
   out("Worktree: " + path.join(process.cwd() + "__worktrees", opt("--name")) + "\\nBranch:   x\\n");
 } else if (a[0] === "add") {
   if (fx.addFails) { process.stderr.write("Error: boom\\n"); process.exit(1); }
+  if (fx.addDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, fx.addDelayMs);
   fs.mkdirSync(path.join(process.cwd() + "__worktrees", opt("--name")), { recursive: true });
+  if (fx.recordAdds) {
+    const current = JSON.parse(fs.readFileSync(process.env.FAKE_WM_FIXTURE, "utf8"));
+    const command = String(opt("-a")).split(/\\s+/)[0];
+    current.agents = [...(current.agents || []), {
+      worktree: opt("--name"), project: path.basename(process.cwd()), status: "working",
+      agent_kind: command, branch: "feat/test", project_path: process.cwd(), workdir: process.cwd(),
+    }];
+    fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify(current));
+  }
   out("created\\n");
 } else if (a[0] === "path") out(path.join(process.cwd() + "__worktrees", a[1]) + "\\n");
 else if (a[0] === "list") out(fx.list || []);
 else if (a[0] === "remove") out("removed\\n");
-else if (a[0] === "send") {
-  if (fx.afterSend) fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify({ ...fx, ...fx.afterSend, afterSend: null }));
+else if (a[0] === "send" && a.includes("--help")) {
+  out("Usage: workmux send [OPTIONS]\\n      --until <UNTIL>  [possible values: working, waiting, done" + (fx.checkSupport ? ", check" : "") + "]\\n");
+} else if (a[0] === "send") {
+  if (Array.isArray(fx.afterSendQueue) && fx.afterSendQueue.length) {
+    const [next, ...rest] = fx.afterSendQueue;
+    fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify({ ...fx, ...next, afterSendQueue: rest }));
+  } else if (fx.afterSend) {
+    fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify({ ...fx, ...fx.afterSend, afterSend: null }));
+  }
   process.exit(fx.sendExit || 0);
 } else process.exit(1);
 `;
@@ -138,6 +156,10 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     config(models);
     fs.mkdirSync(path.join(dir, "repo", "bin"), { recursive: true });
     fs.writeFileSync(path.join(dir, "repo", "fleet-models.json"), JSON.stringify(models));
+    const rules = path.join(dir, "repo", ".rulesync", "skills", "fleet", "references");
+    fs.mkdirSync(rules, { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(SCRIPT), "..", ".rulesync", "skills", "fleet", "references", "worker-rules.md"),
+      path.join(rules, "worker-rules.md"));
     script = path.join(dir, "repo", "bin", "fleet-route.mjs");
     fs.copyFileSync(SCRIPT, script);
   }
@@ -146,14 +168,23 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const runIn = (cwd, ...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8", cwd });
+    const r = spawnSync(process.execPath, [script, ...args], { env, encoding: "utf8", cwd });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
+  const runAsyncIn = (cwd, ...args) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, ...args], { env, cwd });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stderr.on("data", (chunk) => { err += chunk; });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out, err }));
+  });
   const state = () => JSON.parse(fs.readFileSync(stateFile, "utf8"));
   const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const wmCalls = () => lines(env.FAKE_WM_LOG);
   const ghCalls = () => lines(env.FAKE_GH_LOG);
-  return { dir, home, run, runIn, state, write, wmCalls, ghCalls };
+  return { dir, home, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls };
 }
 
 const git = (cwd, ...a) => {
@@ -226,12 +257,49 @@ test("sync marks opencode from a z.ai window error until the window's end", () =
   const at = ts(-60e3);
   const t = setup({
     agents: [agent("o1", "opencode", "done", { updated_ts: at })],
-    captures: { "proj:o1": "Error: Usage limit reached for 5 hour. Your limit will reset at 2026-12-01 15:00:39" },
+    captures: { "proj:o1": `Error: Usage limit reached for 5 hour. Your limit will reset at ${utcPlus8(2 * 3600e3)}` },
   });
   t.run("sync");
   assert.equal(t.state().marks.opencode.until, new Date(at * 1000 + 5 * 3600e3).toISOString());
   const pick = JSON.parse(t.run("pick", "implement", "--json", "--no-sync", "--skip", "agy,claude-code,copilot").out);
   assert.equal(pick.available, false);
+});
+
+test("stale quota errors in scrollback or with an already-passed reset time never mark opencode", () => {
+  const stalePastReset = setup({
+    agents: [agent("o1", "opencode", "done")],
+    captures: { "proj:o1": `Error: Usage limit reached for 5 hour. Your limit will reset at ${utcPlus8(-9 * 60e3)}` },
+  }, { workers: { "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4") } });
+  const syncPast = JSON.parse(stalePastReset.run("sync", "--json").out);
+  assert.deepEqual([syncPast.changes, syncPast.suspected], [[], []]);
+  assert.equal(stalePastReset.state().marks.opencode, undefined);
+  assert.equal(stalePastReset.run("wait", "o1", "--any").code, 0);
+
+  const staleExplicitZone = setup({
+    agents: [agent("o1", "opencode", "done")],
+    captures: { "proj:o1": `Error: Usage limit reached for 5 hour. Your limit will reset at ${iso(-5 * 60e3)}` },
+  }, { workers: { "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4") } });
+  assert.equal(staleExplicitZone.run("wait", "o1", "--any").code, 0);
+  assert.equal(staleExplicitZone.state().marks.opencode, undefined);
+
+  const futureReset = utcPlus8(2 * 3600e3);
+  const stalePriorTurn = setup({
+    agents: [agent("o1", "opencode", "done")],
+    captures: { "proj:o1": `Error: Usage limit reached for 5 hour. Your limit will reset at ${futureReset}\n❯ run the full test suite\nAll 66 tests pass.` },
+  }, { workers: { "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4") } });
+  assert.equal(stalePriorTurn.run("wait", "o1", "--any").code, 0);
+  assert.equal(stalePriorTurn.state().marks.opencode, undefined);
+
+  const buried = [
+    `Error: Usage limit reached for 5 hour. Your limit will reset at ${futureReset}`,
+    ...Array.from({ length: 14 }, (_, i) => `output line ${i + 1}`),
+  ].join("\n");
+  const staleBuried = setup({
+    agents: [agent("o1", "opencode", "done")],
+    captures: { "proj:o1": buried },
+  }, { workers: { "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4") } });
+  assert.equal(staleBuried.run("wait", "o1", "--any").code, 0);
+  assert.equal(staleBuried.state().marks.opencode, undefined);
 });
 
 test("a worker that only talks about quotas is not a quota error, and working workers are not read", () => {
@@ -247,9 +315,9 @@ test("a worker that only talks about quotas is not a quota error, and working wo
 test("quota errors with no reset from two workers trip the breaker, and a later finished turn clears it", () => {
   const t = setup({
     agents: [agent("p1", "copilot", "done"), agent("p2", "copilot", "done")],
-    captures: { "proj:p1": "Error: rate limit exceeded", "proj:p2": "Error: rate limit exceeded" },
+    captures: { "proj:p1": "Error: out of credits", "proj:p2": "Error: out of credits" },
   }, { copilotUsers: [{ host: "h", login: "l" }] });
-  const one = setup({ agents: [agent("p1", "copilot", "done")], captures: { "proj:p1": "Error: rate limit exceeded" } });
+  const one = setup({ agents: [agent("p1", "copilot", "done")], captures: { "proj:p1": "Error: out of credits" } });
   assert.deepEqual(JSON.parse(one.run("sync", "--json").out).suspected.map((s) => s.session), ["proj:p1"]);
   t.run("sync");
   const m = t.state().marks.copilot;
@@ -492,7 +560,7 @@ test("send maps workmux send's outcome and applies the agy gate check", () => {
   const asks = setup({ agents: [agent("a1", "agy", "done")], captures: { "proj:a1": "Plan:\n1. x\nDo you approve this plan?" } }, { workers });
   const r = asks.run("send", "a1", "yes, push");
   assert.equal(r.code, 2);
-  const send = asks.wmCalls().find((c) => c.args[0] === "send");
+  const send = asks.wmCalls().find((c) => c.args[0] === "send" && !c.args.includes("--help"));
   assert.deepEqual(send.args.slice(0, 6), ["send", "proj:a1", "--wait", "--until", "done,waiting", "--timeout"]);
   assert.deepEqual(send.args.slice(-2), ["--", "yes, push"]);
 
@@ -690,47 +758,127 @@ test("handoff from agy moves to agy Claude when toktop says only the Gemini pool
   assert.deepEqual([plan.to.harness, plan.to.model.startsWith("claude-")], ["agy", true]);
 });
 
-// agy's Gemini pool is used up, so implement's preferred candidate is claude-code sonnet,
-// followed by claude-code opus, agy's Claude pool, copilot and opencode.
-const balanceQuotas = ({ claude, agyClaude, opencode }) => [
-  quota("agy", "Gemini Models", "weekly", 100),
-  quota("claude-code", "all", "five_hour", 10),
-  quota("claude-code", "all", "weekly", claude),
-  ...(agyClaude === undefined ? [] : [quota("agy", "Claude and GPT models", "weekly", agyClaude)]),
-  ...(opencode === undefined ? [] : [quota("opencode", "z.ai", "weekly", opencode)]),
+const WINDOW_MS = { five_hour: 5 * 3600e3, weekly: 7 * 86400e3 };
+const resetsFor = (win, elapsedPct) => iso((1 - elapsedPct / 100) * WINDOW_MS[win]);
+const paceQuota = (harness, group, win, used, elapsedPct, extra = {}) => quota(harness, group, win, used, {
+  resets_at: elapsedPct == null ? null : resetsFor(win, elapsedPct),
+  ...extra,
+});
+const withPaceFields = (row) => {
+  const ws = WINDOW_MS[row.window] ? WINDOW_MS[row.window] / 1000 : null;
+  const elapsed = ws && row.resets_at ? Math.min(100, Math.max(0, 100 * (1 - (Date.parse(row.resets_at) - Date.now()) / (ws * 1000)))) : null;
+  const pace = typeof row.used_pct === "number" && elapsed !== null && elapsed >= 1 ? row.used_pct / elapsed : null;
+  return { ...row, window_seconds: ws, elapsed_pct: elapsed, pace };
+};
+
+const balanceQuotas = ({ claude, claudeElapsed = 70, agyClaude, agyElapsed = 70, opencode, agyClaude5h }) => [
+  paceQuota("agy", "Gemini Models", "weekly", 100, 80),
+  paceQuota("claude-code", "all", "five_hour", 10, 50),
+  paceQuota("claude-code", "all", "weekly", claude, claudeElapsed),
+  ...(agyClaude === undefined ? [] : [paceQuota("agy", "Claude and GPT models", "weekly", agyClaude, agyElapsed)]),
+  ...(agyClaude5h === undefined ? [] : [paceQuota("agy", "Claude and GPT models", "five_hour", agyClaude5h, agyClaude5h === null ? null : 50)]),
+  ...(opencode === undefined ? [] : [paceQuota("opencode", "z.ai", "weekly", opencode, 50)]),
 ];
 const pickDeveloper = (t) => JSON.parse(t.run("pick", "developer", "--json", "--no-sync").out);
 
-test("balancing moves past a candidate over the soft limit to a later one with clearly more quota left", () => {
-  const t = setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }) });
-  const r = pickDeveloper(t);
-  assert.equal(r.model, "claude-opus-5-5-medium");
-  assert.deepEqual(r.balanced.from, { harness: "claude-code", model: "sonnet", used_pct: 70 });
-  assert.equal(r.balanced.reason, "claude-code sonnet is 70% used (soft limit 60%); agy claude-opus-5-5-medium is 40% used");
-  assert.deepEqual(r.skipped.map((s) => s.model), ["gemini-4-neon-medium"]);
-  assert.match(t.run("pick", "developer", "--no-sync").out, /balanced: claude-code sonnet is 70% used/);
-  assert.match(t.run("usage").out, /^claude-code: available, 70% used$/m);
+test("projection math bounds early-window noise with elapsed_floor and projects linearly above it", () => {
+  const t = setup({}, { toktop: [
+    paceQuota("claude-code", "all", "five_hour", 10, 2),
+    paceQuota("claude-code", "all", "weekly", 60, 75),
+  ] });
+  const q = JSON.parse(t.run("usage", "--json").out)["claude-code"].quota;
+  const fh = q.find((r) => r.window === "five_hour");
+  const wk = q.find((r) => r.window === "weekly");
+  const expectedFh = 10 + (10 / 0.15) * (1 - 0.02);
+  const expectedWk = 60 / 0.75;
+  assert.ok(Math.abs(fh.projected_pct - expectedFh) < 0.5, `5h projected ${fh.projected_pct} vs ${expectedFh}`);
+  assert.ok(Math.abs(wk.projected_pct - expectedWk) < 0.5, `weekly projected ${wk.projected_pct} vs ${expectedWk}`);
+
+  const custom = setup({}, {
+    toktop: [paceQuota("claude-code", "all", "five_hour", 10, 2)],
+    config: (c) => { c.quota.elapsed_floor = 0.25; },
+  });
+  const fh2 = JSON.parse(custom.run("usage", "--json").out)["claude-code"].quota[0];
+  const expectedCustom = 10 + (10 / 0.25) * (1 - 0.02);
+  assert.ok(Math.abs(fh2.projected_pct - expectedCustom) < 0.5, `custom floor projected ${fh2.projected_pct} vs ${expectedCustom}`);
 });
 
-test("without quota.balance the first available candidate wins however used it is", () => {
-  const t = setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }), config: (c) => delete c.quota.balance });
+test("balancing moves past an over-pace preferred candidate and explains the pick by pace", () => {
+  const t = setup({}, { toktop: balanceQuotas({ claude: 70, claudeElapsed: 70, agyClaude: 40, agyElapsed: 70 }) });
+  const r = pickDeveloper(t);
+  assert.equal(r.model, "claude-opus-5-5-medium");
+  assert.equal(r.balanced.from.harness, "claude-code");
+  assert.equal(r.balanced.from.model, "sonnet");
+  assert.equal(r.balanced.from.window, "weekly");
+  assert.equal(r.balanced.from.used_pct, 70);
+  assert.ok(Math.abs(r.balanced.from.projected_pct - 100) < 0.5);
+  assert.equal(r.balanced.to.harness, "agy");
+  assert.equal(r.balanced.to.model, "claude-opus-5-5-medium");
+  assert.ok(Math.abs(r.balanced.to.projected_pct - (40 / 0.7)) < 0.5);
+  assert.match(r.balanced.reason, /claude-code sonnet \(weekly 70% used, 70% gone, 1\.00x pace, proj 100%; soft 80%\) -> agy claude-opus-5-5-medium \(weekly 40% used, 70% gone, 0\.57x pace, proj 57%\)/);
+  assert.deepEqual(r.skipped.map((s) => s.model), ["gemini-4-neon-medium"]);
+  assert.match(t.run("pick", "developer", "--no-sync").out, /balanced: claude-code sonnet \(weekly 70% used, 70% gone, 1\.00x pace, proj 100%; soft 80%\)/);
+  const usageOut = t.run("usage").out;
+  assert.match(usageOut, /^claude-code: available, 0\/3 workers, 70% used, proj 100%$/m);
+  assert.match(usageOut, /quota weekly 70% used, 70% gone, 1\.00x pace, proj 100%, resets /);
+
+  const earlyBurn = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 45, claudeElapsed: 25, agyClaude: 45, agyElapsed: 75 }) }));
+  assert.equal(earlyBurn.model, "claude-opus-5-5-medium", "45% used early in window (proj 180%) balances even under old 60% rule");
+});
+
+test("on-pace preferred candidate under soft_projected_pct stays even above 60% used", () => {
+  const t = setup({}, { toktop: balanceQuotas({ claude: 65, claudeElapsed: 85, agyClaude: 10, agyElapsed: 85 }) });
   const r = pickDeveloper(t);
   assert.equal(r.model, "sonnet");
   assert.equal(r.balanced, undefined);
 });
 
-test("balancing is off when either of its settings is missing or not a number", () => {
-  const broken = [
-    (b) => delete b.soft_used_pct,
-    (b) => (b.soft_used_pct = "60"),
-    (b) => delete b.min_advantage_pct,
-    (b) => (b.min_advantage_pct = null),
+test("today's numbers are decided and explained by pace, partial window penalty, and reservation", () => {
+  const todayQuotas = [
+    paceQuota("agy", "Gemini Models", "weekly", 100, 85),
+    paceQuota("claude-code", "all", "five_hour", 11, 70),
+    paceQuota("claude-code", "all", "weekly", 74, 71),
+    paceQuota("agy", "Claude and GPT models", "five_hour", null, null),
+    paceQuota("agy", "Claude and GPT models", "weekly", 58, 72),
   ];
-  for (const breakIt of broken) {
-    const r = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }), config: (c) => breakIt(c.quota.balance) }));
-    assert.equal(r.model, "sonnet", String(breakIt));
-    assert.equal(r.balanced, undefined);
-  }
+  const idle = setup({}, { toktop: todayQuotas });
+  const stayPick = pickDeveloper(idle);
+  assert.equal(stayPick.model, "sonnet", "gap ~24 pts < 30 pts required for partial agy:claude");
+  assert.equal(stayPick.balanced, undefined);
+  const usageOut = idle.run("usage").out;
+  assert.match(usageOut, /quota weekly 74% used, 71% gone, 1\.04x pace, proj 104%/);
+  assert.match(usageOut, /pool claude: available, 58% used, proj 81%, partial: 5h unknown/);
+  assert.match(usageOut, /quota 5h\s+unknown/);
+
+  const withWorker = setup(
+    { agents: [agent("w1", "claude", "working")] },
+    { toktop: todayQuotas, workers: { "proj:w1": worker("w1", "claude-code", "sonnet") } },
+  );
+  const bal = pickDeveloper(withWorker);
+  assert.equal(bal.model, "claude-opus-5-5-medium", "+5% reservation pushes gap past 30 pts for partial agy:claude");
+  assert.equal(bal.balanced.from.reserved_pct, 5);
+  assert.equal(bal.balanced.from.live_workers, 1);
+  assert.match(bal.balanced.reason, /\+5% rsv \(1w\), 71% gone, 1\.04x pace, proj 111%; soft 80%/);
+  assert.ok(bal.warnings.some((w) => /5h quota unknown/.test(w)));
+});
+
+test("without quota.balance balancing is off; missing keys fall back to defaults", () => {
+  const off = setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 40 }), config: (c) => delete c.quota.balance });
+  const rOff = pickDeveloper(off);
+  assert.equal(rOff.model, "sonnet");
+  assert.equal(rOff.balanced, undefined);
+
+  const defaults = setup({}, {
+    toktop: balanceQuotas({ claude: 70, agyClaude: 40 }),
+    config: (c) => {
+      delete c.quota.reserve_pct_per_worker;
+      delete c.quota.elapsed_floor;
+      c.quota.balance = {};
+    },
+  });
+  const rDef = pickDeveloper(defaults);
+  assert.equal(rDef.model, "claude-opus-5-5-medium");
+  assert.match(rDef.balanced.reason, /soft 80%/);
 });
 
 test("spawn says when it balanced, in text and --json, and records it on the worker", () => {
@@ -738,9 +886,11 @@ test("spawn says when it balanced, in text and --json, and records it on the wor
   const repo = repoAt(path.join(t.dir, "proj"));
   const text = t.runIn(repo, "spawn", "developer", "feat/1", "--prompt", "x", "--no-sync");
   assert.equal(text.code, 0, text.err);
-  assert.match(text.out, /^  balanced: claude-code sonnet is 70% used \(soft limit 60%\); agy claude-opus-5-5-medium is 40% used$/m);
+  assert.match(text.out, /^  balanced: claude-code sonnet \(weekly 70% used, 70% gone, 1\.00x pace, proj 100%; soft 80%\) -> agy claude-opus-5-5-medium \(weekly 40% used, 70% gone, 0\.57x pace, proj 57%\)$/m);
   const json = JSON.parse(t.runIn(repo, "spawn", "developer", "feat/2", "--prompt", "x", "--no-sync", "--json").out);
-  assert.deepEqual(json.balanced.from, { harness: "claude-code", model: "sonnet", used_pct: 70 });
+  assert.equal(json.balanced.from.harness, "claude-code");
+  assert.equal(json.balanced.from.used_pct, 70);
+  assert.equal(json.balanced.to.model, "claude-opus-5-5-medium");
   assert.deepEqual(t.state().workers["proj:feat-2"].balanced, json.balanced);
 
   const even = setup({}, { toktop: balanceQuotas({ claude: 10, agyClaude: 10 }) });
@@ -757,19 +907,121 @@ test("handoff says when it balanced, in text and --json, and records it on the n
   fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
     marks: {}, workers: { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium", { repo, path: repo, branch: "feat/a1" }) },
   }));
-  assert.match(t.run("handoff", "a1", "--no-sync").out, /^  balanced: claude-code sonnet is 70% used/m);
+  assert.match(t.run("handoff", "a1", "--no-sync").out, /^  balanced: claude-code sonnet \(weekly 70% used, 70% gone/m);
   const plan = JSON.parse(t.run("handoff", "a1", "--json", "--spawn", "--no-sync").out);
   assert.equal(plan.to.model, "claude-opus-5-5-medium");
-  assert.deepEqual(plan.balanced.from, { harness: "claude-code", model: "sonnet", used_pct: 70 });
+  assert.equal(plan.balanced.from.harness, "claude-code");
+  assert.equal(plan.balanced.from.used_pct, 70);
   assert.deepEqual(t.state().workers[plan.spawned].balanced, plan.balanced);
 });
 
-test("balancing stays on the preferred candidate under the soft limit, or when the gain is too small", () => {
-  for (const quotas of [{ claude: 59, agyClaude: 5 }, { claude: 70, agyClaude: 56 }]) {
+test("balancing stays on the preferred candidate under soft_projected_pct or when projected gain is too small", () => {
+  for (const quotas of [{ claude: 50, claudeElapsed: 70, agyClaude: 5, agyElapsed: 70 }, { claude: 70, claudeElapsed: 70, agyClaude: 60, agyElapsed: 70 }]) {
     const r = pickDeveloper(setup({}, { toktop: balanceQuotas(quotas) }));
     assert.equal(r.model, "sonnet", JSON.stringify(quotas));
     assert.equal(r.balanced, undefined);
   }
+});
+
+test("live-worker reservation shifts a 3-spawn burst, ignores done/gone workers, and never triggers the 80% hard block", () => {
+  const t = setup({ agents: [] }, { toktop: balanceQuotas({ claude: 65, claudeElapsed: 75, agyClaude: 57, agyElapsed: 75 }) });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const live = [];
+  const picked = [];
+  for (const [idx, branch] of ["feat/b1", "feat/b2", "feat/b3"].entries()) {
+    const res = JSON.parse(t.runIn(repo, "spawn", "developer", branch, "--prompt", `task ${idx}`, "--no-sync", "--json").out);
+    picked.push(res.harness);
+    const kind = res.harness === "claude-code" ? "claude" : "agy";
+    live.push(agent(res.name, kind, idx === 0 ? "working" : "waiting"));
+    t.write({ agents: live });
+  }
+  assert.deepEqual(picked, ["claude-code", "agy", "claude-code"]);
+
+  const doneOnly = setup(
+    { agents: [agent("d1", "claude", "done"), agent("d2", "claude", "working")] },
+    {
+      toktop: balanceQuotas({ claude: 65, claudeElapsed: 75, agyClaude: 57, agyElapsed: 75 }),
+      workers: {
+        "proj:d1": worker("d1", "claude-code", "sonnet"),
+        "proj:d3": worker("d3", "claude-code", "sonnet"),
+      },
+    },
+  );
+  const rDone = pickDeveloper(doneOnly);
+  assert.equal(rDone.model, "sonnet", "done, gone, and unrecorded workers do not reserve quota");
+  assert.equal(rDone.reserved_pct, undefined);
+
+  const nearBlock = setup(
+    { agents: [agent("w1", "claude", "working"), agent("w2", "claude", "waiting")] },
+    {
+      toktop: balanceQuotas({ claude: 76, claudeElapsed: 80 }),
+      workers: {
+        "proj:w1": worker("w1", "claude-code", "sonnet"),
+        "proj:w2": worker("w2", "claude-code", "sonnet"),
+      },
+    },
+  );
+  const rNear = pickDeveloper(nearBlock);
+  assert.equal(rNear.model, "sonnet", "76% real + 10% reserved must not trigger the 80% hard block");
+  assert.equal(rNear.live_workers, 2);
+  assert.equal(rNear.reserved_pct, 10);
+  assert.match(nearBlock.run("pick", "developer", "--no-sync").out, /reservation: \+10% \(2 live workers\)/);
+});
+
+test("partial candidate with unknown window can be picked in order with warning, but balancing needs 2x advantage", () => {
+  const inOrder = setup({}, { toktop: [
+    paceQuota("agy", "Gemini Models", "weekly", 100, 80),
+    paceQuota("claude-code", "all", "weekly", 100, 80),
+    paceQuota("agy", "Claude and GPT models", "five_hour", null, null),
+    paceQuota("agy", "Claude and GPT models", "weekly", 40, 70),
+  ] });
+  const rOrder = pickDeveloper(inOrder);
+  assert.equal(rOrder.model, "claude-opus-5-5-medium");
+  assert.ok(rOrder.warnings.some((w) => /5h quota unknown/.test(w)));
+  assert.match(inOrder.run("pick", "developer", "--no-sync").out, /note: toktop: 5h quota unknown/);
+
+  const tooSmall = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 70, claudeElapsed: 70, agyClaude: 55, agyElapsed: 70, agyClaude5h: null }) }));
+  assert.equal(tooSmall.model, "sonnet", "advantage ~21 pts < 30 pts for partial target");
+  assert.equal(tooSmall.balanced, undefined);
+
+  const bigEnough = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 70, claudeElapsed: 70, agyClaude: 45, agyElapsed: 70, agyClaude5h: null }) }));
+  assert.equal(bigEnough.model, "claude-opus-5-5-medium", "advantage ~36 pts >= 30 pts allows balancing to partial target");
+  assert.equal(bigEnough.balanced.to.partial, true);
+  assert.deepEqual(bigEnough.balanced.to.unknown_windows, ["five_hour"]);
+  assert.ok(bigEnough.warnings.some((w) => /5h quota unknown/.test(w)));
+});
+
+test("balancing picks lowest pressure among later candidates and breaks 5-point ties toward soonest reset", () => {
+  const lowestWins = setup({}, { toktop: [
+    paceQuota("agy", "Gemini Models", "weekly", 75, 70),
+    paceQuota("claude-code", "all", "weekly", 56, 70),
+    paceQuota("agy", "Claude and GPT models", "weekly", 35, 70),
+  ] });
+  const rLow = pickDeveloper(lowestWins);
+  assert.equal(rLow.model, "claude-opus-5-5-medium", "picks lowest pressure (50%) over earlier eligible candidate (80%)");
+
+  const tieBreak = setup({}, { toktop: [
+    paceQuota("agy", "Gemini Models", "weekly", 75, 70),
+    paceQuota("claude-code", "all", "weekly", 15, 30),
+    paceQuota("agy", "Claude and GPT models", "weekly", 42, 80),
+  ] });
+  const rTie = pickDeveloper(tieBreak);
+  assert.equal(rTie.model, "claude-opus-5-5-medium", "52.5% proj resetting in 20% of week beats 50% proj resetting in 70% of week");
+  assert.match(rTie.balanced.reason, /resets sooner/);
+});
+
+test("readings without toktop pace fields behave identically to readings with them", () => {
+  const bare = balanceQuotas({ claude: 72, claudeElapsed: 70, agyClaude: 42, agyElapsed: 70 });
+  const rich = bare.map(withPaceFields);
+  const tBare = setup({}, { toktop: bare });
+  const tRich = setup({}, { toktop: rich });
+  const pBare = pickDeveloper(tBare);
+  const pRich = pickDeveloper(tRich);
+  assert.equal(pBare.model, pRich.model);
+  assert.equal(pBare.balanced.reason, pRich.balanced.reason);
+  assert.ok(Math.abs(pBare.balanced.from.projected_pct - pRich.balanced.from.projected_pct) < 0.1);
+  assert.ok(Math.abs(pBare.balanced.from.elapsed_pct - pRich.balanced.from.elapsed_pct) < 0.1);
+  assert.ok(Math.abs(pBare.balanced.from.pace - pRich.balanced.from.pace) < 0.01);
 });
 
 test("balancing never moves to a candidate with no reading or a fallback-only one", () => {
@@ -918,4 +1170,221 @@ test("cleanup closes a non-personal open PR that passed review with green CI at 
   assert.equal(readyItem.reason, "pr-ready-for-merge");
   assert.match(readyItem.resumeCommand, /^fleet-route spawn developer --pr 65 --repo /);
   assert.deepEqual(res.released, [], "must not release handed-off or sibling-owned claims");
+});
+
+test("per-harness concurrency cap skips capped harnesses, exits 3 when none remain, and shows in usage", () => {
+  const workers = {
+    "proj:a1": worker("a1", "agy", "gemini-4-neon-medium"),
+    "proj:a2": worker("a2", "agy", "gemini-4-neon-medium"),
+    "proj:a3": worker("a3", "agy", "claude-opus-5-5-medium"),
+    "proj:c1": worker("c1", "claude-code", "sonnet"),
+    "proj:c2": worker("c2", "claude-code", "sonnet"),
+    "proj:c3": worker("c3", "claude-code", "opus"),
+    "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4"),
+    "proj:o2": worker("o2", "opencode", "zai-coding-plan/glm-5.4"),
+  };
+  const agyCapped = setup({
+    agents: [
+      agent("a1", "agy", "working"),
+      agent("a2", "agy", "waiting"),
+      agent("a3", "agy", "working"),
+      agent("c1", "claude", "done"),
+    ],
+  }, { workers });
+  const r = pickDeveloper(agyCapped);
+  assert.equal(r.harness, "claude-code");
+  assert.equal(r.skipped[0].skipped, "at concurrency cap (3/3)");
+  const usageText = agyCapped.run("usage").out;
+  assert.match(usageText, /^agy: unavailable, 3\/3 workers \(at concurrency cap \(3\/3\)\)$/m);
+  assert.match(usageText, /^claude-code: available, 0\/3 workers$/m);
+  const usageJson = JSON.parse(agyCapped.run("usage", "--json").out);
+  assert.deepEqual([usageJson.agy.live_workers, usageJson.agy.max_concurrent], [3, 3]);
+  assert.deepEqual([usageJson["claude-code"].live_workers, usageJson["claude-code"].max_concurrent], [0, 3]);
+
+  const allCapped = setup({
+    agents: [
+      agent("a1", "agy", "working"),
+      agent("a2", "agy", "working"),
+      agent("a3", "agy", "waiting"),
+      agent("c1", "claude", "working"),
+      agent("c2", "claude", "working"),
+      agent("c3", "claude", "waiting"),
+      agent("o1", "opencode", "working"),
+      agent("o2", "opencode", "working"),
+    ],
+  }, { workers });
+  const none = allCapped.run("pick", "developer", "--no-sync");
+  assert.equal(none.code, 3);
+  assert.match(none.err, /agy gemini-4-neon-medium: at concurrency cap \(3\/3\)/);
+  assert.match(none.err, /claude-code sonnet: at concurrency cap \(3\/3\)/);
+  assert.match(none.err, /opencode zai-coding-plan\/glm-5\.4: at concurrency cap \(2\/2\)/);
+
+  const checkNotCounted = setup({
+    agents: [
+      agent("a1", "agy", "working"),
+      agent("a2", "agy", "working"),
+      agent("a3", "agy", "check", { detail: "Rate limit reached for requests" }),
+    ],
+  }, { workers });
+  assert.equal(pickDeveloper(checkNotCounted).harness, "agy", "stopped check worker does not count toward concurrency cap");
+});
+
+test("concurrent spawns reserve cap slots and failed adds release their reservation", async () => {
+  const config = (c) => {
+    c.harnesses.agy.max_concurrent = 1;
+    c.harnesses["claude-code"].max_concurrent = 1;
+  };
+  const t = setup({ recordAdds: true, addDelayMs: 100 }, { config });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const [first, second] = await Promise.all([
+    t.runAsyncIn(repo, "spawn", "developer", "feat/first", "--prompt", "first", "--no-sync", "--json"),
+    t.runAsyncIn(repo, "spawn", "developer", "feat/second", "--prompt", "second", "--no-sync", "--json"),
+  ]);
+  assert.equal(first.code, 0, first.err);
+  assert.equal(second.code, 0, second.err);
+  const harnesses = [JSON.parse(first.out).harness, JSON.parse(second.out).harness].sort();
+  assert.deepEqual(harnesses, ["agy", "claude-code"]);
+  assert.equal(Object.keys(t.state().workers).length, 2);
+
+  const failed = setup({ addFails: true }, { config });
+  const failedRepo = repoAt(path.join(failed.dir, "proj"));
+  const failure = failed.runIn(failedRepo, "spawn", "developer", "feat/fail", "--prompt", "task", "--no-sync");
+  assert.equal(failure.code, 1);
+  const reservations = path.join(failed.dir, "state", "dotagents", "fleet-route.json.spawn-reservations");
+  assert.deepEqual(fs.readdirSync(reservations).filter((file) => file.endsWith(".json")), []);
+  failed.write({ addFails: false });
+  const retry = JSON.parse(failed.runIn(failedRepo, "spawn", "developer", "feat/retry", "--prompt", "task", "--no-sync", "--json").out);
+  assert.equal(retry.harness, "agy");
+});
+
+test("transient rate limits never mark a harness or trip the breaker, while quota errors still do", () => {
+  const t = setup({
+    agents: [
+      agent("o1", "opencode", "done"),
+      agent("o2", "opencode", "done"),
+      agent("o3", "opencode", "done"),
+      agent("o4", "opencode", "done"),
+    ],
+    captures: {
+      "proj:o1": "Error: Rate limit reached for requests",
+      "proj:o2": "Error: HTTP 429 Too Many Requests",
+      "proj:o3": "Error: concurrency limit exceeded",
+      "proj:o4": "Error: rate limit exceeded",
+    },
+  });
+  const res = JSON.parse(t.run("sync", "--json").out);
+  assert.deepEqual([res.changes, res.suspected], [[], []]);
+  assert.ok(!fs.existsSync(path.join(t.dir, "state", "dotagents", "fleet-route.json")));
+
+  const prose = setup({
+    agents: [agent("c1", "claude", "done")],
+    captures: { "proj:c1": "Added per-harness concurrency cap and updated rate limit docs.\nAll tests pass." },
+  }, { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } });
+  assert.equal(prose.run("wait", "c1", "--any").code, 0);
+});
+
+test("wait exits 7 on transient rate limits and --retry-rate-limit backs off, sends continue, and recovers or gives up", () => {
+  const workers = { "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4") };
+  const plain = setup({
+    agents: [agent("o1", "opencode", "done")],
+    captures: { "proj:o1": "Error: Rate limit reached for requests" },
+  }, { workers });
+  const r7 = plain.run("wait", "o1", "--any", "--json");
+  assert.equal(r7.code, 7);
+  assert.match(JSON.parse(r7.out).outcome, /rate limited/);
+  assert.equal(plain.state().marks.opencode, undefined);
+
+  const recovers = setup({
+    agents: [agent("o1", "opencode", "check", { detail: "Rate limit reached for requests", updated_ts: ts(-10e3) })],
+    captures: { "proj:o1": "stopped" },
+    afterSendQueue: [
+      { agents: [agent("o1", "opencode", "check", { detail: "HTTP 429 Too Many Requests", updated_ts: ts(5e3) })], captures: { "proj:o1": "still limited" } },
+      { agents: [agent("o1", "opencode", "done", { updated_ts: ts(10e3) })], captures: { "proj:o1": "Error: Rate limit reached for requests\n> Continue where you left off.\nAll tests pass." } },
+    ],
+  }, { workers });
+  const ok = recovers.run("wait", "o1", "--any", "--retry-rate-limit", "--backoff", "0s", "--max-retries", "3", "--interval", "1s", "--json");
+  assert.equal(ok.code, 0, ok.out + ok.err);
+  assert.equal(JSON.parse(ok.out).retries, 2);
+  const sends = recovers.wmCalls().filter((c) => c.args[0] === "send");
+  assert.equal(sends.length, 2);
+  assert.deepEqual(sends[0].args, ["send", "proj:o1", "--", "Continue where you left off."]);
+
+  const givesUp = setup({
+    agents: [agent("o1", "opencode", "check", { detail: "Error: concurrency limit exceeded", updated_ts: ts(-10e3) })],
+    captures: { "proj:o1": "stopped" },
+    afterSendQueue: [
+      { agents: [agent("o1", "opencode", "check", { detail: "Error: concurrency limit exceeded", updated_ts: ts(5e3) })] },
+    ],
+  }, { workers });
+  const fail = givesUp.run("wait", "o1", "--any", "--retry-rate-limit", "--backoff", "0s", "--max-retries", "1", "--interval", "1s", "--json");
+  assert.equal(fail.code, 7, fail.out + fail.err);
+  assert.equal(JSON.parse(fail.out).retries, 1);
+  assert.match(JSON.parse(fail.out).outcome, /gave up after 1 retry/);
+});
+
+test("workmux check status classifies detail vs capture across wait, send, sync, handoff, and cleanup", () => {
+  const workers = { "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4") };
+  const rateDetail = setup({
+    agents: [agent("o1", "opencode", "check", { detail: "Rate limit reached for requests" })],
+    captures: { "proj:o1": "earlier output" },
+  }, { workers });
+  assert.equal(rateDetail.run("wait", "o1", "--any").code, 7);
+  assert.equal(rateDetail.state().marks.opencode, undefined);
+
+  const quotaDetail = setup({
+    agents: [agent("o1", "opencode", "check", { detail: "Usage limit reached for 5 hour. Resets at 15:00" })],
+    captures: { "proj:o1": "earlier output" },
+  }, { workers });
+  assert.equal(quotaDetail.run("wait", "o1", "--any").code, 4);
+  assert.ok(quotaDetail.state().marks.opencode?.until, "quota check detail marks harness");
+
+  const unknownCheck = setup({
+    agents: [agent("o1", "opencode", "check", { detail: "Provider paused session" })],
+    captures: { "proj:o1": "Provider paused session" },
+  }, { workers });
+  assert.equal(unknownCheck.run("wait", "o1", "--any").code, 4, "unclassified check is never treated as finished work");
+
+  const syncPreservesMark = setup({
+    agents: [agent("o1", "opencode", "check", { detail: "Rate limit reached for requests", updated_ts: ts(5e3) })],
+    captures: { "proj:o1": "Rate limit reached for requests" },
+  }, {
+    workers,
+    state: { marks: { opencode: { until: iso(3600e3), source: "capture", at: iso(-60e3), reason: "prior quota" } } },
+  });
+  syncPreservesMark.run("sync");
+  assert.ok(syncPreservesMark.state().marks.opencode, "check status never clears an existing quota mark");
+
+  const sendWithCheck = setup({
+    checkSupport: true,
+    agents: [agent("o1", "opencode", "check", { detail: "HTTP 429 Too Many Requests" })],
+    captures: { "proj:o1": "stopped" },
+  }, { workers });
+  assert.equal(sendWithCheck.run("send", "o1", "continue").code, 7);
+  const sendCall = sendWithCheck.wmCalls().find((c) => c.args[0] === "send" && !c.args.includes("--help"));
+  assert.equal(sendCall.args[sendCall.args.indexOf("--until") + 1], "done,waiting,check");
+
+  const ho = setup({
+    agents: [agent("o1", "opencode", "check", { detail: "Rate limit reached for requests" })],
+    captures: { "proj:o1": "stopped" },
+  });
+  const repo = fs.realpathSync(repoAt(path.join(ho.dir, "proj"), { branch: "feat/o1" }));
+  fs.mkdirSync(path.join(ho.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(ho.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: {}, workers: { "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4", { repo, path: repo, branch: "feat/o1" }) },
+  }));
+  const hoPlan = JSON.parse(ho.run("handoff", "o1", "--json", "--no-sync").out);
+  assert.match(hoPlan.reason, /transient rate limit/);
+  assert.equal(ho.state().marks.opencode, undefined);
+
+  const cl = setup({
+    agents: [agent("w-check", "opencode", "check", { detail: "Rate limit reached for requests", updated_ts: ts(-30 * 3600e3) })],
+    list: [],
+  }, { gh: { prs: [] } });
+  const chk = workerRepo(cl, "w-check", "feat/check", { commits: 0, spawnedAt: iso(-30 * 3600e3) });
+  fs.mkdirSync(path.join(cl.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(cl.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: {}, workers: { "proj:w-check": chk.w },
+  }));
+  const clRes = JSON.parse(cl.run("cleanup", "--json").out);
+  assert.deepEqual(clRes.candidates, [], "cleanup must never treat a check worker as finished work");
 });
