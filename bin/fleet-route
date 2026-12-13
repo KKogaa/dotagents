@@ -1528,7 +1528,7 @@ function spawnCmd(target, branch, opts) {
   const task = opts["prompt-file"] ? fs.readFileSync(opts["prompt-file"], "utf8") : opts.prompt;
   if (!task) die("spawn needs --prompt-file or --prompt");
   const taskText = String(task).trim();
-  const maxTaskChars = CONFIG.prompt?.max_task_chars ?? 2500;
+  const maxTaskChars = CONFIG.prompt?.max_task_chars;
   if (!Number.isSafeInteger(maxTaskChars) || maxTaskChars < 1) {
     throw new FleetError("prompt.max_task_chars must be a positive integer");
   }
