@@ -4,7 +4,7 @@
 //   node --test test/fleet-route.test.mjs
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,7 +38,17 @@ else if (a[0] === "capture") {
   out("Worktree: " + path.join(process.cwd() + "__worktrees", opt("--name")) + "\\nBranch:   x\\n");
 } else if (a[0] === "add") {
   if (fx.addFails) { process.stderr.write("Error: boom\\n"); process.exit(1); }
+  if (fx.addDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, fx.addDelayMs);
   fs.mkdirSync(path.join(process.cwd() + "__worktrees", opt("--name")), { recursive: true });
+  if (fx.recordAdds) {
+    const current = JSON.parse(fs.readFileSync(process.env.FAKE_WM_FIXTURE, "utf8"));
+    const command = String(opt("-a")).split(/\\s+/)[0];
+    current.agents = [...(current.agents || []), {
+      worktree: opt("--name"), project: path.basename(process.cwd()), status: "working",
+      agent_kind: command, branch: "feat/test", project_path: process.cwd(), workdir: process.cwd(),
+    }];
+    fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify(current));
+  }
   out("created\\n");
 } else if (a[0] === "path") out(path.join(process.cwd() + "__worktrees", a[1]) + "\\n");
 else if (a[0] === "list") out(fx.list || []);
@@ -146,6 +156,10 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     config(models);
     fs.mkdirSync(path.join(dir, "repo", "bin"), { recursive: true });
     fs.writeFileSync(path.join(dir, "repo", "fleet-models.json"), JSON.stringify(models));
+    const rules = path.join(dir, "repo", ".rulesync", "skills", "fleet", "references");
+    fs.mkdirSync(rules, { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(SCRIPT), "..", ".rulesync", "skills", "fleet", "references", "worker-rules.md"),
+      path.join(rules, "worker-rules.md"));
     script = path.join(dir, "repo", "bin", "fleet-route.mjs");
     fs.copyFileSync(SCRIPT, script);
   }
@@ -154,14 +168,23 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const runIn = (cwd, ...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: "utf8", cwd });
+    const r = spawnSync(process.execPath, [script, ...args], { env, encoding: "utf8", cwd });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
+  const runAsyncIn = (cwd, ...args) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, ...args], { env, cwd });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stderr.on("data", (chunk) => { err += chunk; });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out, err }));
+  });
   const state = () => JSON.parse(fs.readFileSync(stateFile, "utf8"));
   const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const wmCalls = () => lines(env.FAKE_WM_LOG);
   const ghCalls = () => lines(env.FAKE_GH_LOG);
-  return { dir, home, run, runIn, state, write, wmCalls, ghCalls };
+  return { dir, home, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls };
 }
 
 const git = (cwd, ...a) => {
@@ -1204,6 +1227,34 @@ test("per-harness concurrency cap skips capped harnesses, exits 3 when none rema
     ],
   }, { workers });
   assert.equal(pickDeveloper(checkNotCounted).harness, "agy", "stopped check worker does not count toward concurrency cap");
+});
+
+test("concurrent spawns reserve cap slots and failed adds release their reservation", async () => {
+  const config = (c) => {
+    c.harnesses.agy.max_concurrent = 1;
+    c.harnesses["claude-code"].max_concurrent = 1;
+  };
+  const t = setup({ recordAdds: true, addDelayMs: 100 }, { config });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const [first, second] = await Promise.all([
+    t.runAsyncIn(repo, "spawn", "developer", "feat/first", "--prompt", "first", "--no-sync", "--json"),
+    t.runAsyncIn(repo, "spawn", "developer", "feat/second", "--prompt", "second", "--no-sync", "--json"),
+  ]);
+  assert.equal(first.code, 0, first.err);
+  assert.equal(second.code, 0, second.err);
+  const harnesses = [JSON.parse(first.out).harness, JSON.parse(second.out).harness].sort();
+  assert.deepEqual(harnesses, ["agy", "claude-code"]);
+  assert.equal(Object.keys(t.state().workers).length, 2);
+
+  const failed = setup({ addFails: true }, { config });
+  const failedRepo = repoAt(path.join(failed.dir, "proj"));
+  const failure = failed.runIn(failedRepo, "spawn", "developer", "feat/fail", "--prompt", "task", "--no-sync");
+  assert.equal(failure.code, 1);
+  const reservations = path.join(failed.dir, "state", "dotagents", "fleet-route.json.spawn-reservations");
+  assert.deepEqual(fs.readdirSync(reservations).filter((file) => file.endsWith(".json")), []);
+  failed.write({ addFails: false });
+  const retry = JSON.parse(failed.runIn(failedRepo, "spawn", "developer", "feat/retry", "--prompt", "task", "--no-sync", "--json").out);
+  assert.equal(retry.harness, "agy");
 });
 
 test("transient rate limits never mark a harness or trip the breaker, while quota errors still do", () => {

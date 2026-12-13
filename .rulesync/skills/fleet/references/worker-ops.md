@@ -97,9 +97,11 @@ everything above them is blocked. Remove `quota.balance` to turn balancing off; 
 inside `quota` or `quota.balance` fall back to defaults.
 
 Each harness also sets `max_concurrent` (defaults: `claude-code` 3, `agy` 3, `copilot` 2,
-`opencode` 2). Live `working`/`waiting` fleet-route workers count against their harness's
-cap; `pick`/`spawn` skips capped harnesses with `at concurrency cap (n/n)` and exits 3 when
-none remain. `fleet-route usage` shows `live/cap workers` per harness.
+`opencode` 2). Live `working`/`waiting` fleet-route workers and in-flight spawns count
+against their harness's cap. `spawn` reserves a slot atomically with candidate selection
+and releases it if `workmux add` fails; `pick`/`spawn` skips capped harnesses with
+`at concurrency cap (n/n)` and exits 3 when none remain. `fleet-route usage` shows
+`live/cap workers` per harness.
 
 ## Quota marks, rate limits and `check` status (`fleet-route sync`, `wait`)
 

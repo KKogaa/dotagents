@@ -93,6 +93,7 @@
 // handoff files in prompts/ and handoffs/ next to it.
 
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -109,10 +110,13 @@ const AGY_BRAIN_DIRS = [
 ];
 const STATE = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"),
   "dotagents", "fleet-route.json");
+const SPAWN_LOCK = `${STATE}.spawn-lock`;
+const SPAWN_RESERVATIONS = `${STATE}.spawn-reservations`;
 const WINDOWS = { "5h": 5 * 3600e3, "7d": 7 * 86400e3 };
-const WINDOW_SECONDS = { five_hour: 5 * 3600, weekly: 7 * 86400 };
+const WINDOW_SECONDS = CONFIG.quota?.window_seconds || {};
 const numOr = (v, fallback) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
 const RAW_QUOTA = CONFIG.quota || {};
+const QUOTA_DEFAULTS = RAW_QUOTA.defaults || {};
 const RAW_BALANCE = RAW_QUOTA.balance && typeof RAW_QUOTA.balance === "object" && !Array.isArray(RAW_QUOTA.balance)
   ? RAW_QUOTA.balance : null;
 const QUOTA = {
@@ -120,13 +124,14 @@ const QUOTA = {
   block_at_used_pct: 100,
   max_age_minutes: 30,
   ...RAW_QUOTA,
-  reserve_pct_per_worker: Math.max(0, numOr(RAW_QUOTA.reserve_pct_per_worker, 5)),
+  reserve_pct_per_worker: Math.max(0, numOr(RAW_QUOTA.reserve_pct_per_worker, QUOTA_DEFAULTS.reserve_pct_per_worker)),
   elapsed_floor: typeof RAW_QUOTA.elapsed_floor === "number" && Number.isFinite(RAW_QUOTA.elapsed_floor) &&
-    RAW_QUOTA.elapsed_floor > 0 && RAW_QUOTA.elapsed_floor <= 1 ? RAW_QUOTA.elapsed_floor : 0.15,
+    RAW_QUOTA.elapsed_floor > 0 && RAW_QUOTA.elapsed_floor <= 1
+    ? RAW_QUOTA.elapsed_floor : QUOTA_DEFAULTS.elapsed_floor,
   balance: RAW_BALANCE ? {
-    soft_projected_pct: numOr(RAW_BALANCE.soft_projected_pct, 80),
-    min_advantage_pct: numOr(RAW_BALANCE.min_advantage_pct, 15),
-    tie_within_pct: Math.max(0, numOr(RAW_BALANCE.tie_within_pct, 5)),
+    soft_projected_pct: numOr(RAW_BALANCE.soft_projected_pct, QUOTA_DEFAULTS.balance.soft_projected_pct),
+    min_advantage_pct: numOr(RAW_BALANCE.min_advantage_pct, QUOTA_DEFAULTS.balance.min_advantage_pct),
+    tie_within_pct: Math.max(0, numOr(RAW_BALANCE.tie_within_pct, QUOTA_DEFAULTS.balance.tie_within_pct)),
   } : null,
 };
 const WORKMUX = { capture_lines: 80, gate_lines: 12, ...(CONFIG.workmux || {}) };
@@ -466,16 +471,17 @@ function addWorkerKeys(counts, w) {
 
 function liveWorkerCounts(state) {
   const workers = Object.values(state.workers || {});
-  if (!workers.length) return {};
   const agents = liveAgents();
-  if (!agents) return {};
   const counts = {};
-  for (const w of workers) {
-    if (!w.harness || !CONFIG.harnesses[w.harness]) continue;
-    const a = agentFor(w, agents);
-    if (!a || (a.status !== "working" && a.status !== "waiting")) continue;
-    addWorkerKeys(counts, w);
+  if (agents) {
+    for (const w of workers) {
+      if (!w.harness || !CONFIG.harnesses[w.harness]) continue;
+      const a = agentFor(w, agents);
+      if (!a || (a.status !== "working" && a.status !== "waiting")) continue;
+      addWorkerKeys(counts, w);
+    }
   }
+  for (const reservation of readSpawnReservations(state, agents, Date.now())) addWorkerKeys(counts, reservation);
   return counts;
 }
 
@@ -536,6 +542,11 @@ function poolStatus(h, p, hq, state, threshold, liveCounts, now) {
   };
 }
 
+function poolStatuses(h, cfg, hq, state, threshold, liveCounts, now) {
+  const pools = Object.keys(cfg.pools || {});
+  return Object.fromEntries(pools.map((p) => [p, poolStatus(h, p, hq, state, threshold, liveCounts, now)]));
+}
+
 function harnessStatus({ withUsage = true } = {}) {
   const now = Date.now();
   const ready = harnessReadiness();
@@ -570,10 +581,7 @@ function harnessStatus({ withUsage = true } = {}) {
     s.partial = hq.partial;
     s.unknown_windows = hq.unknown_windows;
     s.warnings = hq.warnings;
-    const pools = Object.keys(cfg.pools || {});
-    if (pools.length) {
-      s.pools = Object.fromEntries(pools.map((p) => [p, poolStatus(h, p, hq, state, threshold, liveCounts, now)]));
-    }
+    if (Object.keys(cfg.pools || {}).length) s.pools = poolStatuses(h, cfg, hq, state, threshold, liveCounts, now);
     if (usage[h]) {
       s.usage = {};
       for (const [w, lim] of Object.entries(cfg.limits || {})) {
@@ -812,6 +820,145 @@ const agentFor = (w, agents) => (agents || []).find((a) => a.worktree === w.name
   (!a.project || !w.project || a.project === w.project));
 const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true;
+    throw error;
+  }
+}
+
+function spawnLockIsStale() {
+  let raw;
+  let stat;
+  try {
+    raw = fs.readFileSync(SPAWN_LOCK, "utf8");
+    stat = fs.statSync(SPAWN_LOCK);
+  } catch (error) {
+    if (error.code === "ENOENT") return true;
+    throw error;
+  }
+  try {
+    const owner = JSON.parse(raw);
+    return !processAlive(owner.pid);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return Date.now() - stat.mtimeMs > WORKMUX.spawn_lock_timeout_seconds * 1000;
+  }
+}
+
+function acquireSpawnLock() {
+  fs.mkdirSync(path.dirname(STATE), { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + WORKMUX.spawn_lock_timeout_seconds * 1000;
+  const token = randomUUID();
+  while (Date.now() < deadline) {
+    let fd;
+    try {
+      fd = fs.openSync(SPAWN_LOCK, "wx", 0o600);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      if (spawnLockIsStale()) {
+        fs.rmSync(SPAWN_LOCK, { force: true });
+        continue;
+      }
+      sleep(WORKMUX.spawn_lock_poll_ms);
+      continue;
+    }
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
+    } finally {
+      fs.closeSync(fd);
+    }
+    return () => {
+      let owner;
+      try {
+        owner = JSON.parse(fs.readFileSync(SPAWN_LOCK, "utf8"));
+      } catch (error) {
+        if (error.code === "ENOENT") return;
+        throw error;
+      }
+      if (owner.token === token) fs.rmSync(SPAWN_LOCK, { force: true });
+    };
+  }
+  throw new FleetError(`timed out waiting for the spawn lock (${WORKMUX.spawn_lock_timeout_seconds}s)`, 3);
+}
+
+function readSpawnReservations(state, agents, now) {
+  let files;
+  try {
+    files = fs.readdirSync(SPAWN_RESERVATIONS);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  const reservations = [];
+  for (const file of files.filter((name) => name.endsWith(".json"))) {
+    const reservationPath = path.join(SPAWN_RESERVATIONS, file);
+    const reservation = JSON.parse(fs.readFileSync(reservationPath, "utf8"));
+    if (reservation.expires_at <= now) {
+      fs.rmSync(reservationPath, { force: true });
+      continue;
+    }
+    if (reservation.target) {
+      const agent = agentFor(reservation.target, agents);
+      if (agent && agent.status !== "working" && agent.status !== "waiting") {
+        fs.rmSync(reservationPath, { force: true });
+        continue;
+      }
+      if (agent && state.workers?.[`${reservation.target.project}:${reservation.target.name}`]) {
+        fs.rmSync(reservationPath, { force: true });
+        continue;
+      }
+    }
+    reservations.push(reservation);
+  }
+  return reservations;
+}
+
+function createSpawnReservation(choice) {
+  fs.mkdirSync(SPAWN_RESERVATIONS, { recursive: true, mode: 0o700 });
+  const reservationPath = path.join(SPAWN_RESERVATIONS, `${randomUUID()}.json`);
+  const temporary = `${reservationPath}.${randomUUID()}`;
+  const expires_at = Date.now() + WORKMUX.add_timeout_seconds * 1000;
+  fs.writeFileSync(temporary, JSON.stringify({
+    harness: choice.harness, model: choice.model, target: null, expires_at,
+  }), { mode: 0o600, flag: "wx" });
+  fs.renameSync(temporary, reservationPath);
+  return { path: reservationPath, created: false };
+}
+
+function markSpawnReservationCreated(reservation, worker) {
+  if (!reservation) return;
+  reservation.created = true;
+  const current = JSON.parse(fs.readFileSync(reservation.path, "utf8"));
+  const updated = { ...current, target: { name: worker.name, project: worker.project } };
+  const temporary = `${reservation.path}.${randomUUID()}`;
+  fs.writeFileSync(temporary, JSON.stringify(updated), { mode: 0o600, flag: "wx" });
+  fs.renameSync(temporary, reservation.path);
+}
+
+function releaseSpawnReservation(reservation) {
+  if (reservation?.path) fs.rmSync(reservation.path, { force: true });
+}
+
+function reserveChoice(target, skip) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const { role, choice, tried } = choose(target, skip);
+    if (!choice) {
+      const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
+      throw new FleetError(`no harness available for ${role}\n${why}`, 3);
+    }
+    return { role, choice, reservation: createSpawnReservation(choice) };
+  } finally {
+    releaseLock();
+  }
+}
+
 /** The last lines of a worker's terminal, or null when its pane is gone. */
 function capture(w, lines = WORKMUX.capture_lines) {
   const r = workmux(["capture", targetOf(w), "-n", String(lines)]);
@@ -870,9 +1017,14 @@ function resolveWorker(sel) {
 }
 
 function saveWorker(w) {
-  const state = readState();
-  (state.workers ||= {})[targetOf(w)] = w;
-  writeState(state);
+  const releaseLock = acquireSpawnLock();
+  try {
+    const state = readState();
+    (state.workers ||= {})[targetOf(w)] = w;
+    writeState(state);
+  } finally {
+    releaseLock();
+  }
 }
 
 function forgetWorker(w) {
@@ -902,7 +1054,7 @@ function textDuration(s) {
   return ms || null;
 }
 
-const STATED_RESET_RE = /resets?\s+(?:at|by|on)?\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)/i;
+const STATED_RESET_RE = new RegExp(WORKMUX.stated_reset_pattern, "i");
 
 function isStatedResetPast(text, now = Date.now()) {
   const m = String(text || "").match(STATED_RESET_RE);
@@ -1046,8 +1198,8 @@ function breakerFindings(suspected, now = Date.now()) {
 const QUOTA_LINE = (WORKMUX.quota_patterns || []).map((p) => new RegExp(p, "i"));
 const STRONG_QUOTA_LINE = (WORKMUX.quota_patterns || []).filter((p) => p !== "resource.?exhausted").map((p) => new RegExp(p, "i"));
 const RATE_LIMIT_LINE = (WORKMUX.rate_limit_patterns || []).map((p) => new RegExp(p, "i"));
-const RETRY_PROMPT = "Continue where you left off.";
-const TURN_PROMPT = /^\s*[❯>]\s+\S/;
+const RETRY_PROMPT = WORKMUX.rate_limit_retry.prompt;
+const TURN_PROMPT = new RegExp(WORKMUX.turn_prompt_pattern);
 
 function recentLines(text) {
   const above = aboveInputBox(String(text || "").split("\n"));
@@ -1309,7 +1461,7 @@ function plannedWorktree(args, repo) {
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
  */
-function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from }) {
+function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, reservation }) {
   const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
   const localBranch = branch || (pr ? `pr-${pr}` : null);
@@ -1337,6 +1489,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const r = workmux(args, { cwd: repo, timeout: WORKMUX.add_timeout_seconds * 1000 });
   if (r.code !== 0) {
     if (trusted) setTrust(choice.harness, trustDir, false);
+    releaseSpawnReservation(reservation);
     throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
   }
   const worker = {
@@ -1345,11 +1498,17 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
   };
+  markSpawnReservationCreated(reservation, worker);
   saveWorker(worker);
   if (from) {
-    const state = readState();
-    (state.handoffs ||= {})[from] = { to: targetOf(worker), harness: choice.harness, model: choice.model, at: worker.spawnedAt };
-    writeState(state);
+    const releaseLock = acquireSpawnLock();
+    try {
+      const state = readState();
+      (state.handoffs ||= {})[from] = { to: targetOf(worker), harness: choice.harness, model: choice.model, at: worker.spawnedAt };
+      writeState(state);
+    } finally {
+      releaseLock();
+    }
   }
   return worker;
 }
@@ -1366,10 +1525,14 @@ function spawnCmd(target, branch, opts) {
   if (!task) die("spawn needs --prompt-file or --prompt");
   if (!opts["no-sync"]) sync({ quiet: true });
   let w;
+  let reservation;
   try {
-    const { role, choice } = chooseOrThrow(target, new Set(splitList(opts.skip)));
-    w = spawnWorker({ role, choice, target, branch, task, repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from });
+    const selected = reserveChoice(target, new Set(splitList(opts.skip)));
+    reservation = selected.reservation;
+    w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task,
+      repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation });
   } catch (e) {
+    if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
@@ -1490,8 +1653,10 @@ function waitFor(sel, opts) {
   const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
   const interval = Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
   const retryRateLimit = !!opts["retry-rate-limit"];
-  const backoffMs = retryRateLimit ? parseDuration(opts.backoff || "90s", "--backoff") : 0;
-  const maxRetries = opts["max-retries"] !== undefined ? Number(opts["max-retries"]) : 5;
+  const backoffMs = retryRateLimit
+    ? parseDuration(opts.backoff || `${WORKMUX.rate_limit_retry.backoff_seconds}s`, "--backoff") : 0;
+  const maxRetries = opts["max-retries"] !== undefined
+    ? Number(opts["max-retries"]) : WORKMUX.rate_limit_retry.max_retries;
   if (retryRateLimit && (!Number.isInteger(maxRetries) || maxRetries < 0)) {
     die("--max-retries must be a non-negative integer");
   }
@@ -1644,25 +1809,38 @@ function planHandoff(sel, opts) {
     worker: targetOf(w), from: w.harness, fromModel: w.model || null, to: { harness: choice.harness, model: choice.model, effort: choice.effort || null },
     reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
-    role, choice, target, branch, name, repo: w.repo, base: w.branch,
+    role, choice, target, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
     spawn: ["fleet-route", "spawn", ...spawnArgs].map(shq).join(" "),
   };
 }
 
 function handoff(sel, opts) {
   let plan;
+  let reservation;
   try {
     plan = planHandoff(sel, opts);
     if (opts.spawn) {
+      const selected = reserveChoice(plan.target, new Set(plan.skip));
+      reservation = selected.reservation;
+      plan.role = selected.role;
+      plan.choice = selected.choice;
+      plan.to = {
+        harness: selected.choice.harness,
+        model: selected.choice.model,
+        effort: selected.choice.effort || null,
+      };
+      plan.balanced = selected.choice.balanced;
       const w = spawnWorker({ role: plan.role, choice: plan.choice, target: plan.target, branch: plan.branch,
-        task: fs.readFileSync(plan.taskFile, "utf8"), repo: plan.repo, base: plan.base, name: plan.name, from: plan.worker });
+        task: fs.readFileSync(plan.taskFile, "utf8"), repo: plan.repo, base: plan.base, name: plan.name,
+        from: plan.worker, reservation });
       plan.spawned = targetOf(w);
     }
   } catch (e) {
+    if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
-  const { choice, role, target, ...shown } = plan;
+  const { choice, role, target, skip, ...shown } = plan;
   if (opts.json) {
     console.log(JSON.stringify(shown, null, 2));
     return;

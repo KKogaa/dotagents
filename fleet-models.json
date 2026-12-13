@@ -4,6 +4,12 @@
     "source": "toktop",
     "block_at_used_pct": 80,
     "max_age_minutes": 30,
+    "window_seconds": { "five_hour": 18000, "weekly": 604800 },
+    "defaults": {
+      "reserve_pct_per_worker": 5,
+      "elapsed_floor": 0.15,
+      "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 }
+    },
     "reserve_pct_per_worker": 5,
     "elapsed_floor": 0.15,
     "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 }
@@ -16,8 +22,17 @@
     "add_timeout_seconds": 300,
     "dry_run_timeout_seconds": 60,
     "command_timeout_seconds": 30,
+    "spawn_lock_timeout_seconds": 330,
+    "spawn_lock_poll_ms": 50,
     "capture_lines": 80,
     "quota_lines": 12,
+    "stated_reset_pattern": "resets?\\s+(?:at|by|on)?\\s*(\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)",
+    "turn_prompt_pattern": "^\\s*[❯>]\\s+\\S",
+    "rate_limit_retry": {
+      "backoff_seconds": 90,
+      "max_retries": 5,
+      "prompt": "Continue where you left off."
+    },
     "quota_patterns": [
       "hit your (usage |weekly |5[- ]?hour )?limit",
       "(usage|weekly|daily|monthly|plan) limit(ed)? (reached|exceeded)",
