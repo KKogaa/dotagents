@@ -182,7 +182,8 @@ session and no push event from workers. You learn what a worker did by blocking 
   6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s] [--max-retries 5]`
   backs off, sends `"Continue where you left off."`, and keeps waiting). A worker that asks in
   plain text still shows done (and agy reports no waiting status), so `fleet-route` checks
-  every done worker (and an agy worker still working at timeout) and returns 2 on a question.
+  completed output for a final question and reports waiting only for an active prompt at the
+  bottom of the pane; a running footer overrides older question text.
   Workmux `check` status is never treated as finished work: its `detail` (or capture) splits
   transient rate limits (7) from quota limits (4). For several workers at once,
   `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.

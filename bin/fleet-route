@@ -993,8 +993,27 @@ function aboveInputBox(lines) {
  */
 function asksHuman(text) {
   const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
+    .filter((l) => l && !UI_LINE.some((re) => re.test(l)) &&
+      !/^(?:●\s*Asked user\b|└\s*)/i.test(l)).slice(-WORKMUX.gate_lines);
+  const last = tail.at(-1) || "";
+  return /\?\s*$/.test(last) && GATE.some((re) => re.test(last));
+}
+
+function isRunningFooter(text) {
+  const tail = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-5);
+  return tail.some((l) => /(?:[◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)\b.*(?:ctrl\+c interrupt|esc to interrupt)/i.test(l) ||
+    /^(?:[◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)$/i.test(l));
+}
+
+function openHumanPrompt(text) {
+  if (isRunningFooter(text)) return false;
+  const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
     .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
-  return tail.some((l) => GATE.some((re) => re.test(l)));
+  const dialog = tail.some((l) => /copilot needs information|do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i.test(l));
+  const prompt = tail.some((l) => GATE.some((re) => re.test(l)));
+  const interactive = tail.some((l) => /\benter\b.*\b(?:accept|select|choose|confirm)\b|\b(?:y\/n|yes\/no)\b/i.test(l));
+  const choices = tail.some((l) => /^(?:[>❯●•*]\s*)?(?:\d+[.)]\s*)?(?:allow|deny|yes|no|once|always|approve|cancel|skip|continue)\b/i.test(l));
+  return interactive && (dialog || (prompt && choices));
 }
 
 function readWorkers() {
@@ -1440,17 +1459,35 @@ function setTrust(harness, dir, trust) {
   return true;
 }
 
-let labelSupported;
+let addHelp;
+
+function workmuxAddHelp() {
+  addHelp ??= workmux(["add", "--help"]).out;
+  return addHelp;
+}
 
 /** Whether this workmux's `add` takes --label (older ones don't); checked once per run. */
 function supportsLabel() {
-  labelSupported ??= /--label\b/.test(workmux(["add", "--help"]).out);
-  return labelSupported;
+  return /--label\b/.test(workmuxAddHelp());
+}
+
+/** Whether this workmux's `add` takes --meta (older ones don't); checked once per run. */
+function supportsMeta() {
+  return /--meta\b/.test(workmuxAddHelp());
 }
 
 /** The dashboard label for a worker: "developer · sonnet/medium", or "developer · sonnet" without effort. */
 function workerLabel(agent, choice) {
   return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
+}
+
+function workerMetadata(agent, choice) {
+  return [
+    `agent=${agent}`,
+    `harness=${choice.harness}`,
+    `model=${choice.model}`,
+    ...(choice.effort ? [`effort=${choice.effort}`] : []),
+  ].flatMap((value) => ["--meta", value]);
 }
 
 /** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
@@ -1487,6 +1524,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${String(task).trim()}\n`, { mode: 0o600 });
   const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(supportsLabel() ? ["--label", workerLabel(agent, choice)] : []),
+    ...(supportsMeta() ? workerMetadata(agent, choice) : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
   const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
@@ -1576,8 +1614,7 @@ function supportsCheckStatus() {
   return checkStatusSupported;
 }
 
-function settle(w, agent) {
-  const text = capture(w);
+function settle(w, agent, text = capture(w)) {
   const f = classifyWorker(w, agent, text);
   if (f?.kind === "rate-limit") {
     return { outcome: "rate limited (transient); retry after backoff or re-run with --retry-rate-limit", code: 7 };
@@ -1591,12 +1628,13 @@ function settle(w, agent) {
     return { outcome: `quota-like error with no reset time in its output; ${handoffHint(w)}`, code: 4 };
   }
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
-  if (agent.status === "waiting") {
+  if (openHumanPrompt(text)) {
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question`, code: 2 };
   }
   if (agent.status === "done" && asksHuman(text)) {
     return { outcome: `${w.harness} shows done, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\``, code: 2 };
   }
+  if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
   return { outcome: "done; read its output before acting", code: 0 };
 }
@@ -1615,26 +1653,42 @@ function report(w, { outcome, code }, start, opts, retries = 0) {
 
 function timedOut(w, agent) {
   if (agent?.status === "check") return settle(w, agent);
-  if (w.harness === "agy" && agent?.status === "working" && asksHuman(capture(w))) {
-    return { outcome: `agy still shows working, but its output asks the human something (a permission or a question): read \`workmux capture ${targetOf(w)}\``, code: 2 };
-  }
+  const text = capture(w);
+  if (openHumanPrompt(text)) return settle(w, agent, text);
   return { outcome: "timed out; still working", code: 5 };
 }
+
+const STATUS_READ_MAX_RETRIES = 3;
 
 function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
   const polls = Math.ceil(timeout / interval) + 1;
   let seen = false;
   let sawWorking = false;
+  let statusReadRetries = 0;
   let agent = null;
   for (let i = 0; i < polls; i++) {
     if (i) sleep(interval);
     const agents = liveAgents();
-    if (!agents) die("could not read workmux status");
+    if (!agents) {
+      if (statusReadRetries++ >= STATUS_READ_MAX_RETRIES) {
+        return { outcome: `could not read workmux status after ${STATUS_READ_MAX_RETRIES} retries`, code: 1, agent: null };
+      }
+      continue;
+    }
+    statusReadRetries = 0;
     agent = agentFor(w, agents);
     if (agent) seen = true;
-    if (agent?.status === "working") sawWorking = true;
+    const text = agent ? capture(w) : null;
+    const runningFooter = isRunningFooter(text);
+    if (agent?.status === "working" || runningFooter) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
+    if (agent && openHumanPrompt(text)) return { ...settle(w, agent, text), agent };
+    if (agent && runningFooter) {
+      if (firstTurn) return { outcome: "took its first turn (working)", code: 0, agent };
+      continue;
+    }
+    if (agent?.status === "waiting") continue;
     if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
       return { ...settle(w, agent), agent };
     }
