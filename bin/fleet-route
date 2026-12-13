@@ -3,10 +3,15 @@
 // fleet workers in workmux (git worktree + tmux window per worker).
 //
 //   fleet-route pick <role|agent> [--json | --agent-cmd] [--skip h1,h2] [--no-sync]
-//       First available candidate; with `quota.balance` set, a later one with clearly more
-//       quota left once the first is past the soft limit. --agent-cmd prints the agent command for
-//       `workmux add -a '<cmd>'` (harness CLI with its model and effort flags). Runs `sync`
-//       first unless --no-sync. Exit 3 when none is available.
+//       First available candidate (skipping harnesses at their `max_concurrent` cap); with
+//       `quota.balance` set, once the preferred candidate's projected usage at reset reaches
+//       `soft_projected_pct`, picks the later candidate with the lowest projected usage at
+//       least `min_advantage_pct` lower (2x if the target has an unknown window), breaking
+//       ties within `tie_within_pct` toward the soonest reset. Live working/waiting workers
+//       add `quota.reserve_pct_per_worker` before projecting (never to the hard block).
+//       --agent-cmd prints the agent command for `workmux add -a '<cmd>'` (harness CLI with
+//       its model and effort flags). Runs `sync` first unless --no-sync. Exit 3 when none is
+//       available.
 //   fleet-route spawn <role|agent> [<branch>] (--prompt-file f | --prompt text) [--repo dir]
 //                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker] [--json]
 //       Start a worker: picks the harness, writes the prompt (worker rules + task) and runs
@@ -20,26 +25,35 @@
 //       target (<project>:<name>). --from records it as the handoff of that worker (the
 //       spawn `handoff` prints passes it). Says when it balanced, as pick does, and records
 //       it on the worker. Exit 3 when no harness is available.
-//   fleet-route wait <worker> [--timeout 10m] [--interval 5s] [--any] [--first-turn] [--json]
-//       Wait until the worker's turn ends (workmux status done or waiting). A worker that
-//       asks in plain text ends its turn as done, so every worker that shows done is read
+//   fleet-route wait <worker> [--timeout 10m] [--interval 5s] [--any] [--first-turn]
+//                    [--retry-rate-limit] [--backoff 90s] [--max-retries 5] [--json]
+//       Wait until the worker's turn ends (workmux status done, waiting or check). A worker
+//       that asks in plain text ends its turn as done, so every worker that shows done is read
 //       with `workmux capture` and treated as waiting when its last output (above the input
 //       box) asks the human something (a gate). agy reports no waiting status at all, so an
-//       agy worker still working at the timeout is checked the same way.
+//       agy worker still working at the timeout is checked the same way. Workmux status check
+//       is never treated as finished work: its detail (or capture) is classified as a transient
+//       rate limit (exit 7) or usage limit (exit 4). With --retry-rate-limit, wait backs off
+//       (--backoff, default 90s), sends "Continue where you left off.", and keeps waiting up
+//       to --max-retries (default 5) times.
 //       --first-turn (default timeout 3m) checks a fresh worker started.
 //       Exit 0 done, 2 waiting for the human, 4 usage limit, 5 timeout,
-//       6 agent gone or never started.
+//       6 agent gone or never started, 7 rate limited (transient).
 //   fleet-route send <worker> (<text> | --file f) [--timeout 10m] [--json]
 //       `workmux send --wait`, then the same checks and exit codes as wait.
 //   fleet-route sync [--json] [--dry-run]
 //       Mark or clear harnesses from usage limits: quota errors in live workers' terminal
-//       output (`workmux capture`) whose reset the error pins down ("resets in 2h10m", or a
-//       full "5 hour" window), and agy's own logs. A quota-like error with no reset is
-//       "suspected"; from 2+ workers on one harness within an hour it marks the harness
-//       (reset unknown). A later finished turn clears what sync marked; manual marks stay.
+//       output (`workmux capture`) or workmux check `detail` whose reset the error pins down
+//       ("resets in 2h10m", or a full "5 hour" window), and agy's own logs. Transient request
+//       rate-limit errors (HTTP 429, "Rate limit reached for requests", "too many requests",
+//       concurrency errors) never mark a harness and never count toward the circuit breaker.
+//       A quota-like error with no reset is "suspected"; from 2+ workers on one harness within
+//       an hour it marks the harness (reset unknown). A later finished turn clears what sync
+//       marked; manual marks stay.
 //   fleet-route usage [--json]
-//       Token totals per model over the last 5h and 7d, quota left per harness and pool
-//       (from toktop), and each harness's state.
+//       Token totals per model over the last 5h and 7d, live worker counts and concurrency
+//       caps, quota per harness and pool from toktop (used, % of window gone, pace, projected
+//       at reset, live-worker reservation), and state.
 //   fleet-route mark <harness[:pool]> exhausted [--until <ISO time with zone> | --for 2h] [--reason text]
 //   fleet-route mark <harness[:pool]> ok
 //       Record a quota error the harness reported. Pass --until or --for only with the
@@ -68,10 +82,11 @@
 // <worker> is the workmux worktree name, or <project>:<name> when names repeat across repos.
 //
 // Quota left comes from `toktop quota --json` (it asks `claude` /usage and `agy` /quota at
-// most every 5 min and caches the answer). A harness or pool whose quota window is used up
-// (`quota.block_at_used_pct` in fleet-models.json, default 100) is skipped until that
-// window resets; one at or past its `threshold` is picked but flagged. Stale, failed,
-// disabled or old readings are ignored, so without toktop routing works as before.
+// most every 5 min and caches the answer). A harness or pool whose real quota window reaches
+// `quota.block_at_used_pct` (default 100) is skipped until reset; one past its `threshold` or
+// with an unknown (`used_pct: null`) window is picked with a warning. Missing `window_seconds`,
+// `elapsed_pct` and `pace` fields are derived from the window name and `resets_at`. Stale,
+// failed, disabled or old readings are ignored, so without toktop routing works as before.
 // FLEET_ROUTE_TOKTOP=off turns it off, =offline reads toktop's cache only, or names the binary.
 //
 // State lives in ~/.local/state/dotagents/fleet-route.json (marks and workers); prompts and
@@ -95,7 +110,25 @@ const AGY_BRAIN_DIRS = [
 const STATE = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"),
   "dotagents", "fleet-route.json");
 const WINDOWS = { "5h": 5 * 3600e3, "7d": 7 * 86400e3 };
-const QUOTA = { source: "toktop", block_at_used_pct: 100, max_age_minutes: 30, ...(CONFIG.quota || {}) };
+const WINDOW_SECONDS = { five_hour: 5 * 3600, weekly: 7 * 86400 };
+const numOr = (v, fallback) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+const RAW_QUOTA = CONFIG.quota || {};
+const RAW_BALANCE = RAW_QUOTA.balance && typeof RAW_QUOTA.balance === "object" && !Array.isArray(RAW_QUOTA.balance)
+  ? RAW_QUOTA.balance : null;
+const QUOTA = {
+  source: "toktop",
+  block_at_used_pct: 100,
+  max_age_minutes: 30,
+  ...RAW_QUOTA,
+  reserve_pct_per_worker: Math.max(0, numOr(RAW_QUOTA.reserve_pct_per_worker, 5)),
+  elapsed_floor: typeof RAW_QUOTA.elapsed_floor === "number" && Number.isFinite(RAW_QUOTA.elapsed_floor) &&
+    RAW_QUOTA.elapsed_floor > 0 && RAW_QUOTA.elapsed_floor <= 1 ? RAW_QUOTA.elapsed_floor : 0.15,
+  balance: RAW_BALANCE ? {
+    soft_projected_pct: numOr(RAW_BALANCE.soft_projected_pct, 80),
+    min_advantage_pct: numOr(RAW_BALANCE.min_advantage_pct, 15),
+    tie_within_pct: Math.max(0, numOr(RAW_BALANCE.tie_within_pct, 5)),
+  } : null,
+};
 const WORKMUX = { capture_lines: 80, gate_lines: 12, ...(CONFIG.workmux || {}) };
 
 function die(msg, code = 1) {
@@ -140,7 +173,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--first-turn"].includes(a)) {
+    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--first-turn", "--retry-rate-limit"].includes(a)) {
       opts[a.slice(2)] = true;
     }
     else opts[a.slice(2)] = argv[++i];
@@ -361,12 +394,40 @@ function quotaKey(row) {
   return pool ? `${row.harness}:${pool}` : row.harness;
 }
 
+function parseQuotaRow(q, now, maxAge) {
+  const key = quotaKey(q);
+  const fetched = Date.parse(q.fetched_at);
+  const rawResets = q.resets_at ? Date.parse(q.resets_at) : null;
+  const resets = Number.isFinite(rawResets) ? rawResets : null;
+  const hasUsed = typeof q.used_pct === "number" && Number.isFinite(q.used_pct);
+  const isUnknown = q.used_pct === null;
+  if (!key || q.disabled || q.stale || q.error || (!hasUsed && !isUnknown)) return [];
+  if (!fetched || now - fetched > maxAge || (resets !== null && resets <= now)) return [];
+  const window_seconds = typeof q.window_seconds === "number" && Number.isFinite(q.window_seconds) && q.window_seconds > 0
+    ? q.window_seconds
+    : (WINDOW_SECONDS[q.window] ?? null);
+  const rawElapsed = typeof q.elapsed_pct === "number" && Number.isFinite(q.elapsed_pct)
+    ? q.elapsed_pct
+    : (window_seconds && resets !== null ? 100 * (1 - (resets - now) / (window_seconds * 1000)) : null);
+  const elapsed_pct = rawElapsed === null ? null : Math.min(100, Math.max(0, rawElapsed));
+  const pace = typeof q.pace === "number" && Number.isFinite(q.pace)
+    ? q.pace
+    : (hasUsed && elapsed_pct !== null && elapsed_pct >= 1 ? q.used_pct / elapsed_pct : null);
+  return [{
+    key,
+    group: q.group,
+    window: q.window,
+    window_seconds,
+    used_pct: hasUsed ? q.used_pct : null,
+    left_pct: hasUsed ? (typeof q.left_pct === "number" ? q.left_pct : 100 - q.used_pct) : null,
+    elapsed_pct,
+    pace,
+    resets_at: q.resets_at ?? null,
+    fetched_at: q.fetched_at,
+  }];
+}
+
 let quotaCache;
-/**
- * Quota left per harness/pool from `toktop quota --json`: { ok, why, rows }. Only rows
- * toktop vouches for are kept (fresh, not stale, no error, not disabled, with a percentage).
- * Read once per run.
- */
 function toktopQuota(now = Date.now()) {
   if (quotaCache) return quotaCache;
   const setting = process.env.FLEET_ROUTE_TOKTOP || "";
@@ -383,39 +444,103 @@ function toktopQuota(now = Date.now()) {
     return (quotaCache = { ok: false, why: "toktop quota printed no JSON", rows: [] });
   }
   const maxAge = QUOTA.max_age_minutes * 60e3;
-  const rows = (report.quotas || []).flatMap((q) => {
-    const key = quotaKey(q);
-    const fetched = Date.parse(q.fetched_at);
-    const resets = q.resets_at ? Date.parse(q.resets_at) : null;
-    if (!key || q.disabled || q.stale || q.error || typeof q.used_pct !== "number") return [];
-    if (!fetched || now - fetched > maxAge || (resets && resets <= now)) return [];
-    return [{ key, group: q.group, window: q.window, used_pct: q.used_pct, left_pct: q.left_pct, resets_at: q.resets_at, fetched_at: q.fetched_at }];
-  });
+  const rows = (report.quotas || []).flatMap((q) => parseQuotaRow(q, now, maxAge));
   return (quotaCache = { ok: true, why: null, rows });
 }
 
 const windowName = (w) => ({ five_hour: "5h", weekly: "weekly" })[w] || w;
 const quotaText = (q) => `toktop: ${windowName(q.window)} quota ${Math.round(q.used_pct)}% used${q.resets_at ? `, resets ${q.resets_at}` : ""}`;
+const unknownQuotaText = (q) => `toktop: ${windowName(q.window)} quota unknown`;
 
-/** What toktop says about one key: rows that block it, and rows past the harness threshold. */
-function quotaFor(key, threshold) {
-  const rows = toktopQuota().rows.filter((q) => q.key === key);
+function projectWindow(used, reserved, elapsedPct, elapsedFloor = QUOTA.elapsed_floor) {
+  if (typeof used !== "number" || !Number.isFinite(used)) return null;
+  const effective = used + reserved;
+  if (elapsedPct === null) return effective;
+  const e = Math.min(1, Math.max(0, elapsedPct / 100));
+  return effective + (effective / Math.max(e, elapsedFloor)) * (1 - e);
+}
+
+function addWorkerKeys(counts, w) {
+  for (const k of markKeys(w.harness, w.model)) counts[k] = (counts[k] || 0) + 1;
+}
+
+function liveWorkerCounts(state) {
+  const workers = Object.values(state.workers || {});
+  if (!workers.length) return {};
+  const agents = liveAgents();
+  if (!agents) return {};
+  const counts = {};
+  for (const w of workers) {
+    if (!w.harness || !CONFIG.harnesses[w.harness]) continue;
+    const a = agentFor(w, agents);
+    if (!a || (a.status !== "working" && a.status !== "waiting")) continue;
+    addWorkerKeys(counts, w);
+  }
+  return counts;
+}
+
+function quotaFor(key, threshold, liveCounts = {}) {
+  const live_workers = liveCounts[key] || 0;
+  const reserved_pct = live_workers * QUOTA.reserve_pct_per_worker;
+  const rows = toktopQuota().rows
+    .filter((q) => q.key === key)
+    .map((q) => ({
+      ...q,
+      live_workers,
+      reserved_pct,
+      projected_pct: projectWindow(q.used_pct, reserved_pct, q.elapsed_pct),
+    }));
+  const known = rows.filter((q) => typeof q.used_pct === "number");
+  const unknown = rows.filter((q) => q.used_pct === null);
   return {
     rows,
-    blocks: rows.filter((q) => q.used_pct >= QUOTA.block_at_used_pct).map(quotaText),
-    warnings: rows.filter((q) => q.used_pct < QUOTA.block_at_used_pct && q.used_pct >= threshold * 100).map(quotaText),
+    live_workers,
+    reserved_pct,
+    partial: unknown.length > 0,
+    unknown_windows: unknown.map((q) => q.window),
+    blocks: known.filter((q) => q.used_pct >= QUOTA.block_at_used_pct).map(quotaText),
+    warnings: [
+      ...known.filter((q) => q.used_pct < QUOTA.block_at_used_pct && q.used_pct >= threshold * 100).map(quotaText),
+      ...unknown.map(unknownQuotaText),
+    ],
   };
 }
 
-/** The fullest of the quota windows, or null without a reading. Any one full window stops
- * a harness, so the fullest is what's left, however soon the others reset. */
-const usedPct = (rows) => (rows.length ? Math.max(...rows.map((q) => q.used_pct)) : null);
+const usedPct = (rows) => {
+  const known = rows.filter((q) => typeof q.used_pct === "number");
+  return known.length ? Math.max(...known.map((q) => q.used_pct)) : null;
+};
 
-/** Per-harness availability: readiness, manual marks, toktop quota, and calibrated limits. */
+const projectedPct = (rows) => {
+  const known = rows.filter((q) => typeof q.projected_pct === "number");
+  return known.length ? Math.max(...known.map((q) => q.projected_pct)) : null;
+};
+
+function poolStatus(h, p, hq, state, threshold, liveCounts, now) {
+  const pm = state.marks?.[`${h}:${p}`];
+  const pq = quotaFor(`${h}:${p}`, threshold, liveCounts);
+  const reasons = [...(markActive(pm, now) ? [describeMark(pm)] : []), ...pq.blocks];
+  const combined = [...hq.rows, ...pq.rows];
+  const unknown_windows = combined.filter((q) => q.used_pct === null).map((q) => q.window);
+  return {
+    available: !reasons.length,
+    reasons,
+    quota: pq.rows,
+    used_pct: usedPct(combined),
+    projected_pct: projectedPct(combined),
+    live_workers: pq.live_workers,
+    reserved_pct: pq.reserved_pct,
+    partial: unknown_windows.length > 0,
+    unknown_windows,
+    warnings: pq.warnings,
+  };
+}
+
 function harnessStatus({ withUsage = true } = {}) {
   const now = Date.now();
   const ready = harnessReadiness();
   const state = readState();
+  const liveCounts = liveWorkerCounts(state);
   const usage = withUsage ? { "claude-code": claudeUsage(now), agy: agyUsage(now) } : {};
   const status = {};
   for (const [h, cfg] of Object.entries(CONFIG.harnesses)) {
@@ -428,21 +553,26 @@ function harnessStatus({ withUsage = true } = {}) {
       s.reasons.push(describeMark(mark));
     }
     const threshold = cfg.threshold ?? 0.8;
-    const hq = quotaFor(h, threshold);
+    const hq = quotaFor(h, threshold, liveCounts);
     if (hq.blocks.length) (s.available = false, s.reasons.push(...hq.blocks));
+    const cap = typeof cfg.max_concurrent === "number" && Number.isFinite(cfg.max_concurrent) && cfg.max_concurrent > 0
+      ? cfg.max_concurrent : null;
+    s.max_concurrent = cap;
+    if (cap !== null && hq.live_workers >= cap) {
+      s.available = false;
+      s.reasons.push(`at concurrency cap (${hq.live_workers}/${cap})`);
+    }
     s.quota = hq.rows;
     s.used_pct = usedPct(hq.rows);
+    s.projected_pct = projectedPct(hq.rows);
+    s.live_workers = hq.live_workers;
+    s.reserved_pct = hq.reserved_pct;
+    s.partial = hq.partial;
+    s.unknown_windows = hq.unknown_windows;
     s.warnings = hq.warnings;
     const pools = Object.keys(cfg.pools || {});
     if (pools.length) {
-      s.pools = {};
-      for (const p of pools) {
-        const pm = state.marks?.[`${h}:${p}`];
-        const pq = quotaFor(`${h}:${p}`, threshold);
-        const reasons = [...(markActive(pm, now) ? [describeMark(pm)] : []), ...pq.blocks];
-        const used_pct = usedPct([...hq.rows, ...pq.rows]);
-        s.pools[p] = { available: !reasons.length, reasons, quota: pq.rows, used_pct, warnings: pq.warnings };
-      }
+      s.pools = Object.fromEntries(pools.map((p) => [p, poolStatus(h, p, hq, state, threshold, liveCounts, now)]));
     }
     if (usage[h]) {
       s.usage = {};
@@ -499,41 +629,108 @@ function skipReason(c, status, skip) {
   return null;
 }
 
-/** How used a candidate's quota is (its pool's when it has one), or null without a reading. */
-function candidateUsed(c, status) {
-  const s = status[c.harness];
-  const pool = poolOf(c.harness, c.model);
-  return pool ? s.pools[pool].used_pct : s.used_pct;
+function resetTimeMs(q) {
+  if (!q?.resets_at) return null;
+  const ms = Date.parse(q.resets_at);
+  return Number.isFinite(ms) ? ms : null;
 }
 
-/**
- * The preferred candidate, unless it is past `quota.balance.soft_used_pct` and a later one
- * is at least `min_advantage_pct` points less used: then the first such one, with why.
- * A later candidate with no quota reading, or with `"balance": false`, is never taken.
- * Balancing is off unless both settings are numbers.
- */
+function drivingWindow(rows) {
+  const known = rows.filter((q) => typeof q.projected_pct === "number");
+  if (!known.length) return null;
+  return known.reduce((best, q) => {
+    if (q.projected_pct !== best.projected_pct) return q.projected_pct > best.projected_pct ? q : best;
+    const qReset = resetTimeMs(q) ?? Infinity;
+    const bReset = resetTimeMs(best) ?? Infinity;
+    return qReset < bReset ? q : best;
+  });
+}
+
+function candidateQuota(c, status) {
+  const s = status[c.harness];
+  const pool = poolOf(c.harness, c.model);
+  const rows = pool ? [...(s.quota || []), ...(s.pools?.[pool]?.quota || [])] : [...(s.quota || [])];
+  const driving = drivingWindow(rows);
+  const unknown_windows = rows.filter((q) => q.used_pct === null).map((q) => q.window);
+  const knownResets = rows.filter((q) => typeof q.used_pct === "number").map(resetTimeMs).filter((t) => t !== null);
+  const resetsAtMs = resetTimeMs(driving) ?? (knownResets.length ? Math.min(...knownResets) : null);
+  const live_workers = driving ? driving.live_workers : (pool ? s.pools[pool].live_workers : s.live_workers);
+  const reserved_pct = driving ? driving.reserved_pct : (pool ? s.pools[pool].reserved_pct : s.reserved_pct);
+  return {
+    pressure: driving ? driving.projected_pct : null,
+    driving,
+    resetsAtMs,
+    partial: unknown_windows.length > 0,
+    unknown_windows,
+    live_workers: live_workers || 0,
+    reserved_pct: reserved_pct || 0,
+  };
+}
+
+function formatWindowMetrics(q) {
+  if (q.used_pct === null) return "unknown";
+  const parts = [`${Math.round(q.used_pct)}% used`];
+  if (q.reserved_pct > 0) parts.push(`+${Math.round(q.reserved_pct)}% rsv (${q.live_workers}w)`);
+  if (q.elapsed_pct !== null) parts.push(`${Math.round(q.elapsed_pct)}% gone`);
+  if (q.pace !== null) parts.push(`${q.pace.toFixed(2)}x pace`);
+  if (q.projected_pct !== null) parts.push(`proj ${Math.round(q.projected_pct)}%`);
+  return parts.join(", ");
+}
+
+function summarizeSide(cand, info) {
+  const q = info.driving;
+  return {
+    harness: cand.harness,
+    model: cand.model,
+    window: q.window,
+    used_pct: q.used_pct,
+    elapsed_pct: q.elapsed_pct,
+    pace: q.pace,
+    live_workers: q.live_workers,
+    reserved_pct: q.reserved_pct,
+    projected_pct: q.projected_pct,
+    resets_at: q.resets_at,
+    ...(info.partial ? { partial: true, unknown_windows: info.unknown_windows } : {}),
+  };
+}
+
+function compareContenders(a, b) {
+  const ar = a.info.resetsAtMs ?? Infinity;
+  const br = b.info.resetsAtMs ?? Infinity;
+  if (ar !== br) return ar - br;
+  if (a.info.pressure !== b.info.pressure) return a.info.pressure - b.info.pressure;
+  return a.index - b.index;
+}
+
 function balance(allowed, status) {
   const [preferred, ...later] = allowed;
   const cfg = QUOTA.balance;
-  const configured = Number.isFinite(cfg?.soft_used_pct) && Number.isFinite(cfg?.min_advantage_pct);
-  const used = configured ? candidateUsed(preferred, status) : null;
-  if (used === null || used < cfg.soft_used_pct) return { pick: preferred };
-  const target = later.find((c) => {
-    const other = c.balance === false ? null : candidateUsed(c, status);
-    return other !== null && used - other >= cfg.min_advantage_pct;
-  });
-  if (!target) return { pick: preferred };
-  const other = candidateUsed(target, status);
-  const reason = `${preferred.harness} ${preferred.model} is ${Math.round(used)}% used (soft limit ${cfg.soft_used_pct}%); ` +
-    `${target.harness} ${target.model} is ${Math.round(other)}% used`;
-  const from = { harness: preferred.harness, model: preferred.model, used_pct: used };
-  return { pick: target, balanced: { from, reason } };
+  if (!cfg) return { pick: preferred };
+  const prefInfo = candidateQuota(preferred, status);
+  if (prefInfo.pressure === null || prefInfo.pressure < cfg.soft_projected_pct) return { pick: preferred };
+  const eligible = later
+    .map((c, index) => ({ c, index, info: c.balance === false ? null : candidateQuota(c, status) }))
+    .filter(({ info }) => {
+      if (!info || info.pressure === null) return false;
+      const needed = info.partial ? 2 * cfg.min_advantage_pct : cfg.min_advantage_pct;
+      return prefInfo.pressure - info.pressure >= needed;
+    });
+  if (!eligible.length) return { pick: preferred };
+  const minPressure = Math.min(...eligible.map((x) => x.info.pressure));
+  const contenders = eligible.filter((x) => x.info.pressure - minPressure <= cfg.tie_within_pct);
+  const winner = [...contenders].sort(compareContenders)[0];
+  const byPressure = [...contenders].sort((a, b) => (a.info.pressure - b.info.pressure) || (a.index - b.index))[0];
+  const tieBroken = contenders.length > 1 && winner.index !== byPressure.index;
+  const fromText = `${preferred.harness} ${preferred.model} (${windowName(prefInfo.driving.window)} ${formatWindowMetrics(prefInfo.driving)}; soft ${cfg.soft_projected_pct}%)`;
+  const toText = `${winner.c.harness} ${winner.c.model} (${windowName(winner.info.driving.window)} ${formatWindowMetrics(winner.info.driving)}${tieBroken ? ", resets sooner" : ""})`;
+  const balanced = {
+    from: summarizeSide(preferred, prefInfo),
+    to: summarizeSide(winner.c, winner.info),
+    reason: `${fromText} -> ${toText}`,
+  };
+  return { pick: winner.c, balanced };
 }
 
-/**
- * First available candidate for a role, balanced by quota left, or { choice: null }.
- * `tried` says why each unavailable candidate ahead of the choice was skipped.
- */
 function choose(target, skip = new Set()) {
   const bad = disallowed();
   if (bad.length) die(`fleet-models.json uses models outside "allowed": ${bad.join(", ")}`);
@@ -547,8 +744,15 @@ function choose(target, skip = new Set()) {
   if (!c) return { role, choice: null, tried };
   const pool = poolOf(c.harness, c.model);
   const s = status[c.harness];
+  const pickInfo = candidateQuota(c, status);
   const warnings = [...(s.warnings || []), ...(pool ? s.pools?.[pool]?.warnings || [] : [])];
-  const choice = { ...c, agentCmd: agentCommand(c), ...(warnings.length ? { warnings } : {}), ...(balanced ? { balanced } : {}) };
+  const choice = {
+    ...c,
+    agentCmd: agentCommand(c),
+    ...(pickInfo.reserved_pct ? { live_workers: pickInfo.live_workers, reserved_pct: pickInfo.reserved_pct } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    ...(balanced ? { balanced } : {}),
+  };
   return { role, choice, tried };
 }
 
@@ -567,6 +771,9 @@ function pick(target, opts) {
     else {
       console.log(`${role}: ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}`);
       printBalanced(choice.balanced);
+      if (!choice.balanced && choice.reserved_pct) {
+        console.log(`  reservation: +${Math.round(choice.reserved_pct)}% (${choice.live_workers} live worker${choice.live_workers === 1 ? "" : "s"})`);
+      }
       for (const w of choice.warnings || []) console.log(`  note: ${w}`);
       for (const t of tried) console.log(`  skipped ${t.harness} ${t.model}: ${t.skipped}`);
     }
@@ -677,7 +884,7 @@ function forgetWorker(w) {
 
 // ---------- quota signals ----------
 
-const QUOTA_HINT = /quota|rate.?limit|usage limit|hit your limit|out of credits|resource.?exhausted|\b429\b/i;
+const QUOTA_HINT = /quota|usage limit|hit your (usage |weekly |5[- ]?hour )?limit|(weekly|daily|monthly|plan) limit|out of credits|resource.?exhausted/i;
 // Marks that sync wrote itself: a later one replaces them and a later finished turn clears them.
 // Manual marks are never touched by sync.
 const AUTO_SOURCES = new Set(["capture", "agy-log", "breaker"]);
@@ -695,18 +902,27 @@ function textDuration(s) {
   return ms || null;
 }
 
-/**
- * What a quota error says about the reset, as { pool, until, reason } (until null when it
- * gives none), or null when the text isn't a quota error. The text is matched, never
- * stored or printed. Only resets the error itself pins down are used:
- *   - "Resets in 60h51m32s" (agy, and any harness that words it so): exact, from the turn time;
- *   - "Usage limit reached for 5 hour. Your limit will reset at <time without zone>"
- *     (opencode on z.ai): the wall time has no zone, so the window's end (turn time + 5h)
- *     is used. The reset can't be later than that, so nothing is guessed.
- */
-function quotaFromText(harness, text, atMs, model = null) {
+const STATED_RESET_RE = /resets?\s+(?:at|by|on)?\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)/i;
+
+function isStatedResetPast(text, now = Date.now()) {
+  const m = String(text || "").match(STATED_RESET_RE);
+  if (!m) return false;
+  const raw = m[1];
+  if (/[Zz]|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    const normalized = raw.replace(" ", "T").replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+    const ms = Date.parse(normalized);
+    return Number.isFinite(ms) && ms <= now;
+  }
+  const asUtc = Date.parse(`${raw.replace(" ", "T")}Z`);
+  if (!Number.isFinite(asUtc)) return false;
+  const maxEastHours = Math.max(8, -new Date(now).getTimezoneOffset() / 60);
+  return asUtc - maxEastHours * 3600e3 <= now;
+}
+
+function quotaFromText(harness, text, atMs, model = null, now = Date.now()) {
   const t = String(text || "");
   if (!QUOTA_HINT.test(t)) return null;
+  if (isStatedResetPast(t, now)) return null;
   let pool = null;
   if (harness === "agy") {
     if (/Individual quota reached/i.test(t)) pool = "gemini";
@@ -715,10 +931,15 @@ function quotaFromText(harness, text, atMs, model = null) {
   if (!pool && model) pool = poolOf(harness, model);
   const rel = t.match(/resets? in\s*((?:\d+\s*[dhms]\s*)+)/i);
   const relMs = rel && textDuration(rel[1]);
-  if (relMs) return { pool, until: new Date(atMs + relMs).toISOString(), reason: `quota error: resets in ${rel[1].trim()}` };
+  if (relMs) {
+    if (atMs + relMs <= now) return null;
+    return { pool, until: new Date(atMs + relMs).toISOString(), reason: `quota error: resets in ${rel[1].trim()}` };
+  }
   const win = t.match(/usage limit reached for (\d+)\s*hours?/i);
   if (win) {
-    return { pool, until: new Date(atMs + Number(win[1]) * 3600e3).toISOString(),
+    const endMs = atMs + Number(win[1]) * 3600e3;
+    if (endMs <= now) return null;
+    return { pool, until: new Date(endMs).toISOString(),
       reason: `${win[1]}h usage window full; its reset time names no zone, so marked until the window's latest end` };
   }
   return { pool, until: null, reason: "quota-like error with no reset time" };
@@ -822,35 +1043,59 @@ function breakerFindings(suspected, now = Date.now()) {
     });
 }
 
-/** The output lines that report a quota error (stricter than QUOTA_HINT, since a worker's
- * output can talk about quotas). */
 const QUOTA_LINE = (WORKMUX.quota_patterns || []).map((p) => new RegExp(p, "i"));
+const STRONG_QUOTA_LINE = (WORKMUX.quota_patterns || []).filter((p) => p !== "resource.?exhausted").map((p) => new RegExp(p, "i"));
+const RATE_LIMIT_LINE = (WORKMUX.rate_limit_patterns || []).map((p) => new RegExp(p, "i"));
+const RETRY_PROMPT = "Continue where you left off.";
+const TURN_PROMPT = /^\s*[❯>]\s+\S/;
 
-/**
- * What a worker's terminal says about its harness's quota: a quota finding (with the reset
- * the error pins down), "suspected" (no reset), "ok" for a finished turn, or null. Only the
- * last lines that read like a quota error are matched; text is never stored or printed.
- */
+function recentLines(text) {
+  const above = aboveInputBox(String(text || "").split("\n"));
+  const idx = above.findLastIndex((l) => l.includes(RETRY_PROMPT) || TURN_PROMPT.test(l));
+  const turn = idx >= 0 ? above.slice(idx + 1) : above;
+  return turn.map((l) => l.trim()).filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.quota_lines);
+}
+
+function matchErrorLines(text, patterns) {
+  return recentLines(text).filter((l) => patterns.some((re) => re.test(l))).join("\n");
+}
+
+function classifyText(harness, text, atMs, model = null) {
+  const quotaErrors = matchErrorLines(text, QUOTA_LINE);
+  if (quotaErrors) {
+    const strongQuota = STRONG_QUOTA_LINE.some((re) => re.test(quotaErrors));
+    const rateErrors = !strongQuota ? matchErrorLines(quotaErrors, RATE_LIMIT_LINE) : "";
+    if (rateErrors) return { kind: "rate-limit" };
+    const q = quotaFromText(harness, quotaErrors, atMs, model);
+    if (q?.until) return { kind: "quota", pool: q.pool, until: q.until, reason: q.reason, source: "capture" };
+    if (q) return { kind: "suspected", pool: q.pool };
+    return null;
+  }
+  if (matchErrorLines(text, RATE_LIMIT_LINE)) return { kind: "rate-limit" };
+  return null;
+}
+
 function classifyWorker(w, agent, text) {
   const atMs = agentAt(agent) || Date.now();
   const at = new Date(atMs).toISOString();
-  const errors = String(text || "").split("\n").slice(-WORKMUX.quota_lines)
-    .filter((l) => QUOTA_LINE.some((re) => re.test(l))).join("\n");
-  const q = errors ? quotaFromText(w.harness, errors, atMs, w.model) : null;
-  if (q?.until) return { kind: "quota", at, pool: q.pool, until: q.until, reason: q.reason, source: "capture" };
-  if (q) return { kind: "suspected", at, pool: q.pool };
+  const detail = agent?.detail ? String(agent.detail) : "";
+  const fromDetail = detail ? classifyText(w.harness, detail, atMs, w.model) : null;
+  if (fromDetail?.kind === "rate-limit" || fromDetail?.kind === "quota") return { ...fromDetail, at };
+  const fromCapture = text ? classifyText(w.harness, text, atMs, w.model) : null;
+  if (fromCapture?.kind === "quota") return { ...fromCapture, at };
+  if (fromDetail?.kind === "suspected") return { ...fromDetail, at };
+  if (fromCapture) return { ...fromCapture, at };
+  if (agent?.status === "check") return { kind: "suspected", at, pool: w.model ? poolOf(w.harness, w.model) : null };
   if (agent?.status === "done") return { kind: "ok", at, pool: w.model ? poolOf(w.harness, w.model) : null };
   return null;
 }
 
-/** Writes a worker's quota finding to the marks. */
 function recordFinding(w, f) {
   const state = readState();
   state.marks ||= {};
   if (applyFinding(state, { ...f, harness: w.harness, session: targetOf(w) })) writeState(state);
 }
 
-/** Mark or clear harnesses from live workers' output and agy's logs. */
 function sync({ dryRun = false, quiet = false, json = false } = {}) {
   const agents = liveAgents();
   const result = { ok: !!agents, changes: [], suspected: [], scanned: 0 };
@@ -864,7 +1109,7 @@ function sync({ dryRun = false, quiet = false, json = false } = {}) {
     const w = known[`${a.project}:${a.worktree}`] || { name: a.worktree, project: a.project, harness, model: null };
     result.scanned++;
     const f = classifyWorker(w, a, capture(w));
-    if (!f) continue;
+    if (!f || f.kind === "rate-limit") continue;
     (f.kind === "suspected" ? suspected : findings).push({ ...f, harness: w.harness, session: targetOf(w) });
   }
   if (CONFIG.harnesses.agy) findings.push(...agyLogFindings());
@@ -897,6 +1142,27 @@ function fmt(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n);
 }
 
+function printQuotaLines(rows, indent) {
+  for (const q of rows) {
+    const win = windowName(q.window).padEnd(6);
+    if (q.used_pct === null) {
+      console.log(`${indent}quota ${win} unknown`);
+      continue;
+    }
+    const reset = q.resets_at ? `, resets ${q.resets_at}` : "";
+    console.log(`${indent}quota ${win} ${formatWindowMetrics(q)}${reset}`);
+  }
+}
+
+function quotaSummaryTag(s, showReserve = true) {
+  const parts = [];
+  if (s.used_pct !== null) parts.push(`${Math.round(s.used_pct)}% used`);
+  if (s.projected_pct !== null) parts.push(`proj ${Math.round(s.projected_pct)}%`);
+  if (showReserve && s.reserved_pct > 0) parts.push(`+${Math.round(s.reserved_pct)}% rsv (${s.live_workers}w)`);
+  if (s.partial) parts.push(`partial: ${s.unknown_windows.map(windowName).join(", ")} unknown`);
+  return parts.length ? `, ${parts.join(", ")}` : "";
+}
+
 function usageReport(json) {
   const status = harnessStatus();
   if (json) {
@@ -905,18 +1171,16 @@ function usageReport(json) {
   }
   const tq = toktopQuota();
   if (!tq.ok) console.log(`quota left: not read (${tq.why}); routing uses marks only. Install toktop to see it.`);
-  const quotaLines = (rows, indent) => {
-    for (const q of rows) {
-      console.log(`${indent}quota ${windowName(q.window).padEnd(6)} ${String(Math.round(q.used_pct)).padStart(3)}% used${q.resets_at ? `, resets ${q.resets_at}` : ""}`);
-    }
-  };
-  const used = (pct) => (pct === null ? "" : `, ${Math.round(pct)}% used`);
   for (const s of Object.values(status)) {
-    console.log(`${s.harness}: ${s.available ? "available" : "unavailable"}${used(s.used_pct)}${s.reasons.length ? ` (${s.reasons.join("; ")})` : ""}`);
-    quotaLines(s.quota || [], "  ");
+    const showHarnessReserve = !s.pools || (s.quota || []).length > 0;
+    const workersTag = s.max_concurrent !== null
+      ? `, ${s.live_workers}/${s.max_concurrent} workers`
+      : (s.live_workers > 0 ? `, ${s.live_workers} workers` : "");
+    console.log(`${s.harness}: ${s.available ? "available" : "unavailable"}${workersTag}${quotaSummaryTag(s, showHarnessReserve)}${s.reasons.length ? ` (${s.reasons.join("; ")})` : ""}`);
+    printQuotaLines(s.quota || [], "  ");
     for (const [p, ps] of Object.entries(s.pools || {})) {
-      console.log(`  pool ${p}: ${ps.available ? "available" : "unavailable"}${used(ps.used_pct)}${ps.reasons.length ? ` (${ps.reasons.join("; ")})` : ""}`);
-      quotaLines(ps.quota || [], "    ");
+      console.log(`  pool ${p}: ${ps.available ? "available" : "unavailable"}${quotaSummaryTag(ps)}${ps.reasons.length ? ` (${ps.reasons.join("; ")})` : ""}`);
+      printQuotaLines(ps.quota || [], "    ");
     }
     if (!s.windows) {
       if (s.harness === "agy") console.log("  no usage CLI; tracked with `fleet-route mark agy exhausted` when it reports a quota error");
@@ -1123,19 +1387,24 @@ function spawnCmd(target, branch, opts) {
 // ---------- wait / send ----------
 
 function sleep(ms) {
+  if (ms <= 0) return;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 const handoffHint = (w) => `hand off with \`fleet-route handoff ${targetOf(w)}\``;
 
-/**
- * The outcome for a worker whose turn ended, or that stopped: { outcome, code }. Quota
- * errors in its output are marked. "done" is not trusted: when the worker's last output asks
- * the human something, it counts as waiting.
- */
+let checkStatusSupported;
+function supportsCheckStatus() {
+  checkStatusSupported ??= /\bcheck\b/.test(workmux(["send", "--help"]).out);
+  return checkStatusSupported;
+}
+
 function settle(w, agent) {
   const text = capture(w);
   const f = classifyWorker(w, agent, text);
+  if (f?.kind === "rate-limit") {
+    return { outcome: "rate limited (transient); retry after backoff or re-run with --retry-rate-limit", code: 7 };
+  }
   if (f?.kind === "quota") {
     recordFinding(w, f);
     return { outcome: `usage limit, resets by ${f.until}; ${handoffHint(w)}`, code: 4 };
@@ -1155,34 +1424,27 @@ function settle(w, agent) {
   return { outcome: "done; read its output before acting", code: 0 };
 }
 
-function report(w, { outcome, code }, start, opts) {
+function report(w, { outcome, code }, start, opts, retries = 0) {
   const agent = agentFor(w, liveAgents());
-  const r = { worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
-    waitedSeconds: Math.round((Date.now() - start) / 1000) };
+  const r = {
+    worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
+    waitedSeconds: Math.round((Date.now() - start) / 1000),
+    ...(retries ? { retries } : {}),
+  };
   if (opts.json) console.log(JSON.stringify(r, null, 2));
-  else console.log(`${r.worker}: ${outcome} (status ${r.status}, waited ${r.waitedSeconds}s)`);
+  else console.log(`${r.worker}: ${outcome} (status ${r.status}, waited ${r.waitedSeconds}s${retries ? `, ${retries} ${retries === 1 ? "retry" : "retries"}` : ""})`);
   process.exit(code);
 }
 
-/** On a timeout: agy has no waiting status, so a question in its output still counts as one. */
 function timedOut(w, agent) {
+  if (agent?.status === "check") return settle(w, agent);
   if (w.harness === "agy" && agent?.status === "working" && asksHuman(capture(w))) {
     return { outcome: `agy still shows working, but its output asks the human something (a permission or a question): read \`workmux capture ${targetOf(w)}\``, code: 2 };
   }
   return { outcome: "timed out; still working", code: 5 };
 }
 
-/**
- * Wait, bounded, for a worker's turn to end. By default it settles only on a turn that
- * ends after the wait started (or once it has seen the worker working), so it doesn't
- * return at once right after a send; --any accepts a worker that is already idle.
- */
-function waitFor(sel, opts) {
-  const w = resolveWorker(sel);
-  const firstTurn = !!opts["first-turn"];
-  const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
-  const interval = Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
-  const start = Date.now();
+function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
   const polls = Math.ceil(timeout / interval) + 1;
   let seen = false;
   let sawWorking = false;
@@ -1194,21 +1456,70 @@ function waitFor(sel, opts) {
     agent = agentFor(w, agents);
     if (agent) seen = true;
     if (agent?.status === "working") sawWorking = true;
-    const fresh = (agentAt(agent) || 0) >= start;
-    if (agent && (firstTurn || (agent.status !== "working" && (opts.any || sawWorking || fresh)))) report(w, settle(w, agent), start, opts);
-    if (!agent && seen) report(w, settle(w, null), start, opts);
+    const at = agentAt(agent) || 0;
+    const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
+    if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
+      return { ...settle(w, agent), agent };
+    }
+    if (!agent && seen) return { ...settle(w, null), agent: null };
   }
   if (firstTurn && !seen) {
     const s = settle(w, null);
-    report(w, s.code === 4 ? s : {
+    return s.code === 4 || s.code === 7 ? { ...s, agent: null } : {
       outcome: `never reported a status: look at its window (\`workmux dashboard\`; a folder-trust dialog stops it here) and check that status hooks are installed (\`workmux setup --hooks\`); release the claim and ${handoffHint(w)}`,
       code: 6,
-    }, start, opts);
+      agent: null,
+    };
   }
-  report(w, timedOut(w, agent), start, opts);
+  return { ...timedOut(w, agent), agent };
 }
 
-/** `workmux send --wait` exit codes (see `workmux send --help`) to outcomes. */
+function sendContinue(w) {
+  const r = workmux(["send", targetOf(w), "--", RETRY_PROMPT]);
+  if (r.code === 0) return null;
+  if (r.code === 3) {
+    return { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
+  }
+  if (r.code === 5 || r.code === 7) return settle(w, null);
+  return { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 };
+}
+
+function waitFor(sel, opts) {
+  const w = resolveWorker(sel);
+  const firstTurn = !!opts["first-turn"];
+  const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
+  const interval = Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
+  const retryRateLimit = !!opts["retry-rate-limit"];
+  const backoffMs = retryRateLimit ? parseDuration(opts.backoff || "90s", "--backoff") : 0;
+  const maxRetries = opts["max-retries"] !== undefined ? Number(opts["max-retries"]) : 5;
+  if (retryRateLimit && (!Number.isInteger(maxRetries) || maxRetries < 0)) {
+    die("--max-retries must be a non-negative integer");
+  }
+  const overallStart = Date.now();
+  const attempts = retryRateLimit ? maxRetries + 1 : 1;
+  let attemptStart = overallStart;
+  let prevAt = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const res = pollTurn(w, {
+      start: attemptStart,
+      prevAt,
+      timeout,
+      interval,
+      firstTurn: firstTurn && attempt === 0,
+      any: attempt === 0 ? !!opts.any : false,
+    });
+    if (!retryRateLimit || res.code !== 7) report(w, res, overallStart, opts, attempt);
+    if (attempt >= maxRetries) {
+      report(w, { outcome: `rate limited (transient); gave up after ${maxRetries} ${maxRetries === 1 ? "retry" : "retries"}`, code: 7 }, overallStart, opts, attempt);
+    }
+    prevAt = agentAt(res.agent) || 0;
+    sleep(backoffMs);
+    const sendErr = sendContinue(w);
+    if (sendErr) report(w, sendErr, overallStart, opts, attempt + 1);
+    attemptStart = Math.floor(Date.now() / 1000) * 1000;
+  }
+}
+
 const SEND_EXITS = {
   0: (w) => settle(w, agentFor(w, liveAgents())),
   3: (w) => ({ outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 }),
@@ -1222,7 +1533,8 @@ function sendCmd(sel, text, opts) {
   if (!text && !opts.file) die("send needs text or --file");
   const secs = Math.round(Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3) / 1000);
   const start = Date.now();
-  const r = workmux(["send", targetOf(w), "--wait", "--until", "done,waiting", "--timeout", String(secs),
+  const until = supportsCheckStatus() ? "done,waiting,check" : "done,waiting";
+  const r = workmux(["send", targetOf(w), "--wait", "--until", until, "--timeout", String(secs),
     ...(opts.file ? ["--file", opts.file] : ["--", text])], { timeout: (secs + 60) * 1000 });
   const handle = SEND_EXITS[r.code];
   report(w, handle ? handle(w) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, start, opts);
@@ -1307,8 +1619,9 @@ function planHandoff(sel, opts) {
   const why = finding?.kind === "quota"
     ? `${w.harness} hit its quota (resets by ${finding.until})`
     : finding?.kind === "suspected" ? `${w.harness} showed a quota-like error with no reset time`
-      : opts.reason ? `${w.harness} ${opts.reason}`
-        : `${w.harness} stopped (${agent ? `status ${agent.status}` : "its agent is gone"}); check \`fleet-route usage\` for why`;
+      : finding?.kind === "rate-limit" ? `${w.harness} hit a transient rate limit`
+        : opts.reason ? `${w.harness} ${opts.reason}`
+          : `${w.harness} stopped (${agent ? `status ${agent.status}` : "its agent is gone"}); check \`fleet-route usage\` for why`;
   const lines = [
     "## Handoff",
     `You continue the work of worker ${targetOf(w)}, which ran on ${w.harness}${w.model ? ` ${w.model}` : ""}. It stopped because ${why}.`,
@@ -1640,15 +1953,16 @@ function cleanup(opts) {
     const nonPersonal = Boolean(slug && !isPersonalSlug(slug));
     const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && wt.branch && pr.headRefName && pr.headRefName !== wt.branch);
 
+    const stoppedForCheck = agent?.status === "check";
     let reason = null;
     let resumeCommand = null;
     if (reviewer) {
       if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) reason = `reviewer-pr-${pr.state.toLowerCase()}`;
-      else if (idlePastThreshold) reason = "reviewer-idle";
+      else if (idlePastThreshold && !stoppedForCheck) reason = "reviewer-idle";
     } else if (pr && pr.state === "OPEN") {
-      if (prOwnedByOtherBranch && idlePastThreshold) {
+      if (prOwnedByOtherBranch && idlePastThreshold && !stoppedForCheck) {
         reason = "pr-superseded";
-      } else if (!prOwnedByOtherBranch && nonPersonal && prReviewerPassed(pr) && prCiGreen(pr)) {
+      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && prReviewerPassed(pr) && prCiGreen(pr)) {
         reason = "pr-ready-for-merge";
         resumeCommand = `fleet-route spawn developer --pr ${pr.number} --repo ${shq(w.repo)} --prompt "<follow-up>"`;
       }
@@ -1656,7 +1970,7 @@ function cleanup(opts) {
       reason = pr.state === "MERGED" ? "pr-merged" : "pr-closed";
     } else if (!pr) {
       if (commitsAhead === 0 && !agent && !workerWindowOpen(w)) reason = "dead-spawn";
-      else if (idlePastThreshold) reason = commitsAhead === 0 ? "idle-finished" : "idle-pushed";
+      else if (idlePastThreshold && !stoppedForCheck) reason = commitsAhead === 0 ? "idle-finished" : "idle-pushed";
     }
     if (!reason) continue;
 

@@ -1,22 +1,38 @@
 {
-  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits wins. Top-level roles use flagship models tiered by effort (`plan` at high, `developer`/`review` at medium, `scout` at low), while core agents inherit the session model everywhere and mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models (`flash_lite` tier -> `gemini-3.5-flash-lite` in agy, `sonnet` in Claude Code, `zai-coding-plan/glm-5.3-flash` in OpenCode) defined in their agent frontmatter. GitHub Copilot is the backup when claude-code and agy are unavailable or marked exhausted; opencode is the final fallback. Each harness names its CLI (`command`, also its workmux agent kind) and the flags that set the model and effort, which `fleet-route pick --agent-cmd` and `fleet-route spawn` pass to `workmux add -a`; `trust_file` is where a harness that asks to trust each new folder keeps its trusted list (agy's `trustedWorkspaces`), which `spawn` adds the worktree to. Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available). `pools` splits a harness into model families with separate quotas (agy's Gemini and Claude models): mark one with `fleet-route mark agy:gemini exhausted` and the other stays routable. `quota` reads quota left from `toktop quota --json`: a harness or pool whose window is at `block_at_used_pct` is skipped until that window resets, and one past its `threshold` is picked but flagged; readings older than `max_age_minutes` are ignored. `quota.balance` keeps the candidate order until the first available candidate is `soft_used_pct` used (its fullest window, 5h or weekly), then takes the first later one that is at least `min_advantage_pct` points less used; candidates with no reading, or marked `\"balance\": false` (fallbacks: Copilot, OpenCode), are never taken that way. Remove `quota.balance`, or either of its two settings, to always take the first available.",
+  "$comment": "Read by bin/fleet-route. For each role, candidates are tried in order; the first whose harness is installed, signed in and under its limits and `max_concurrent` cap wins. Top-level roles use flagship models tiered by effort (`plan` at high, `developer`/`review` at medium, `scout` at low), while core agents inherit the session model everywhere and mechanical/read-only subagents (`comment-sicko`, `e2e`, `review-verifier`, `product-explorer`) use lighter models (`flash_lite` tier -> `gemini-3.5-flash-lite` in agy, `sonnet` in Claude Code, `zai-coding-plan/glm-5.3-flash` in OpenCode) defined in their agent frontmatter. GitHub Copilot is the backup when claude-code and agy are unavailable or marked exhausted; opencode is the final fallback. Each harness names its CLI (`command`, also its workmux agent kind), `max_concurrent` cap (live working/waiting fleet-route workers) and the flags that set the model and effort, which `fleet-route pick --agent-cmd` and `fleet-route spawn` pass to `workmux add -a`; `trust_file` is where a harness that asks to trust each new folder keeps its trusted list (agy's `trustedWorkspaces`), which `spawn` adds the worktree to. Set claude-code limits after comparing `fleet-route usage` with /usage in Claude Code; null means not calibrated (treated as available). `pools` splits a harness into model families with separate quotas (agy's Gemini and Claude models): mark one with `fleet-route mark agy:gemini exhausted` and the other stays routable. `quota` reads quota left from `toktop quota --json`: a harness or pool whose window is at `block_at_used_pct` (on real readings) is skipped until that window resets, and one past its `threshold` is picked but flagged; readings older than `max_age_minutes` are ignored. For projection, `reserve_pct_per_worker` is added per live working/waiting fleet-route worker before projecting to reset with `elapsed_floor` bounding early-window noise. `quota.balance` keeps the candidate order until the preferred candidate's max projected usage reaches `soft_projected_pct`, then picks the later candidate with the lowest projected usage at least `min_advantage_pct` lower (2x when the target has an unknown window), breaking ties within `tie_within_pct` toward the soonest reset; candidates with no reading, or marked `\"balance\": false` (fallbacks: Copilot, OpenCode), are never taken that way. Remove `quota.balance` to disable balancing; missing keys fall back to defaults.",
   "quota": {
     "source": "toktop",
     "block_at_used_pct": 80,
     "max_age_minutes": 30,
-    "balance": { "soft_used_pct": 60, "min_advantage_pct": 15 }
+    "reserve_pct_per_worker": 5,
+    "elapsed_floor": 0.15,
+    "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 }
   },
   "cleanup": {
     "idle_hours": 24
   },
   "workmux": {
-    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), and how it reads workers' terminal output (`workmux capture`): `quota_lines` and `quota_patterns` find quota errors in the last lines; `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read.",
+    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), and how it reads workers' terminal output (`workmux capture`): `quota_lines`, `quota_patterns` and `rate_limit_patterns` distinguish quota errors (window/plan/credit exhaustion) from transient request-rate errors (429, concurrency, rate limit reached for requests); `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read.",
     "add_timeout_seconds": 300,
     "dry_run_timeout_seconds": 60,
     "command_timeout_seconds": 30,
     "capture_lines": 80,
-    "quota_lines": 30,
-    "quota_patterns": ["hit your (usage )?limit", "usage limit reached", "quota (reached|exceeded)", "resource.?exhausted", "rate limit(ed)? (reached|exceeded)", "out of credits"],
+    "quota_lines": 12,
+    "quota_patterns": [
+      "hit your (usage |weekly |5[- ]?hour )?limit",
+      "(usage|weekly|daily|monthly|plan) limit(ed)? (reached|exceeded)",
+      "quota (reached|exceeded)",
+      "resource.?exhausted",
+      "out of credits"
+    ],
+    "rate_limit_patterns": [
+      "rate.?limit(ed)?\\s*(reached|exceeded|error|for requests)",
+      "\\brate.?limited\\b",
+      "too many requests",
+      "\\b(http|status|code|error)\\s*:?\\s*429\\b",
+      "\\b429\\b.{0,40}\\b(rate|too many|requests|concurrency|limit)",
+      "\\b(concurrency\\s+(limit|reached|exceeded|error|throttl)|exceeded\\s+concurrency|high\\s+concurrency|too\\s+many\\s+concurrent|error\\b.*\\bconcurrency)\\b"
+    ],
     "gate_lines": 12,
     "gate_patterns": [
       "\\?\\s*$",
@@ -46,6 +62,7 @@
       "command": "claude",
       "model_flag": "--model",
       "effort_flag": "--effort",
+      "max_concurrent": 3,
       "limits": {
         "5h": { "output_tokens": null },
         "7d": { "output_tokens": null }
@@ -56,6 +73,7 @@
       "command": "agy",
       "model_flag": "--model",
       "effort_flag": "--effort",
+      "max_concurrent": 3,
       "trust_file": "~/.gemini/antigravity-cli/settings.json",
       "limits": {},
       "threshold": 0.7,
@@ -68,6 +86,7 @@
       "command": "copilot",
       "model_flag": "--model",
       "effort_flag": "--reasoning-effort",
+      "max_concurrent": 2,
       "limits": {},
       "threshold": 0.7
     },
@@ -75,6 +94,7 @@
       "command": "opencode",
       "model_flag": "--model",
       "effort_flag": null,
+      "max_concurrent": 2,
       "limits": {},
       "threshold": 0.7
     }

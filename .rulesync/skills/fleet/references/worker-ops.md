@@ -68,31 +68,60 @@ created, reviewer passed, CI green, clean) or abandoned.
 
 `spawn` and `handoff` pass `--label "<agent> · <model>/<effort>"` (e.g. `developer · sonnet/medium`; no `/effort` when there is none) to `workmux add`, so the dashboard shows who runs there. Support is detected once per run from `workmux add --help`; older workmux gets no flag.
 
-## Balancing by quota left (`quota.balance`)
+## Balancing by pace and live workers (`quota.balance`)
 
-`pick`, `spawn` and `handoff` keep the candidate order until the first available
-candidate is `soft_used_pct` (60) used. Then they take the first later candidate that is
-at least `min_advantage_pct` (15) points less used, and each command says so (`balanced:`,
-or `balanced.from` and `balanced.reason` in `--json`; `spawn` also records it on the
-worker). "Used" is the fullest of a harness's
-or pool's toktop windows (5h, weekly), shown by `fleet-route usage`.
+`pick`, `spawn` and `handoff` project each toktop window to reset instead of comparing raw
+percentages: with elapsed share `e = elapsed_pct / 100` (derived from `window_seconds` and
+`resets_at` when toktop omits it), `projected_pct = used + (used / max(e, elapsed_floor)) * (1 - e)`,
+where `quota.elapsed_floor` (default `0.15`) keeps early-window noise from exploding. Before
+projecting, each live `working`/`waiting` fleet-route worker in workmux adds
+`quota.reserve_pct_per_worker` (default `5`) to every window of its harness/pool so bursts
+spread across harnesses; the hard `block_at_used_pct` (80%) still checks real readings only.
 
-Never taken this way: a candidate with no quota reading, or marked `"balance": false` in
-`fleet-models.json` (the Copilot and OpenCode fallbacks, so a role never drops to a much
-weaker model just to even out quota). Both are still used when everything above them is
-blocked. `block_at_used_pct` always applies. Remove `quota.balance` to turn it off; it is
-also off when either of its two settings is missing or not a number.
+A candidate's pressure is the max `projected_pct` over its windows (pool + harness). The
+preferred candidate stays unless its pressure reaches `quota.balance.soft_projected_pct`
+(default `80`). Then `fleet-route` picks the later candidate with the lowest pressure that is
+at least `min_advantage_pct` (default `15`) below the preferred one; among contenders within
+`tie_within_pct` (default `5`) points of the lowest, it prefers the one whose driving window
+resets soonest ("use it or lose it"). Each command prints the reason (`balanced:` with used,
+reservation, % gone, pace and projected at reset; `balanced.from`, `balanced.to` and
+`balanced.reason` in `--json`; `spawn` also records it on the worker). `fleet-route usage`
+shows the same per-window breakdown.
 
-## Quota marks (`fleet-route sync`)
+Unknown windows (`used_pct: null`, not `disabled`) mark a candidate **partial**: it can still
+be picked in order, balancing only moves *to* it when its advantage is at least
+`2 × min_advantage_pct`, and picking it carries a warning naming the unknown window. Never
+targeted by balancing: a candidate with no known window reading, or marked `"balance": false`
+in `fleet-models.json` (the Copilot and OpenCode fallbacks). Both are still used when
+everything above them is blocked. Remove `quota.balance` to turn balancing off; missing keys
+inside `quota` or `quota.balance` fall back to defaults.
+
+Each harness also sets `max_concurrent` (defaults: `claude-code` 3, `agy` 3, `copilot` 2,
+`opencode` 2). Live `working`/`waiting` fleet-route workers count against their harness's
+cap; `pick`/`spawn` skips capped harnesses with `at concurrency cap (n/n)` and exits 3 when
+none remain. `fleet-route usage` shows `live/cap workers` per harness.
+
+## Quota marks, rate limits and `check` status (`fleet-route sync`, `wait`)
 
 `fleet-route pick` runs `fleet-route sync` first, which marks exhausted harnesses from:
 
-- quota errors in the last lines of live workers' output (`workmux capture`, matched
-  against `workmux.quota_patterns` in `fleet-models.json`) when the error pins the reset
-  down ("Resets in 2h10m", or OpenCode/z.ai's "Usage limit reached for 5 hour", marked
-  until that window's end because its reset time names no zone);
+- quota errors in live workers' terminal output (`workmux capture`) or workmux `check`
+  status `detail` (matched against `workmux.quota_patterns` in `fleet-models.json`) when
+  the error pins the reset down ("Resets in 2h10m", or OpenCode/z.ai's "Usage limit reached
+  for 5 hour", marked until that window's end because its reset time names no zone);
 - agy's own logs (`~/.gemini/antigravity-cli/log`), since agy can stall instead of
   ending its turn.
+
+Transient request rate limits (`workmux.rate_limit_patterns`: `"Rate limit reached for
+requests"`, HTTP 429, `"too many requests"`, concurrency errors) are **not** quota errors:
+they never mark a harness and never count toward the circuit breaker. `fleet-route wait`
+exits `7` for them, and `--retry-rate-limit [--backoff 90s] [--max-retries 5]` sleeps the
+backoff, sends `"Continue where you left off."`, and keeps waiting.
+
+Workmux's `check` status (stopped on a quota or rate limit, with optional `detail`) is never
+treated as finished work by `wait`, `sync`, `cleanup` or `handoff`: its `detail` (falling
+back to `workmux capture`) classifies transient rate limits (exit 7) vs. usage limits
+(exit 4; unclassified `check` counts as suspected usage limit, never `done`).
 
 Quota-like errors with no reset from 2+ workers on one harness within an hour mark it
 with the reset unknown (circuit breaker), so new workers stop landing on a dead plan. A
