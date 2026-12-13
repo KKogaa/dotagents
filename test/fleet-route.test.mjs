@@ -27,13 +27,28 @@ const a = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_WM_LOG, JSON.stringify({ args: a, cwd: process.cwd() }) + "\\n");
 const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
 const opt = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : null);
-if (a[0] === "status") out({ agents: fx.agents || [] });
+if (a[0] === "status") {
+  if (Array.isArray(fx.statusQueue) && fx.statusQueue.length) {
+    const [next, ...statusQueue] = fx.statusQueue;
+    const current = { ...fx, ...next, statusQueue };
+    fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify(current));
+    if (next.exit) process.exit(next.exit);
+    out({ agents: current.agents || [] });
+    process.exit(0);
+  }
+  if (fx.statusFailures > 0) {
+    fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify({ ...fx, statusFailures: fx.statusFailures - 1 }));
+    process.exit(1);
+  }
+  out({ agents: fx.agents || [] });
+}
 else if (a[0] === "capture") {
   const t = (fx.captures || {})[a[1]];
   if (t == null) { process.stderr.write("agent_not_found\\n"); process.exit(5); }
   out(t);
 } else if (a[0] === "add" && a.includes("--help")) {
-  out("Usage: workmux add [OPTIONS]\\n" + (fx.labelSupport ? "      --label <LABEL>  Dashboard label\\n" : ""));
+  out("Usage: workmux add [OPTIONS]\\n" + (fx.labelSupport ? "      --label <LABEL>  Dashboard label\\n" : "") +
+    (fx.metaSupport ? "      --meta <KEY=VALUE>  Run metadata\\n" : ""));
 } else if (a[0] === "add" && a.includes("--dry-run")) {
   out("Worktree: " + path.join(process.cwd() + "__worktrees", opt("--name")) + "\\nBranch:   x\\n");
 } else if (a[0] === "add") {
@@ -429,8 +444,8 @@ test("spawn warns when the task exceeds the configured character limit in text a
   assert.equal(JSON.parse(json.out).warnings[0], "task prompt is 11 characters (limit 10); keep handoffs concise and point to files or PRs");
 });
 
-test("spawn passes --label agent · model/effort to workmux add (and the dry run) when it supports the flag", () => {
-  const t = setup({ labelSupport: true });
+test("spawn passes supported label and effort metadata to workmux add (and the dry run)", () => {
+  const t = setup({ labelSupport: true, metaSupport: true });
   const repo = repoAt(path.join(t.dir, "proj"));
   const r = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync", "--skip", "agy");
   assert.equal(r.code, 0, r.err);
@@ -440,6 +455,9 @@ test("spawn passes --label agent · model/effort to workmux add (and the dry run
   const label = `developer · ${w.model}/${w.effort}`;
   assert.ok(w.effort);
   adds.forEach((c) => assert.equal(c.args[c.args.indexOf("--label") + 1], label));
+  const add = adds.find((c) => !c.args.includes("--dry-run"));
+  const metas = add.args.flatMap((arg, i) => arg === "--meta" ? [add.args[i + 1]] : []);
+  assert.deepEqual(metas, [`agent=developer`, `harness=${w.harness}`, `model=${w.model}`, `effort=${w.effort}`]);
 });
 
 test("spawn labels without /effort when the worker has none", () => {
@@ -460,6 +478,42 @@ test("spawn omits --label on a workmux that does not know it, and checks support
   const calls = t.wmCalls();
   assert.ok(calls.filter((c) => c.args[0] === "add" && !c.args.includes("--help")).every((c) => !c.args.includes("--label")));
   assert.equal(calls.filter((c) => c.args[0] === "add" && c.args.includes("--help")).length, 1);
+});
+
+test("spawn passes supported workmux cost metadata and omits the label when unsupported", () => {
+  const t = setup({ metaSupport: true });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const r = t.runIn(repo, "spawn", "developer", "feat/metadata", "--prompt", "x", "--no-sync");
+  assert.equal(r.code, 0, r.err);
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--help") && !c.args.includes("--dry-run"));
+  const metas = add.args.flatMap((arg, i) => arg === "--meta" ? [add.args[i + 1]] : []);
+  assert.deepEqual(metas, ["agent=developer", "harness=agy", "model=gemini-4-neon-medium"]);
+  assert.ok(!add.args.includes("--label"));
+});
+
+test("handoff spawn passes workmux cost metadata when supported", () => {
+  const t = setup({
+    metaSupport: true,
+    agents: [agent("c1", "claude", "done")],
+    captures: { "proj:c1": "You've hit your limit · resets 3pm" },
+  }, { copilotUsers: [{ host: "h", login: "l" }] });
+  const wt = repoAt(path.join(t.dir, "proj"), { branch: "feat/c1" });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: {}, workers: { "proj:c1": worker("c1", "claude-code", "sonnet", {
+      repo: fs.realpathSync(wt), path: fs.realpathSync(wt), branch: "feat/c1",
+    }) },
+  }));
+  const r = t.run("handoff", "c1", "--json", "--spawn");
+  assert.equal(r.code, 0, r.err);
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+  const metas = add.args.flatMap((arg, i) => arg === "--meta" ? [add.args[i + 1]] : []);
+  const plan = JSON.parse(r.out);
+  assert.deepEqual(metas, [
+    "agent=developer",
+    `harness=${plan.to.harness}`,
+    `model=${plan.to.model}`,
+  ]);
 });
 
 test("spawn trusts an agy worker's exact worktree path before starting it, once, keeping agy's other settings", () => {
@@ -524,7 +578,10 @@ test("wait settles on done and waiting, and doesn't trust agy's done when its ou
   const done = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": "All done." } }, { workers });
   assert.equal(done.run("wait", "c1", "--any").code, 0);
 
-  const waiting = setup({ agents: [agent("c1", "claude", "waiting")], captures: { "proj:c1": "Allow Bash?" } }, { workers });
+  const waiting = setup({
+    agents: [agent("c1", "claude", "waiting")],
+    captures: { "proj:c1": "Do you want to allow this?\n> Allow once\n  Deny\nEnter to select" },
+  }, { workers });
   const w = waiting.run("wait", "c1", "--any");
   assert.equal(w.code, 2);
   assert.match(w.out, /waiting for the human/);
@@ -541,15 +598,125 @@ test("wait settles on done and waiting, and doesn't trust agy's done when its ou
   assert.equal(fresh.run("wait", "c1").code, 0, "a turn that ended after the wait started settles without --any");
 });
 
-test("wait is bounded, reports a usage limit with its own code, and catches agy questions mid-turn", () => {
+test("wait only reports a current prompt, not an answered question in the scrollback while working", () => {
+  const workers = { "proj:c1": worker("c1", "copilot", "auto") };
+  const capture = [
+    "● Asked user Which path should I take for the change?",
+    "└ Review gate: Allow one reviewer gate agent in this worker",
+    "Using tool: Read",
+    "◉ Running · ctrl+c interrupt",
+  ].join("\n");
+  const t = setup({ agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": capture } }, { workers });
+  const r = t.run("wait", "c1", "--any", "--timeout", "1s", "--interval", "1s");
+  assert.equal(r.code, 5, r.out);
+  assert.doesNotMatch(r.out, /waiting for the human/);
+});
+
+test("a Claude running footer overrides an older question in the transcript", () => {
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const capture = [
+    "● Asked user Which path should I take?",
+    "└ Review gate: Allow one reviewer gate agent in this worker",
+    "Using tool: Read",
+    "✻ Working (3s · esc to interrupt)",
+  ].join("\n");
+  const t = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": capture } }, { workers });
+  const r = t.run("wait", "c1", "--any", "--timeout", "1s", "--interval", "1s");
+  assert.equal(r.code, 5, r.out);
+  assert.doesNotMatch(r.out, /waiting for the human/);
+});
+
+test("a done worker's answered-question marker is not a pending question", () => {
+  const workers = { "proj:c1": worker("c1", "copilot", "auto") };
+  const capture = [
+    "● Asked user Which path should I take?",
+    "└ Review gate: Allow one reviewer gate agent in this worker",
+  ].join("\n");
+  const t = setup({ agents: [agent("c1", "copilot", "done")], captures: { "proj:c1": capture } }, { workers });
+  assert.equal(t.run("wait", "c1", "--any").code, 0);
+});
+
+test("wait reports an open Copilot selection dialog at the bottom of the pane", () => {
+  const workers = { "proj:c1": worker("c1", "copilot", "auto") };
+  const capture = [
+    "● Asked user Which path should I take?",
+    "└ Review gate: Continue with the default",
+    "",
+    "Copilot needs information.",
+    "Do you want to allow this?",
+    "> Allow once",
+    "  Deny",
+    "enter to select",
+  ].join("\n");
+  const t = setup({ agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": capture } }, { workers });
+  const r = t.run("wait", "c1", "--any");
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /waiting for the human/);
+});
+
+test("wait reports an open path-permission dialog at the bottom of the pane", () => {
+  const workers = { "proj:c1": worker("c1", "copilot", "auto") };
+  const capture = [
+    "Allow Copilot to access this path?",
+    "> 1. Allow once",
+    "  2. Always allow for this workspace",
+    "  3. Deny",
+    "Enter to select",
+  ].join("\n");
+  const t = setup({ agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": capture } }, { workers });
+  assert.equal(t.run("wait", "c1", "--any").code, 2);
+});
+
+test("wait retries transient workmux status read failures", () => {
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const t = setup({
+    statusFailures: 2,
+    agents: [agent("c1", "claude", "done", { updated_ts: ts(5e3) })],
+    captures: { "proj:c1": "All done." },
+  }, { workers });
+  const r = t.run("wait", "c1", "--interval", "1s", "--json");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(t.wmCalls().filter((c) => c.args[0] === "status").length, 4);
+  assert.equal(JSON.parse(r.out).retries, undefined);
+});
+
+test("wait uses the configured limit for transient status read retries", () => {
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const t = setup({
+    statusFailures: 3,
+    agents: [agent("c1", "claude", "done", { updated_ts: ts(5e3) })],
+    captures: { "proj:c1": "All done." },
+  }, {
+    workers,
+    config: (models) => { models.workmux.status_read_max_retries = 1; },
+  });
+  const r = t.run("wait", "c1", "--interval", "1s", "--json");
+  assert.equal(r.code, 1, r.out);
+  assert.match(JSON.parse(r.out).outcome, /could not read workmux status after 1 retries/);
+  assert.equal(t.wmCalls().filter((c) => c.args[0] === "status").length, 3);
+});
+
+test("wait ignores a transient startup waiting status until the first turn starts", () => {
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const t = setup({
+    agents: [agent("c1", "claude", "waiting")],
+    statusQueue: [
+      { agents: [agent("c1", "claude", "waiting")] },
+      { agents: [agent("c1", "claude", "working")] },
+    ],
+    captures: { "proj:c1": "Starting up..." },
+  }, { workers });
+  const r = t.run("wait", "c1", "--first-turn", "--interval", "1s");
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /took its first turn/);
+});
+
+test("wait is bounded and reports a usage limit with its own code", () => {
   const workers = { "proj:c1": worker("c1", "claude-code", "sonnet"), "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
   const busy = setup({ agents: [agent("c1", "claude", "working")], captures: { "proj:c1": "thinking" } }, { workers });
   const started = Date.now();
   assert.equal(busy.run("wait", "c1", "--timeout", "2s", "--interval", "1s").code, 5);
   assert.ok(Date.now() - started < 10e3);
-
-  const agyAsking = setup({ agents: [agent("a1", "agy", "working")], captures: { "proj:a1": "Run git push origin feat/a1?\n(y/n)" } }, { workers });
-  assert.equal(agyAsking.run("wait", "a1", "--timeout", "1s", "--interval", "1s").code, 2);
 
   const limited = setup({
     agents: [agent("a1", "agy", "done")],
