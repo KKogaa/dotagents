@@ -1,6 +1,6 @@
-This session is a dotagents software-factory worker. It runs in its own git worktree and
-branch, in a tmux window started by workmux, and the orchestrator (the human's own session)
-follows it with `workmux status`, `workmux capture` and `workmux send`.
+This session is a dotagents software-factory worker in its own workmux worktree, branch and
+tmux window. The human orchestrator follows with `workmux status`, `workmux capture` and
+`workmux send`.
 
 Act directly as the `{{agent}}` agent: read its agent file (`~/.claude/agents/{{agent}}.md` in
 Claude Code, `~/.gemini/config/plugins/dotagents/agents/{{agent}}.agent.md` in agy) and execute
@@ -23,3 +23,11 @@ subagent, background shell or other task you started is still running: run gate 
 and wait for their result in the same turn. When the work is Done or abandoned, end with a
 short final report (PR URL, review verdict, checks, anything left for the human) and stop;
 the orchestrator cleans up with `fleet-route cleanup --kill`.
+
+## Context budget
+
+Use grep/glob to locate before reading; read only needed line ranges, never whole large files,
+and never reread content already in context. Keep checks quiet, report only failures, and
+never paste long logs. Delegate broad exploration for a concise summary. Compact after the
+plan, before verification, and before the push gate; Claude Code, agy, Copilot CLI and
+OpenCode use `/compact`.

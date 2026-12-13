@@ -409,6 +409,9 @@ function doctor(json = false) {
     checkCleanupTimer({ ok, warn, say });
   }
 
+  log("\nFleet worker context");
+  checkWorkerCompaction({ ok, fail });
+
   log("\nAntigravity CLI (agy)");
   const agyv = version("agy");
   if (!agyv) say("skip", "agy not installed (skipped): fleet-route then uses Claude Code only");
@@ -515,6 +518,26 @@ function checkOpenCodeModels({ ok, warn, fail }) {
     return;
   }
   ok(`opencode agent models verified (${entries.length} configured)`);
+}
+
+function checkWorkerCompaction({ ok, fail }) {
+  const harnesses = readJson(path.join(ROOT, "fleet-models.json"))?.harnesses;
+  if (!harnesses || typeof harnesses !== "object" || Array.isArray(harnesses)) {
+    fail("worker compaction settings missing from fleet-models.json");
+    return;
+  }
+  for (const [name, harness] of Object.entries(harnesses)) {
+    const argsValid = harness.extra_args === undefined
+      || (Array.isArray(harness.extra_args) && harness.extra_args.every((arg) => typeof arg === "string"));
+    const envValid = harness.env === undefined
+      || (harness.env && typeof harness.env === "object" && !Array.isArray(harness.env)
+        && Object.values(harness.env).every((value) => typeof value === "string"));
+    if (!argsValid || !envValid || typeof harness.compaction !== "string" || !harness.compaction.trim()) {
+      fail(`worker compaction settings incomplete for ${name}`);
+      continue;
+    }
+    ok(`worker compaction ${name}: ${harness.compaction}`);
+  }
 }
 
 function checkCleanupTimer({ ok, warn, say }) {

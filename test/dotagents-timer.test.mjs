@@ -98,6 +98,17 @@ test("dotagents doctor reports missing, opted-out, and active worker cleanup tim
   assert.match(okMsg?.message, /installed \(active, last ran Sun 2026-12-06 23:00:00 -05\)/);
 });
 
+test("dotagents doctor reports worker compaction configuration for every harness", () => {
+  const { env } = fakeEnv();
+  const result = doctor(env);
+  const entries = result.results.filter((entry) => entry.message.startsWith("worker compaction "));
+  assert.deepEqual(entries.map((entry) => entry.message.match(/^worker compaction ([^:]+):/)?.[1]),
+    ["claude-code", "agy", "copilot", "opencode"]);
+  assert.ok(entries.every((entry) => entry.level === "ok"));
+  assert.match(entries.find((entry) => entry.message.includes("claude-code")).message, /120k/);
+  assert.match(entries.find((entry) => entry.message.includes("opencode")).message, /150k/);
+});
+
 test("dotagents doctor checks workmux, tmux and workmux's status hooks per installed harness", () => {
   const without = runDoctorWithFakeSystemctl();
   const find = (res, text) => res.results.find((r) => r.message.includes(text));
