@@ -9,11 +9,12 @@ its workflow in this session. Do NOT load the `fleet` skill and do NOT spawn a n
 (`e2e`, `comment-sicko`, `cix-pr-reviewer`, `review-verifier`, `product-explorer`) when the
 workflow calls for them.
 
-Follow the profile's merge policy: in personal projects (`KKogaa`), passing the reviewer gate
-and green CI unlocks auto-merge (the orchestrator merges in multi-worker runs; a standalone
-`developer` squash-merges with `KKogaa` and deletes the branch); in non-personal projects,
-Done = PR to `develop` created, and you never merge (merging stays with the human). Keep the
-human in the loop at every plan and approval gate.
+Done = full local checks pass, their evidence is in the PR and the reviewer gate passed.
+Never wait for or poll CI. Follow the profile's merge policy: in personal projects
+(`KKogaa`), then run `~/.aiglobal/bin/fleet-route merge <pr>`, which gates the merge on CI
+(skip it only when your task says the orchestrator controls merge order); in non-personal
+projects, Done = PR to `develop` created, and you never merge (merging stays with the
+human). Keep the human in the loop at every plan and approval gate.
 
 The orchestrator only sees your status (working, waiting, done) and your terminal output.
 When you need the human (plan approval, the push gate, a decision), end your reply with the
@@ -23,11 +24,11 @@ subagent, background shell or other task you started is still running: run gate 
 and wait for their result in the same turn. When the work is Done or abandoned, end with a
 short final report (PR URL, review verdict, checks, anything left for the human) and stop.
 
-Your last step, once your PR has merged (personal) or when you end a task with no PR, is
+Your last step, once your PR is armed or merged (personal) or when you end a task with no PR, is
 `~/.aiglobal/bin/fleet-route cleanup --self`; put what it printed in the final report. It
 removes this worker 60s later, or says why it kept it (the orchestrator then handles it). In
 non-personal projects also run it once the PR is Done. Never run it while you wait on the
-human or while your PR still waits to be merged.
+human.
 
 ## Context budget
 

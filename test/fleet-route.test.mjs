@@ -104,6 +104,26 @@ if (a[0] === "auth" && a[1] === "token") {
   const q = a.find((x) => x.startsWith("query=")) || "";
   if (q.includes("projectsV2")) out({ data: { repository: { projectsV2: { nodes: fx.boardProjects || [] } } } });
   else out({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fx.boardItems || [] } } } });
+} else if (a[0] === "api" && a[1] === "-X") {
+  out("");
+} else if (a[0] === "api" && a[1].startsWith("repos/")) {
+  const [, , , kind, ...rest] = a[1].split("?")[0].split("/");
+  const flows = fx.workflows || {};
+  if (!kind) out(fx.repo || { allow_auto_merge: false });
+  else if (kind === "branches") out(fx.branch || { protected: false });
+  else if (kind === "actions") out({ workflow_runs: fx.runs || [] });
+  else if (rest.join("/") === ".github/workflows") {
+    if (!Object.keys(flows).length) { process.stderr.write("gh: Not Found (HTTP 404)\\n"); process.exit(1); }
+    out(Object.keys(flows).map((f) => ({ name: f, path: ".github/workflows/" + f })));
+  } else out({ content: Buffer.from(flows[rest.at(-1)]).toString("base64") });
+} else if (a[0] === "workflow" && a[1] === "run") {
+  const run = { name: a[2], path: ".github/workflows/" + a[2], status: "completed", conclusion: fx.dispatched || "success" };
+  fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify({ ...fx, runs: [...(fx.runs || []), run] }));
+} else if (a[0] === "pr" && a[1] === "merge") {
+  if (a.includes("--squash") && !a.includes("--auto")) {
+    const prs = fx.prs.map((p) => (p.number === Number(a[2]) ? { ...p, state: "MERGED" } : p));
+    fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify({ ...fx, prs }));
+  }
 } else if (a[0] === "project" && a[1] === "view") {
   out({ id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board" });
 } else if (a[0] === "project" && a[1] === "field-list") {
@@ -1372,17 +1392,18 @@ test("cleanup dry-runs by default, uses the KKogaa token for personal repos, and
   assert.deepEqual(Object.keys(t.state().workers).sort(), ["proj:r-fresh", "proj:w-dirty", "proj:w-diverged", "proj:w-open", "proj:w-untracked"]);
 });
 
-test("cleanup closes a non-personal open PR that passed review with green CI at once, with a resume hint, and skips claims owned elsewhere", () => {
+test("cleanup closes a non-personal open PR that passed review with no failed check at once, with a resume hint, and skips claims owned elsewhere", () => {
   const t = setup({ agents: [agent("w-live", "agy", "working", { branch: "feat/20-live" })], list: [] }, {
     gh: { prs: [], boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }], boardItems: [boardItem(19), boardItem(20)] },
   });
   const org = "https://github.com/acme-org/svc.git";
   const ready = workerRepo(t, "w-ready", "feature/65-ready", { origin: org, base: "develop", spawnedAt: iso(-60e3) });
   const red = workerRepo(t, "w-red", "feature/66-red", { origin: org, base: "develop", spawnedAt: iso(-60e3) });
+  const pending = workerRepo(t, "w-pending", "feature/67-pending", { origin: org, base: "develop", spawnedAt: iso(-60e3) });
   const handed = workerRepo(t, "w-handed", "feat/19-old", { commits: 0 });
   const sib = workerRepo(t, "w-dead-sib", "feat/20-dead", { commits: 0 });
   const live = worker("w-live", "agy", "x", { repo: sib.w.repo, path: sib.w.path, branch: "feat/20-live" });
-  const workers = { "proj:w-ready": ready.w, "proj:w-red": red.w, "proj:w-handed": handed.w, "proj:w-dead-sib": sib.w, "proj:w-live": live };
+  const workers = { "proj:w-ready": ready.w, "proj:w-red": red.w, "proj:w-pending": pending.w, "proj:w-handed": handed.w, "proj:w-dead-sib": sib.w, "proj:w-live": live };
   fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
   fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
     JSON.stringify({ marks: {}, workers, handoffs: { "proj:w-handed": { to: "proj:x", at: iso(-60e3) } } }));
@@ -1394,12 +1415,15 @@ test("cleanup closes a non-personal open PR that passed review with green CI at 
         statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
         reviews: [{ state: "COMMENTED", body: "Veredicto: **Listo para fusionar**", submittedAt: iso(-60e3) }], comments: [] },
       { number: 66, state: "OPEN", headRefName: "feature/66-red", headRefOid: red.headOid, reviewDecision: "REVIEW_REQUIRED",
+        statusCheckRollup: [{ status: "COMPLETED", conclusion: "FAILURE" }],
+        reviews: [{ state: "COMMENTED", body: "Ready to merge", submittedAt: iso(-60e3) }], comments: [] },
+      { number: 67, state: "OPEN", headRefName: "feature/67-pending", headRefOid: pending.headOid, reviewDecision: "REVIEW_REQUIRED",
         statusCheckRollup: [{ status: "IN_PROGRESS", conclusion: null }],
         reviews: [{ state: "COMMENTED", body: "Ready to merge", submittedAt: iso(-60e3) }], comments: [] },
     ],
   }));
   const res = JSON.parse(t.run("cleanup", "--kill", "--json").out);
-  assert.deepEqual(res.killed.sort(), ["proj:w-dead-sib", "proj:w-handed", "proj:w-ready"]);
+  assert.deepEqual(res.killed.sort(), ["proj:w-dead-sib", "proj:w-handed", "proj:w-pending", "proj:w-ready"]);
   const readyItem = res.candidates.find((c) => c.worker === "proj:w-ready");
   assert.equal(readyItem.reason, "pr-ready-for-merge");
   assert.match(readyItem.resumeCommand, /^fleet-route spawn developer --pr 65 --repo /);
@@ -1757,4 +1781,148 @@ test("wait --first-turn removes a dead spawn at once, saving a patch first, and 
   assert.match(JSON.parse(kept.out).outcome, /kept the worker: it has commits or a PR/);
   assert.deepEqual(removed(t), ["clean", "dirty"]);
   assert.deepEqual(Object.keys(t.state().workers), ["proj:ahead"]);
+});
+
+// ---------- merge ----------
+
+const CI_YML = "name: CI\non:\n  pull_request:\n  push:\n  workflow_dispatch:\njobs: {}\n";
+const DEPLOY_YML = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\njobs: {}\n";
+const INSTALL_YML = "on:\n  workflow_dispatch:\n    inputs:\n      sha:\n        required: true\n";
+const green = { name: "Full checks", status: "COMPLETED", conclusion: "SUCCESS" };
+const PROTECTED = { protection: { required_status_checks: { contexts: ["Full checks"] } } };
+const fastMerge = (extra = {}) => (models) => {
+  models.merge = { grace_seconds: 0, timeout_minutes: 0.02, poll_seconds: 0.01, max_poll_seconds: 0.01, ...extra };
+};
+
+/** A KKogaa worker with PR #7, `merge 7` run in its repo; `watch()` runs the watcher tmux was given. */
+function mergeSetup({ ghFx = {}, prFx = {}, fx = {}, config = fastMerge() } = {}) {
+  const t = setup(fx, { gh: { prs: [] }, config });
+  const { w, headOid } = workerRepo(t, "w1", "feat/w1", { pr: 7 });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w1": w } }));
+  const prView = { number: 7, state: "OPEN", headRefName: "feat/w1", headRefOid: headOid, baseRefName: "main",
+    statusCheckRollup: [], reviews: [], comments: [], ...prFx };
+  const ghFile = path.join(t.dir, "gh-fixture.json");
+  const setGh = (change) => {
+    const current = JSON.parse(fs.readFileSync(ghFile, "utf8"));
+    fs.writeFileSync(ghFile, JSON.stringify({ ...current, ...change }));
+  };
+  setGh({ tokens: { KKogaa: SECRET }, prs: [prView], ...ghFx });
+  const entry = () => t.state().merges["KKogaa/proj#7"];
+  const merge = () => t.runIn(w.path, "merge", "7");
+  const watch = () => t.runIn(w.path, "merge-watch", "KKogaa/proj#7", entry().token);
+  const calls = (...start) => t.ghCalls().map((c) => c.args).filter((a) => start.every((s, i) => a[i] === s));
+  const ledger = () => {
+    const f = path.join(t.dir, "state", "dotagents", "orchestrators", `${path.basename(w.repo)}.md`);
+    return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "";
+  };
+  return { t, w, headOid, prView, setGh, entry, merge, watch, calls, ledger };
+}
+
+test("merge enables auto-merge when the repo allows it and the base requires checks, and arms a watcher", () => {
+  const m = mergeSetup({ ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED } });
+  const r = m.merge();
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /KKogaa\/proj#7: auto-merge armed/);
+  assert.deepEqual(m.calls("pr", "merge"), [["pr", "merge", "7", "-R", "KKogaa/proj", "--squash", "--auto",
+    "--delete-branch", "--match-head-commit", m.headOid]]);
+  const [cmd, flag, script] = m.t.tmuxCalls().at(-1);
+  assert.deepEqual([cmd, flag], ["run-shell", "-b"]);
+  assert.match(script, /merge-watch 'KKogaa\/proj##7'/);
+  assert.equal(m.entry().mode, "auto");
+  assert.doesNotMatch(r.out + script, new RegExp(SECRET));
+});
+
+test("merge only watches when auto-merge is off or nothing is required, then merges once checks pass", () => {
+  for (const ghFx of [{ branch: PROTECTED }, { repo: { allow_auto_merge: true } }]) {
+    const m = mergeSetup({ ghFx, prFx: { statusCheckRollup: [{ ...green, name: "GitGuardian" }, green] } });
+    assert.match(m.merge().out, /watcher armed/);
+    assert.deepEqual(m.calls("pr", "merge"), []);
+    const r = m.watch();
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.deepEqual(m.calls("pr", "merge"), [["pr", "merge", "7", "-R", "KKogaa/proj", "--squash", "--delete-branch",
+      "--match-head-commit", m.headOid]]);
+    assert.equal(m.entry().status, "merged");
+  }
+});
+
+test("the watcher starts only the pull_request CI that never ran, and merges after it passes", () => {
+  const m = mergeSetup({ ghFx: { workflows: { "ci.yml": CI_YML, "deploy.yml": DEPLOY_YML, "install.yml": INSTALL_YML } } });
+  m.merge();
+  const r = m.watch();
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.deepEqual(m.calls("workflow"), [["workflow", "run", "ci.yml", "-R", "KKogaa/proj", "--ref", "feat/w1"]]);
+  assert.equal(m.entry().status, "merged");
+});
+
+test("the watcher never merges while CI that should run has not", () => {
+  const m = mergeSetup({ ghFx: { workflows: { "ci.yml": "on: [pull_request]\n" } },
+    prFx: { statusCheckRollup: [{ ...green, name: "GitGuardian" }] } });
+  m.merge();
+  const r = m.watch();
+  assert.match(r.out, /not merged: timed out .*CI that never started/);
+  assert.deepEqual(m.calls("pr", "merge"), []);
+  assert.equal(m.entry().status, "failed");
+});
+
+test("red CI disarms auto-merge and goes to the live worker, or to the ledger with the respawn command", () => {
+  for (const alive of [true, false]) {
+    const m = mergeSetup({
+      ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED },
+      fx: { agents: alive ? [agent("w1", "agy", "done")] : [] },
+    });
+    m.merge();
+    m.setGh({ prs: [{ ...m.prView, statusCheckRollup: [{ ...green, conclusion: "FAILURE" }] }] });
+    const r = m.watch();
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.deepEqual(m.calls("pr", "merge").at(-1), ["pr", "merge", "7", "-R", "KKogaa/proj", "--disable-auto"]);
+    const sent = m.t.wmCalls().filter((c) => c.args[0] === "send").map((c) => c.args[1]);
+    assert.deepEqual(sent, alive ? ["proj:w1"] : []);
+    assert.match(m.ledger(), /CI is red \(Full checks\)/);
+    assert.match(m.ledger(), alive ? /Sent to proj:w1/ : /fleet-route spawn developer --pr 7 --repo /);
+  }
+});
+
+test("a commit pushed after arming is never merged", () => {
+  const m = mergeSetup({ prFx: { statusCheckRollup: [green] } });
+  m.merge();
+  m.setGh({ prs: [{ ...m.prView, headRefOid: "f".repeat(40) }] });
+  assert.match(m.watch().out, /a commit was pushed after the merge was armed/);
+  assert.deepEqual(m.calls("pr", "merge"), []);
+});
+
+test("merge refuses a red, draft, conflicting or non-personal PR", () => {
+  for (const [prFx, why] of [
+    [{ statusCheckRollup: [{ ...green, conclusion: "FAILURE" }] }, /CI is red/],
+    [{ isDraft: true }, /is a draft/],
+    [{ mergeable: "CONFLICTING" }, /conflicts with main/],
+  ]) {
+    const m = mergeSetup({ prFx });
+    const r = m.merge();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.err, why);
+    assert.deepEqual(m.t.tmuxCalls(), []);
+  }
+  const t = setup({}, { gh: { prs: [] } });
+  const repo = repoAt(path.join(t.dir, "org"), { origin: "https://github.com/acme-org/svc.git" });
+  const r = t.runIn(repo, "merge", "7");
+  assert.equal(r.code, 1);
+  assert.match(r.err, /a human merges there/);
+});
+
+test("cleanup --self removes a worker whose PR is armed to merge, but not once the watcher gave up", () => {
+  const m = mergeSetup({ config: fastMerge({ timeout_minutes: 60 }), fx: { agents: [agent("w1", "agy", "working")], list: [] } });
+  m.merge();
+  const armed = m.t.runIn(m.w.path, "cleanup", "--self", "--json");
+  assert.equal(armed.code, 0, armed.out + armed.err);
+  assert.equal(JSON.parse(armed.out).candidates[0].reason, "merge-armed");
+
+  const failed = mergeSetup({ fx: { agents: [agent("w1", "agy", "working")], list: [] } });
+  failed.merge();
+  failed.setGh({ prs: [{ ...failed.prView, headRefOid: "f".repeat(40) }] });
+  failed.watch();
+  const kept = failed.t.runIn(failed.w.path, "cleanup", "--self");
+  assert.equal(kept.code, 1);
+  assert.match(kept.out, /PR #7 is open/);
 });

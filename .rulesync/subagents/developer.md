@@ -47,8 +47,8 @@ never break CI.
 - Work comes from the GitHub Project linked to the repo; the scripts below handle it.
 - Branch: `feat/<issue>-<short-slug>` (`fix/` for bugs, `chore/` for tooling).
 - Conventional Commits; one story per PR; `Closes #<issue>` in the PR body.
-- Never commit to the default branch; follow the profile's merge policy (personal: auto-merge after reviewer gate + green CI; non-personal: never merge).
-- Done = acceptance criteria met, tests added for new behaviour, all checks green.
+- Never commit to the default branch; follow the profile's merge policy (personal: `fleet-route merge` after the reviewer gate, which gates on CI; non-personal: never merge).
+- Done = acceptance criteria met, tests added for new behaviour, full local checks green.
 
 If there's no `AGENTS.md`, find the commands from the manifest (`package.json`,
 `pom.xml`, `pyproject.toml`, `Makefile`), say what you assumed, and suggest the
@@ -309,10 +309,10 @@ changes small, root-cause focused, and backed by behavioral tests.
   and `review-verifier` in the foreground, wait for the result in the same turn, and
   never end the turn with one pending: in a workmux worker the orchestrator only sees
   your turn end, so a background completion would leave you idle.
-- **Don't wait for CI.** CI runs on GitHub while you work; your local full checks
-  already passed. Order after the push: **review first** (single verification gate
-  below), then E2E, then the CI check before Done. Never run `gh pr checks --watch`
-  before starting the review or re-review.
+- **Never wait for CI.** Your local full checks and the evidence in the PR body prove
+  the change; code checks CI at merge time. Don't run `gh pr checks --watch`, watch CI
+  runs, rerun them in a loop or start a CI fix round. Order after the push: **review
+  first** (single verification gate below), then E2E, then Done.
 - **E2E** (when e2e scenarios exist and the human approved the run), after the first
   review has been published: wait for the
   deploy of the pushed commit (`gh run list --branch <branch> --commit <sha> --json
@@ -372,23 +372,20 @@ changes small, root-cause focused, and backed by behavioral tests.
     gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}' -f id=<thread-id>
     ```
     Prefix with `GH_TOKEN=$(gh auth token -u KKogaa)` in personal projects.
-- **Move to Done**: only when the review passes (**Listo para fusionar** / **Listo
-  para merge** / **Ready to merge**), all confirmed findings are resolved (and their
-  PR threads resolved), and CI is green is the task complete. Check CI only now
-  (`gh pr checks <n> --watch`; it has usually finished by this point). If it's red,
-  fix it once and push; if it fails again, stop and ask the human. If the CI fix
-  changes application code (not just tests or config), list that change in the
-  handoff note so the human knows the reviewer didn't see it:
+- **Move to Done**: the task is complete when the full local checks pass, their
+  evidence is in the PR body, the review passes (**Listo para fusionar** / **Listo para
+  merge** / **Ready to merge**) and all confirmed findings are resolved (and their PR
+  threads resolved). CI is not part of Done:
   1. Move the GitHub Project board card to Done (`~/.aiglobal/bin/board move <issue>
      done`, when the repo has a Project and it hasn't been moved already).
   2. When running as a workmux worker (your prompt starts with the fleet worker
      rules), end your turn with a short final report: `Done: <pr-url>`, the review
      verdict, the checks, and any manual follow-ups (or `Abandoned: <why>`).
      As your very last step, after the PR has merged (personal), when you end a task with
-     no PR, or once a non-personal PR is Done (reviewer gate passed, CI green, clean, all
-     pushed), run `~/.aiglobal/bin/fleet-route cleanup --self` and say what it printed in
+     no PR, or once your PR is Done (non-personal) or armed by `fleet-route merge`
+     (personal), run `~/.aiglobal/bin/fleet-route cleanup --self` and say what it printed in
      the report: it removes this worker 60s later, or names why it kept it. Do not run it
-     while a PR waits for the orchestrator to merge it or while you wait on the human. Do
+     while you wait on the human. Do
      **not** keep the worker idling for teammates to merge; resume later with
      `fleet-route spawn developer --pr <n>` if review comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
@@ -396,18 +393,17 @@ changes small, root-cause focused, and backed by behavioral tests.
   If blockers remain after one fix round or the verdict is **Requiere discusión** /
   **Needs discussion**, do not move it to Done — stop and escalate to the human.
 - **Merge policy (profile-based)**:
-  - **Personal projects (`origin` owned by `KKogaa`)**: auto-merge once the reviewer
-    gate passes (**Ready to merge**, 0 unresolved Blocker/Important), CI is green, and
-    the PR is mergeable — squash-merge with the `KKogaa` account
-    (`GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch`),
-    delete the branch, and as a worker run `fleet-route cleanup --self` last. In an
-    orchestrator-managed multi-worker run, leave merging and merge order to the
-    orchestrator (so sibling PRs merge in a conflict-safe order); when run standalone,
-    `developer` merges it directly.
+  - **Personal projects (`origin` owned by `KKogaa`)**: once the reviewer gate passes
+    (**Ready to merge**, 0 unresolved Blocker/Important), run
+    `~/.aiglobal/bin/fleet-route merge <n>` and end; never merge with `gh pr merge`. It
+    returns at once: GitHub auto-merge or a background watcher squash-merges when CI is
+    green and deletes the branch, and red CI comes back to you (if still running) or to
+    the orchestrator. After a fix, push, get the review again and re-run it. Only when
+    your handoff says the orchestrator controls merge order, end without running it.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`)**: **never merge the PR into
     `develop` (or any base branch)**, even after `reviewer` (`cix-pr-reviewer`) passes
-    and says it is ready to merge — Done = the PR into `develop` is created, passes the
-    reviewer gate, and CI is green; merging always stays with the human. Move the story
+    and says it is ready to merge — Done = the PR into `develop` is created and passes
+    the reviewer gate; CI shows on the PR and merging always stays with the human. Move the story
     to Done, run `fleet-route cleanup --self` and end with the short final report
     (resume later with `fleet-route spawn developer --pr <n>` if review
     comments arrive).
@@ -422,6 +418,6 @@ changes small, root-cause focused, and backed by behavioral tests.
 ## Keep going
 
 When asked to "keep going" or work through the board, repeat from step 1 after each
-PR is open and green, until `board next` finds nothing ready, a story needs a human
+PR is open and reviewed, until `board next` finds nothing ready, a story needs a human
 decision you can't park, or the human stops you. Report each PR as you go, one line
 each, and a summary at the end.

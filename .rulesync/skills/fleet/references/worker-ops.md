@@ -87,15 +87,30 @@ safely independent:
    ```
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
 
+## Merging without waiting for CI
+
+`fleet-route merge <pr|worker> [--repo <dir>]` (`KKogaa` repos only) returns at once:
+
+- It enables GitHub auto-merge when the repo allows it **and** the base branch has required
+  checks (without any, GitHub would merge with CI still pending). Otherwise its watcher
+  squash-merges once every check passed.
+- The watcher (`tmux run-shell -b`, log in `handoffs/merge-*.log`) starts `pull_request`
+  workflows that have no run after `merge.grace_seconds` when they also have
+  `workflow_dispatch` with no required inputs, so deploys and releases are never started.
+- It gives up on red CI, conflicts, a commit pushed after arming, a closed PR or
+  `merge.timeout_minutes`: auto-merge is turned off, the worker is told if it is still
+  there, and the ledger `orchestrators/<repo>.md` gets the reason and respawn command.
+- A reboot or tmux server exit kills the watcher: run `merge` again.
+
 ## Worker cleanup
 
 Workers are pruned automatically in three layers, all with the safety checks below. Run
-`fleet-route cleanup --kill` for whatever is left when a story is Done (personal: merged;
-non-personal: PR created, reviewer passed, CI green, clean) or abandoned.
+`fleet-route cleanup --kill` for whatever is left when a story is Done (personal: merged or
+armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned.
 
 - **Self:** a finished worker runs `fleet-route cleanup --self` inside its worktree. It
-  removes itself when its PR is merged or closed, it has no PR, or a non-personal PR passed
-  review and CI. An open PR, unpushed commits, a failed PR lookup or a dirty worktree (patch
+  removes itself when its PR is merged, closed or armed by `merge`, it has no PR, or a
+  non-personal PR passed review with no failed check. Another open PR, unpushed commits, a failed PR lookup or a dirty worktree (patch
   saved; `--kill-dirty` overrides) keep it. Removal runs from `tmux run-shell -b` 60s later,
   after saving the pane to `~/.local/state/dotagents/handoffs/<project>-<name>-final.txt`, and is dropped if HEAD or any
   file that isn't ignored changed in the meantime;
@@ -109,14 +124,14 @@ non-personal: PR created, reviewer passed, CI green, clean) or abandoned.
 - Dry run: `fleet-route cleanup [--repo <dir>] [--idle <dur>] [--json]` prints each
   candidate's reason and skip reasons.
 - Immediate (no idle wait): merged/closed PRs, 0-commit dead spawns (agent gone and
-  window closed), and non-personal open PRs that passed the reviewer gate with green CI,
+  window closed), and armed personal PRs, non-personal open PRs that passed the reviewer gate with no failed check,
   a clean tree, and nothing unpushed (prints the `fleet-route spawn --pr` to resume).
 - Idle past `cleanup.idle_hours` (`fleet-models.json`, default 24h): finished 0-commit
   or pushed workers, reviewer workers, and superseded PRs.
 - Commits ahead of base are safe when HEAD matches a merged PR's `headRefOid`, when
   changed files match base (squash merge), or when every commit is on `origin/*` via
   `git cherry`. Never removes working workers, workers waiting on the human under the
-  threshold, owned open PRs (except ready non-personal PRs), or unpushed commits.
+  threshold, owned open PRs (except armed personal and ready non-personal PRs), or unpushed commits.
 - Removing is `workmux remove <name> --force --keep-branch` (the local branch stays).
   Dirty worktrees: `--kill` writes uncommitted changes, untracked files included, to
   `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` first and skips them

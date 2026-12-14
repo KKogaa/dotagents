@@ -198,26 +198,27 @@ session and no push event from workers. You learn what a worker did by blocking 
   `references/worker-ops.md`.
 - A worker done with a pending background subagent is stalled: `fleet-route send` it to
   collect the result in the foreground.
-- **Merge policy (by profile):**
-  - **Personal projects (`origin` owner `KKogaa`):** auto-merge. Once a PR passes the
-    reviewer gate (`Ready to merge`, 0 unresolved Blocker/Important), CI is green, and
-    it is mergeable, squash-merge it with the `KKogaa` account
-    (`GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch`)
-    and clean up the worker. In multi-worker runs you (the orchestrator) merge in a
-    conflict-safe order (if a sibling PR then conflicts, send it back to its worker to
-    rebase and re-verify, then merge); a standalone `developer` merges it itself.
+- **Merge policy (by profile).** Workers end at Done (local checks, evidence in the PR,
+  reviewer gate); nobody polls CI, including you.
+  - **Personal projects (`origin` owner `KKogaa`):** once a PR passes the reviewer gate
+    (`Ready to merge`, 0 unresolved Blocker/Important), `fleet-route merge <pr|worker>`
+    merges it when CI is green (never `gh pr merge` or a CI wait). Workers run it
+    themselves; to control merge order across parallel PRs, say so in each handoff and run
+    it yourself one at a time, confirming a merge (`gh pr view <n> --json state`) before the
+    next dependent one. Red CI, conflicts or a timeout go to the worker, or to your ledger
+    with the respawn command.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
-    created, reviewer gate passed, CI green. **Never merge** (human merges). The worker
-    moves the story to Done and ends with a short final report; you run
+    created and reviewer gate passed; CI shows on the PR. **Never merge** (human merges).
+    The worker moves the story to Done and ends with a short final report; you run
     `fleet-route cleanup --kill` right away (no idle wait). Resume later for teammate
     comments with `fleet-route spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
 - **Worker cleanup:** workers prune themselves (`cleanup --self` as their last step) and
-  `wait` removes merged and never-started ones, reporting it. For the rest, when a story is Done (personal: merged; non-personal: PR created,
-  reviewer passed, CI green, clean) or abandoned, run `fleet-route cleanup --kill`
-  (`fleet-route cleanup --json` is the dry run). It never removes working workers, workers
-  waiting on the human under the idle threshold, owned open PRs (except ready non-personal
-  PRs) or unpushed commits, and saves a dirty worktree as a patch first. What it removes
-  when, the safety checks and the 10-minute timer: `references/worker-ops.md`.
+  `wait` removes merged and never-started ones, reporting it. For the rest, when a story is
+  Done or abandoned, run `fleet-route cleanup --kill` (`fleet-route cleanup --json` is the
+  dry run). It never removes working workers, workers waiting on the human under the idle
+  threshold, open PRs (except armed personal and ready non-personal ones) or unpushed
+  commits, and saves a dirty worktree as a patch first. What it removes when, the safety
+  checks and the 10-minute timer: `references/worker-ops.md`.
 - `developer` runs the single verification gate before moving a story to Done
   (invoking CIX's `cix-pr-reviewer` directly in non-personal projects, or `reviewer`
   in personal projects), so don't spawn a duplicate reviewer worker after every worker

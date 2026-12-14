@@ -152,21 +152,19 @@ the single gate for both non-personal and personal projects.
 
 **Don't wait for CI.** Read the checks once with `gh pr checks` (never `--watch`).
 Pending or queued checks are not a failure: report `CI: pending` and judge the code.
-Only failed checks count against the verdict. When CI is pending and the review
-passes, mark the gate **VERIFIED — READY FOR DONE ONCE CI IS GREEN**, don't move the
-card yourself, and leave the CI wait to the caller.
+Only failed checks count against the verdict. Pending CI doesn't hold the gate: CI is
+checked by code at merge time (`fleet-route merge`, or the human's merge).
 
-- **Pass** — verdict is **Listo para fusionar** / **Ready to merge**, CI is green,
+- **Pass** — verdict is **Listo para fusionar** / **Ready to merge**, no check has failed,
   and there are no unresolved `[Bloqueante]`/`[Blocker]` or `[Importante]`/`[Important]`
   findings:
   - When the repo has a GitHub Project and a linked issue, move the card to Done:
     `~/.aiglobal/bin/board move <issue> done` (prefix with `GH_TOKEN=$(gh auth token -u KKogaa)`
     in personal projects).
   - Return the report and clearly mark the gate as **VERIFIED — READY FOR DONE**.
-  - **Personal projects (`origin` owned by `KKogaa`):** passing this gate (with green
-    CI and mergeable PR) unlocks auto-merge: the orchestrator (or standalone
-    `developer`) squash-merges with `KKogaa`, deletes the branch, and cleans up the
-    worker. The read-only `reviewer` never merges itself.
+  - **Personal projects (`origin` owned by `KKogaa`):** passing this gate unlocks
+    `fleet-route merge`: the `developer` (or the orchestrator) arms it, and it
+    squash-merges once CI is green. The read-only `reviewer` never merges itself.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
     created and passing this gate. Passing this gate **never merges the PR into
     `develop`** (or any base branch); leave the PR open for human review and merging.

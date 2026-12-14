@@ -68,9 +68,10 @@
 //       balanced, as pick does. The old worker is left untouched.
 //   fleet-route cleanup [--repo dir] [--kill] [--kill-dirty] [--idle 24h] [--json]
 //   fleet-route cleanup --self [--json]
-//       List finished workers (merged/closed PR, non-personal open PR that passed reviewer +
-//       CI green with no idle wait, dead spawns, idle finished/pushed workers, idle/done
-//       reviewer workers). Only workers started by spawn or handoff are considered. Idle
+//       List finished workers: with no idle wait a merged/closed PR, an armed merge or a
+//       non-personal open PR that passed reviewer with no failed check; also dead spawns, idle
+//       finished/pushed workers and idle/done reviewer workers. Only workers started by spawn
+//       or handoff are considered. Idle
 //       threshold defaults to cleanup.idle_hours in fleet-models.json (24h). Dry-run by
 //       default; --kill saves dirty worktrees (untracked files too) to
 //       ~/.local/state/dotagents/handoffs/<worker>-<date>.patch and skips them unless
@@ -78,11 +79,18 @@
 //       PR/base, removes the worktree and window (`workmux remove --force --keep-branch`),
 //       and releases stale board claims on dead spawns.
 //       --self (a worker's last step, run inside its worktree) applies the same checks to
-//       that worker alone, with no idle wait: it goes when its PR is merged or closed, or
-//       it has none (never with an open personal PR, unpushed commits or a dirty tree).
+//       that worker alone, with no idle wait: it goes when its PR is merged, closed or armed
+//       by `merge`, or it has none (never with another open personal PR, unpushed commits or a dirty tree).
 //       `tmux run-shell` removes it 60s later and saves its last output in handoffs/.
 //       `wait` also removes a worker that is done with a merged PR, and `wait --first-turn`
 //       (exit 6) a spawn with no commits or PR (patch first if dirty), printing its output.
+//   fleet-route merge <pr|worker> [--repo dir]
+//       Merge a reviewed KKogaa PR once CI is green, without anyone waiting for it: GitHub
+//       auto-merge when the repo allows it and the base has required checks, else the watcher
+//       squash-merges. Either way a detached watcher (`tmux run-shell`) starts pull_request
+//       workflows that never ran (those with workflow_dispatch and no required inputs) and, on
+//       red CI, conflicts, a new commit or a timeout, turns auto-merge off and reports to the
+//       worker or the orchestrator ledger. Run it again to re-arm.
 //   fleet-route permissions [--json]
 //       Permission settings per harness (modes and counts only, never values).
 //   fleet-route roles
@@ -2114,14 +2122,9 @@ function squashMatchesBase(worktree, baseRef, mergeCommitOid) {
   return false;
 }
 
-function prCiGreen(pr) {
-  if (!Array.isArray(pr?.statusCheckRollup)) return false;
-  for (const c of pr.statusCheckRollup) {
-    if (c.status && String(c.status).toUpperCase() !== "COMPLETED") return false;
-    const outcome = String(c.conclusion || c.state || "").toUpperCase();
-    if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(outcome)) return false;
-  }
-  return true;
+/** Pending checks are fine: the human who merges sees them on the PR. */
+function prCiNotRed(pr) {
+  return Array.isArray(pr?.statusCheckRollup) && !checkResults(pr.statusCheckRollup).failed.length;
 }
 
 function prReviewerPassed(pr) {
@@ -2154,7 +2157,7 @@ function extractIssueNumber(w, branch) {
   return null;
 }
 
-const PR_VIEW_FIELDS = "number,state,headRefOid,headRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision";
+const PR_VIEW_FIELDS = "number,state,headRefOid,headRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision,autoMergeRequest";
 
 function resolvePrForWorker(gh, slug, w, wtBranch) {
   if (!slug) return null;
@@ -2169,7 +2172,7 @@ function resolvePrForWorker(gh, slug, w, wtBranch) {
       "--json", "number,state,headRefOid,headRefName,url", "--limit", "5"], slug);
     if (Array.isArray(list) && list.length) {
       const picked = [...list].sort((a, b2) => (PR_STATE_ORDER[a.state] ?? 9) - (PR_STATE_ORDER[b2.state] ?? 9))[0];
-      if ((picked.state === "OPEN" && !isPersonalSlug(slug)) || picked.state === "MERGED") {
+      if (picked.state === "OPEN" || picked.state === "MERGED") {
         const detailed = viewPr(picked.number);
         if (detailed?.number) return detailed;
       }
@@ -2331,9 +2334,11 @@ function runCleanup(opts, only = null) {
     } else if (pr && pr.state === "OPEN") {
       if (prOwnedByOtherBranch && idlePastThreshold && !stoppedForCheck) {
         reason = "pr-superseded";
-      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && prReviewerPassed(pr) && prCiGreen(pr)) {
+      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && prReviewerPassed(pr) && prCiNotRed(pr)) {
         reason = "pr-ready-for-merge";
         resumeCommand = `fleet-route spawn developer --pr ${pr.number} --repo ${shq(w.repo)} --prompt "<follow-up>"`;
+      } else if (!prOwnedByOtherBranch && !stoppedForCheck && !nonPersonal && mergeArmed(slug, pr)) {
+        reason = "merge-armed";
       }
     } else if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) {
       reason = pr.state === "MERGED" ? "pr-merged" : "pr-closed";
@@ -2383,7 +2388,7 @@ function runCleanup(opts, only = null) {
     } else if (commitsAhead > 0) {
       if (pr?.state === "MERGED") {
         if (!mergedMatchesHead && !squashMatches && !onRemote) skipReasons.push("branch tip does not match merged PR headRefOid");
-      } else if (reason === "pr-ready-for-merge") {
+      } else if (reason === "pr-ready-for-merge" || reason === "merge-armed") {
         if (!headMatchesPr && !onRemote) skipReasons.push("branch has unpushed commits");
       } else if (!onRemote) {
         skipReasons.push("branch has unpushed commits");
@@ -2486,6 +2491,263 @@ function workerWindowOpen(w) {
   }
 }
 
+// ---------- merge ----------
+
+const MERGE = { grace_seconds: 90, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, ...(CONFIG.merge || {}) };
+const MERGE_KEEP_MS = 7 * 86400e3;
+const MERGE_VIEW_FIELDS = "number,state,isDraft,headRefOid,headRefName,baseRefName,url,mergeable,isCrossRepository,statusCheckRollup";
+const PASSED = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
+const PENDING = new Set(["", "PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"]);
+
+const mergeKey = (slug, pr) => `${slug}#${pr}`;
+
+/** The PR's checks by outcome. A cancelled run superseded by another of the same name doesn't count. */
+function checkResults(rollup) {
+  const checks = (rollup || []).map((c) => {
+    const done = !c.status || String(c.status).toUpperCase() === "COMPLETED";
+    const outcome = done ? String(c.conclusion || c.state || "").toUpperCase() : "";
+    return { name: c.name || c.context || "check", outcome };
+  });
+  const superseded = (c) => c.outcome === "CANCELLED" && checks.some((o) => o.name === c.name && o.outcome !== "CANCELLED");
+  const live = checks.filter((c) => !superseded(c));
+  const names = (test) => live.filter((c) => test(c.outcome)).map((c) => c.name);
+  return {
+    passed: names((o) => PASSED.has(o)),
+    pending: names((o) => PENDING.has(o)),
+    failed: names((o) => !PASSED.has(o) && !PENDING.has(o)),
+  };
+}
+
+function ghCall(gh, args, slug) {
+  const r = spawnSync("gh", args, { encoding: "utf8", env: gh.envFor(slug), timeout: 30000, stdio: ["ignore", "pipe", "pipe"] });
+  return { ok: !r.error && r.status === 0, out: r.stdout || "", err: (r.stderr || r.error?.message || "").trim() };
+}
+
+/** The events under a workflow's `on:` key, and whether a manual dispatch would need inputs. */
+function workflowTriggers(yaml) {
+  const lines = yaml.split("\n").filter((l) => !/^\s*(#|$)/.test(l));
+  const at = lines.findIndex((l) => /^["']?on["']?\s*:/.test(l));
+  if (at < 0) return { events: [], needsInputs: false, pathFiltered: false };
+  const inline = lines[at].slice(lines[at].indexOf(":") + 1).replace(/#.*/, "").trim();
+  if (inline) return { events: inline.match(/[a-z_]+/g) || [], needsInputs: false, pathFiltered: false };
+  const end = lines.findIndex((l, i) => i > at && !/^(\s|-)/.test(l));
+  const block = lines.slice(at + 1, end < 0 ? undefined : end);
+  const indent = block[0]?.match(/^\s*/)[0].length;
+  const events = block.filter((l) => l.match(/^\s*/)[0].length === indent)
+    .map((l) => l.trim().match(/^(?:- )?([a-z_]+)/)?.[1]).filter(Boolean);
+  const has = (re) => block.some((l) => re.test(l));
+  return { events, needsInputs: has(/^\s+required:\s*true/), pathFiltered: has(/^\s+paths(-ignore)?:/) };
+}
+
+/** Workflows that run on pull requests at that commit, or null when GitHub could not be read. */
+function prWorkflows(gh, slug, sha) {
+  const list = ghCall(gh, ["api", `repos/${slug}/contents/.github/workflows?ref=${sha}`], slug);
+  if (!list.ok) return /404|not found/i.test(list.err) ? [] : null;
+  const found = [];
+  for (const f of JSON.parse(list.out).filter((e) => /\.ya?ml$/.test(e.name))) {
+    const file = gh.json(["api", `repos/${slug}/contents/${f.path}?ref=${sha}`], slug);
+    if (!file) return null;
+    const t = workflowTriggers(atob(String(file.content).replace(/\s/g, "")));
+    if (t.events.includes("pull_request")) {
+      const dispatchable = t.events.includes("workflow_dispatch") && !t.needsInputs;
+      // a path filter may rightly skip it: only one we can start is certain to run
+      found.push({ path: f.path, name: f.name, dispatchable, expected: dispatchable || !t.pathFiltered });
+    }
+  }
+  return found;
+}
+
+function requiredChecks(gh, slug, base) {
+  const branch = gh.json(["api", `repos/${slug}/branches/${base}`], slug);
+  return branch?.protection?.required_status_checks?.contexts || [];
+}
+
+function updateMerge(key, change) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const state = readState();
+    const merges = Object.fromEntries(Object.entries(state.merges || {})
+      .filter(([, m]) => m.status === "armed" || Date.now() - Date.parse(m.updatedAt) < MERGE_KEEP_MS));
+    merges[key] = { ...merges[key], ...change, updatedAt: new Date().toISOString() };
+    writeState({ ...state, merges });
+    return merges[key];
+  } finally {
+    releaseLock();
+  }
+}
+
+const watcherAlive = (m) => (m.pid ? processAlive(m.pid) : Date.now() - Date.parse(m.updatedAt) < 60e3);
+
+/** Whether the PR will be merged without its worker: GitHub auto-merge, or a live watcher on this head. */
+function mergeArmed(slug, pr) {
+  if (pr.autoMergeRequest) return true;
+  const m = readState().merges?.[mergeKey(slug, pr.number)];
+  return Boolean(m?.status === "armed" && m.head === pr.headRefOid && watcherAlive(m));
+}
+
+function mergeTarget(gh, sel, opts) {
+  if (/^\d+$/.test(sel)) {
+    const repo = gitTry(opts.repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim() ||
+      die(`${opts.repo || "this folder"} is not a git repo`);
+    const slug = parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
+    const worker = Object.values(readWorkers()).find((w) => String(w.pr) === sel &&
+      parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"])) === slug);
+    return { repo: worker?.repo || repo, slug, number: Number(sel), worker };
+  }
+  const worker = resolveWorker(sel);
+  const slug = parseRepoSlug(gitTry(worker.repo, ["remote", "get-url", "origin"]));
+  const branch = inspectWorktree(worker.path, "main").branch;
+  const number = resolvePrForWorker(gh, slug, worker, branch)?.number || die(`no PR found for ${targetOf(worker)}`);
+  return { repo: worker.repo, slug, number, worker };
+}
+
+function startWatcher(key, token, log) {
+  const env = ["PATH", "HOME", "XDG_STATE_HOME"].filter((k) => process.env[k]).map((k) => `${k}=${shq(process.env[k])}`);
+  const command = [process.execPath, fileURLToPath(import.meta.url), "merge-watch", key, token].map(shq);
+  const script = `exec env ${[...env, ...command].join(" ")} >> ${shq(log)} 2>&1`;
+  return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
+}
+
+function merge(sel, opts) {
+  const gh = makeGhHelper();
+  const { repo, slug, number, worker } = mergeTarget(gh, sel, opts);
+  if (!isPersonalSlug(slug)) die(`merge is only for ${PERSONAL_OWNER} repos (${slug || "no GitHub origin"}); a human merges there`);
+  const pr = gh.json(["pr", "view", String(number), "-R", slug, "--json", MERGE_VIEW_FIELDS], slug) ||
+    die(`could not read PR #${number} in ${slug}`);
+  const key = mergeKey(slug, number);
+  if (pr.state === "MERGED") return console.log(`${key}: already merged`);
+  if (pr.state !== "OPEN") die(`${key} is ${pr.state.toLowerCase()}`);
+  if (pr.isDraft) die(`${key} is a draft`);
+  if (pr.mergeable === "CONFLICTING") die(`${key} has conflicts with ${pr.baseRefName}: rebase it first`);
+  const prior = readState().merges?.[key];
+  if (prior?.status === "armed" && prior.head === pr.headRefOid && watcherAlive(prior)) {
+    return console.log(`${key}: already armed (${prior.mode}), log ${prior.log}`);
+  }
+  const { failed } = checkResults(pr.statusCheckRollup);
+  if (failed.length) die(`${key}: CI is red (${failed.join(", ")}): fix it, push and get the review again`);
+
+  // --auto only waits for required checks: without any, GitHub merges while CI is still pending
+  let mode = "watch";
+  if (gh.json(["api", `repos/${slug}`], slug)?.allow_auto_merge && requiredChecks(gh, slug, pr.baseRefName).length) {
+    const r = ghCall(gh, ["pr", "merge", String(number), "-R", slug, "--squash", "--auto", "--delete-branch",
+      "--match-head-commit", pr.headRefOid], slug);
+    if (r.ok) mode = "auto";
+    else console.error(`fleet-route: auto-merge was refused (${r.err.split("\n")[0]}); watching the checks instead`);
+  }
+  const handoffDir = path.join(path.dirname(STATE), "handoffs");
+  fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+  const log = path.join(handoffDir, `merge-${slug.replace("/", "-")}-${number}.log`);
+  const token = `${Date.now()}-${process.pid}`;
+  updateMerge(key, { slug, pr: number, head: pr.headRefOid, repo, worker: worker ? targetOf(worker) : null,
+    mode, token, log, pid: null, status: "armed", note: null, armedAt: new Date().toISOString() });
+  const how = mode === "auto" ? "auto-merge armed" : "watcher armed";
+  if (!startWatcher(key, token, log)) {
+    updateMerge(key, { status: mode === "auto" ? "armed" : "failed", note: "tmux run-shell failed" });
+    if (mode !== "auto") die(`${key}: could not start the watcher (tmux run-shell failed)`);
+    return console.log(`${key}: auto-merge armed, but no watcher (tmux run-shell failed): red CI won't be reported`);
+  }
+  console.log(`${key}: ${how} at ${pr.headRefOid.slice(0, 7)}; no need to wait for CI. Log: ${log}`);
+}
+
+/** Red CI and other dead ends go to the orchestrator ledger, and to the worker when it is still there. */
+function reportUnmerged(gh, m, why) {
+  if (m.mode === "auto") ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--disable-auto"], m.slug);
+  const fix = `PR #${m.pr} (${m.slug}) was not merged: ${why}.`;
+  const w = m.worker ? readWorkers()[m.worker] : null;
+  const alive = w && !w.pruned && fs.existsSync(w.path) && agentFor(w, liveAgents());
+  const sent = alive && workmux(["send", m.worker, "--",
+    `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-route merge ${m.pr}.`]).code === 0;
+  const next = sent ? `Sent to ${m.worker}.` :
+    `Resume with: fleet-route spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
+  const ledger = path.join(path.dirname(STATE), "orchestrators", `${path.basename(m.repo)}.md`);
+  fs.mkdirSync(path.dirname(ledger), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(ledger, `- ${new Date().toISOString()} merge: ${fix} ${next}\n`);
+  updateMerge(mergeKey(m.slug, m.pr), { status: "failed", note: why });
+  console.log(`${fix} ${next}`);
+}
+
+function finishMerged(gh, m, leftBranch) {
+  // gh leaves the branch behind after auto-merge; a failure here means it is already gone
+  if (leftBranch) ghCall(gh, ["api", "-X", "DELETE", `repos/${m.slug}/git/refs/heads/${leftBranch}`], m.slug);
+  updateMerge(mergeKey(m.slug, m.pr), { status: "merged" });
+  console.log(`PR #${m.pr} (${m.slug}) merged`);
+}
+
+/**
+ * What CI still has to happen on this head, starting the pull_request workflows that never ran.
+ * `failed` and `pending` list names; `ready` means nothing is left to wait for.
+ */
+function ciState(gh, m, pr, ctx) {
+  const checks = checkResults(pr.statusCheckRollup);
+  if (checks.failed.length) return { failed: checks.failed, pending: checks.pending, ready: false };
+  ctx.workflows ??= prWorkflows(gh, m.slug, m.head);
+  const listed = gh.json(["api", `repos/${m.slug}/actions/runs?head_sha=${m.head}&per_page=100`], m.slug);
+  if (!ctx.workflows || !listed) return { failed: [], pending: ["GitHub lookup"], ready: false };
+  const runs = (listed.workflow_runs || []).filter((r) => ctx.workflows.some((f) => r.path?.startsWith(f.path)));
+  const { failed, pending } = checkResults(runs.map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion })));
+  const ran = (f) => runs.some((r) => r.path.startsWith(f.path));
+  const graceOver = Date.now() - Date.parse(m.armedAt) >= MERGE.grace_seconds * 1000;
+  if (graceOver && !pr.isCrossRepository) {
+    for (const f of ctx.workflows.filter((x) => x.dispatchable && !ran(x) && !ctx.dispatched.has(x.path))) {
+      const r = ghCall(gh, ["workflow", "run", f.name, "-R", m.slug, "--ref", pr.headRefName], m.slug);
+      console.log(r.ok ? `started ${f.name} on ${pr.headRefName}` : `could not start ${f.name}: ${r.err.split("\n")[0]}`);
+      if (r.ok) ctx.dispatched.add(f.path);
+    }
+  }
+  const missing = ctx.workflows.filter((f) => (ctx.dispatched.has(f.path) || f.dispatchable) && !ran(f)).map((f) => f.name);
+  const unseen = ctx.required.filter((n) => !checks.passed.includes(n));
+  const started = !ctx.workflows.some((f) => f.expected) || runs.length > 0;
+  const waiting = [...new Set([...checks.pending, ...pending, ...missing, ...unseen])];
+  if (!started && !waiting.length) waiting.push("CI that never started");
+  return { failed, pending: waiting, ready: graceOver && !waiting.length };
+}
+
+/** One look at the PR; true when there is nothing left to watch. */
+function watchOnce(gh, m, ctx) {
+  const pr = gh.json(["pr", "view", String(m.pr), "-R", m.slug, "--json", MERGE_VIEW_FIELDS], m.slug);
+  const expired = Date.now() - Date.parse(m.armedAt) >= MERGE.timeout_minutes * 60e3;
+  if (!pr) {
+    if (expired) reportUnmerged(gh, m, "timed out: GitHub could not be read");
+    return expired;
+  }
+  if (pr.state === "MERGED") return finishMerged(gh, m, pr.isCrossRepository ? null : pr.headRefName), true;
+  const dead = pr.state !== "OPEN" ? "it was closed"
+    : pr.headRefOid !== m.head ? "a commit was pushed after the merge was armed"
+      : pr.mergeable === "CONFLICTING" ? `it has conflicts with ${pr.baseRefName}` : null;
+  if (dead) return reportUnmerged(gh, m, dead), true;
+  ctx.required ??= requiredChecks(gh, m.slug, pr.baseRefName);
+  const ci = ciState(gh, m, pr, ctx);
+  if (ci.failed.length) return reportUnmerged(gh, m, `CI is red (${ci.failed.join(", ")})`), true;
+  let refused = "";
+  if (ci.ready && m.mode === "watch") {
+    const r = ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--squash", "--delete-branch",
+      "--match-head-commit", m.head], m.slug);
+    if (r.ok) return finishMerged(gh, m, null), true;
+    refused = r.err.split("\n")[0];
+    console.log(`merge failed: ${refused}`);
+  }
+  if (!expired) return false;
+  const left = ci.pending.length ? `still waiting for ${ci.pending.join(", ")}` : refused || "GitHub has not merged it";
+  return reportUnmerged(gh, m, `timed out after ${MERGE.timeout_minutes} minutes, ${left}`), true;
+}
+
+/** The detached watcher behind `merge`; it stops when a later `merge` of the same PR replaces it. */
+function mergeWatch(key, token) {
+  const gh = makeGhHelper();
+  const ctx = { dispatched: new Set() };
+  const current = () => {
+    const m = readState().merges?.[key];
+    return m?.status === "armed" && m.token === token ? m : null;
+  };
+  if (!current()) return;
+  updateMerge(key, { pid: process.pid });
+  for (let delay = MERGE.poll_seconds; ; delay = Math.min(delay * 1.5, MERGE.max_poll_seconds)) {
+    const m = current();
+    if (!m || watchOnce(gh, m, ctx)) return;
+    sleep(delay * 1000);
+  }
+}
+
 // ---------- permissions ----------
 
 function readJson(file) {
@@ -2549,6 +2811,8 @@ const commands = {
   sync: () => sync({ dryRun: !!opts["dry-run"], json: !!opts.json }),
   handoff: () => handoff(pos[0] || die("handoff needs a worker name"), opts),
   cleanup: () => cleanup(opts),
+  merge: () => merge(pos[0] || die("merge needs a PR number or a worker name"), opts),
+  "merge-watch": () => mergeWatch(pos[0], pos[1]),
   permissions: () => permissions(opts),
   roles: () => {
     for (const [name, r] of Object.entries(CONFIG.roles)) {
