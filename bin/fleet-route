@@ -2171,7 +2171,8 @@ function resolvePrForWorker(gh, slug, w, wtBranch) {
 /** A shell command printing HEAD and a tree of every file that isn't ignored, built in a throwaway index. */
 function worktreeStateCommand(worktree) {
   const git = `git -C ${shq(worktree)}`;
-  return `i=$(mktemp -u); ${git} rev-parse HEAD; GIT_INDEX_FILE=$i ${git} read-tree HEAD && GIT_INDEX_FILE=$i ${git} add -A && GIT_INDEX_FILE=$i ${git} write-tree; rm -f "$i"`;
+  // status as well: the tree only records a submodule's commit, not edits inside it
+  return `i=$(mktemp -u); ${git} rev-parse HEAD; ${git} status --porcelain --untracked-files=all; GIT_INDEX_FILE=$i ${git} read-tree HEAD && GIT_INDEX_FILE=$i ${git} add -A && GIT_INDEX_FILE=$i ${git} write-tree; rm -f "$i"`;
 }
 
 const worktreeState = (worktree) =>
