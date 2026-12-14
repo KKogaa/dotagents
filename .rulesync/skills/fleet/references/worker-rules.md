@@ -33,6 +33,10 @@ human or while your PR still waits to be merged.
 
 Use grep/glob to locate before reading; read only needed line ranges, never whole large files,
 and never reread content already in context. Keep checks quiet, report only failures, and
-never paste long logs. Delegate broad exploration for a concise summary. Compact after the
-plan, before verification, and before the push gate; Claude Code, agy, Copilot CLI and
-OpenCode use `/compact`.
+never paste long logs. Delegate broad exploration for a concise summary.
+
+While iterating, run only the affected tests (the project's `.claude/fleet.md` fast checks
+when present); run the full suite, lint and format once before the push gate, and again
+only after a rebase or a later file change. Don't re-download tools with `npx -y`: use the
+installed or lockfile-pinned one, else install the pinned version once into the session
+scratchpad. Run doc checks only when docs changed.

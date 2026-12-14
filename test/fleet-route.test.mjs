@@ -257,9 +257,9 @@ test("pick --agent-cmd prints the harness CLI with the candidate's model and eff
   assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd").out.trim(),
     "agy --dangerously-skip-permissions --model gemini-4-neon-medium");
   assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy").out.trim(),
-    "claude --autocompact 120k --model sonnet --effort medium");
+    "claude --autocompact 200k --model sonnet --effort medium");
   const json = JSON.parse(t.run("pick", "reviewer", "--no-sync", "--json", "--skip", "agy").out);
-  assert.equal(json.agentCmd, "claude --autocompact 120k --model opus --effort high");
+  assert.equal(json.agentCmd, "claude --autocompact 200k --model opus --effort high");
 });
 
 test("worker launch settings apply to Copilot and OpenCode without changing other harnesses", () => {
