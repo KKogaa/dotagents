@@ -1663,8 +1663,8 @@ function settle(w, agent, text = capture(w)) {
   }
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
   if (openHumanPrompt(text, w.harness)) {
-    if (permissionDialog(text)) {
-      return { outcome: `waiting for the human on a ${w.harness} permission dialog: relay what it asks (\`workmux capture ${targetOf(w)} -n 30\`); don't answer it from the orchestrator, fix the standing permissions instead (\`fleet-route permissions\`)`, code: 2 };
+    if ((w.harness === "agy" && openAgyDialog(text)) || permissionDialog(text)) {
+      return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: relay what it asks (\`workmux capture ${targetOf(w)} -n 30\`); don't answer it from the orchestrator, fix the standing permissions instead (\`fleet-route permissions\`)`, code: 2 };
     }
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question`, code: 2 };
   }

@@ -681,7 +681,7 @@ test("wait reports agy's file access dialog as waiting, and not a pane that move
 
   const open = wait("working", dialog);
   assert.equal(open.code, 2, open.out);
-  assert.match(open.out, /waiting for the human/);
+  assert.match(open.out, /waiting for the human on an agy permission dialog/);
   assert.equal(wait("working", dialog.replace("> 1.", "❯ 1.")).code, 2, "a ❯ selector is read too");
 
   for (const after of [
