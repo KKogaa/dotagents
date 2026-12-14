@@ -2530,14 +2530,43 @@ function workflowTriggers(yaml) {
   const indent = block[0]?.match(/^\s*/)[0].length;
   const events = block.filter((l) => l.match(/^\s*/)[0].length === indent)
     .map((l) => l.trim().match(/^(?:- )?([a-z_]+)/)?.[1]).filter(Boolean);
-  const has = (re) => block.some((l) => re.test(l));
-  // `types: [closed]` is a post-merge job (often a deploy), not a check on the PR
-  const onlyAfterClose = has(/^\s+types:\s*\[\s*closed\s*\]/) ||
-    (has(/^\s+- closed\s*$/) && !has(/^\s+- (opened|synchronize|reopened)\b/));
-  return { events, onlyAfterClose, needsInputs: has(/^\s+required:\s*true/), pathFiltered: has(/^\s+paths(-ignore)?:/) };
+  const has = (lines, re) => lines.some((l) => re.test(l));
+  const pull = eventBlock(block, indent, "pull_request");
+  const types = listUnder(pull, "types");
+  return {
+    events,
+    // `types: [closed]` is a post-merge job (often a deploy), not a check on the PR
+    onlyAfterClose: Boolean(types?.length) && types.every((x) => x === "closed"),
+    onPush: !types || types.some((x) => ["opened", "synchronize", "reopened"].includes(x)),
+    branches: listUnder(pull, "branches"),
+    needsInputs: has(block, /^\s+required:\s*true/),
+    pathFiltered: has(pull, /^\s+paths(-ignore)?:/),
+  };
 }
 
-function readPrWorkflows(gh, slug, sha) {
+/** The lines of one event under `on:`. */
+function eventBlock(block, indent, event) {
+  const depth = (l) => l.match(/^\s*/)[0].length;
+  const from = block.findIndex((l) => depth(l) === indent && l.trim().startsWith(`${event}:`));
+  if (from < 0) return [];
+  const rest = block.slice(from + 1);
+  const to = rest.findIndex((l) => depth(l) <= indent);
+  return to < 0 ? rest : rest.slice(0, to);
+}
+
+/** The values of a `key:` list, inline or dashed; null when the key is absent. */
+function listUnder(lines, key) {
+  const at = lines.findIndex((l) => l.trim().startsWith(`${key}:`));
+  if (at < 0) return null;
+  const inline = lines[at].slice(lines[at].indexOf(":") + 1).replace(/#.*/, "").trim();
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((l) => !l.trim().startsWith("- "));
+  const values = inline ? inline.replace(/^\[|\]$/g, "").split(",")
+    : rest.slice(0, end < 0 ? undefined : end).map((l) => l.trim().slice(2).replace(/\s#.*/, ""));
+  return values.map((v) => v.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+}
+
+function readPrWorkflows(gh, slug, sha, base) {
   const list = ghCall(gh, ["api", `repos/${slug}/contents/.github/workflows?ref=${sha}`], slug);
   if (!list.ok) return /404|not found/i.test(list.err) ? [] : null;
   const found = [];
@@ -2547,8 +2576,10 @@ function readPrWorkflows(gh, slug, sha) {
     const t = workflowTriggers(atob(String(file.content).replace(/\s/g, "")));
     if (t.events.includes("pull_request") && !t.onlyAfterClose) {
       const dispatchable = t.events.includes("workflow_dispatch") && !t.needsInputs;
-      const mayBeSkippedByPathFilter = t.pathFiltered && !dispatchable;
-      found.push({ path: f.path, name: f.name, dispatchable, expected: !mayBeSkippedByPathFilter });
+      // a glob may match the base, so only a list of plain names rules it out
+      const otherBase = Boolean(t.branches?.every((b) => !/[*?+[!]/.test(b) && b !== base));
+      const mayNotRun = t.pathFiltered || otherBase || t.onPush === false;
+      found.push({ path: f.path, name: f.name, dispatchable, expected: dispatchable || !mayNotRun });
     }
   }
   return found;
@@ -2708,7 +2739,7 @@ function startWorkflowsThatNeverRan(gh, slug, branch, ctx, ran) {
 function ciState(gh, m, pr, ctx) {
   const checks = checkResults(pr.statusCheckRollup);
   if (checks.failed.length) return { failed: checks.failed, pending: checks.pending, ready: false };
-  ctx.workflows ??= readPrWorkflows(gh, m.slug, m.head);
+  ctx.workflows ??= readPrWorkflows(gh, m.slug, m.head, pr.baseRefName);
   const listed = gh.json(["api", `repos/${m.slug}/actions/runs?head_sha=${m.head}&per_page=100`], m.slug);
   if (!ctx.workflows || !listed) return { failed: [], pending: ["GitHub lookup"], ready: false };
   const runs = (listed.workflow_runs || []).filter((r) => ctx.workflows.some((f) => r.path?.startsWith(f.path)));

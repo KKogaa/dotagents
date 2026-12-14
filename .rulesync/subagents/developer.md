@@ -394,11 +394,12 @@ changes small, root-cause focused, and backed by behavioral tests.
   **Needs discussion**, do not move it to Done — stop and escalate to the human.
 - **Merge policy (profile-based)**:
   - **Personal projects (`origin` owned by `KKogaa`)**: once the reviewer gate passes
-    (**Ready to merge**, 0 unresolved Blocker/Important), run
+    (**Ready to merge**, 0 unresolved Blocker/Important) and any E2E run is reported, run
     `~/.aiglobal/bin/fleet-route merge <n>` and end; never merge with `gh pr merge`. It
     returns at once: GitHub auto-merge or a background watcher squash-merges when CI is
     green and deletes the branch, and red CI comes back to you (if still running) or to
-    the orchestrator. After a fix, push, get the review again and re-run it. Only when
+    the orchestrator. Before pushing to a PR you already armed, run
+    `gh pr merge <n> --disable-auto`; then push, get the review again and re-run it. Only when
     your handoff says the orchestrator controls merge order, end without running it.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`)**: **never merge the PR into
     `develop` (or any base branch)**, even after `reviewer` (`cix-pr-reviewer`) passes

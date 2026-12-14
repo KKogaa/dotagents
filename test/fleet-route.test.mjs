@@ -1865,6 +1865,20 @@ test("the watcher never merges while CI that should run has not", () => {
   assert.equal(m.entry().status, "failed");
 });
 
+test("the watcher reads filters from the pull_request event and this base only", () => {
+  for (const [yml, merged] of [
+    ["on:\n  pull_request:\n    branches: [release]\n", true],
+    ["on:\n  pull_request:\n    branches:\n      - main\n", false],
+    ["on:\n  push:\n    paths: [src]\n  pull_request:\n", false],
+    ["on:\n  pull_request:\n    types: [labeled]\n", true],
+  ]) {
+    const m = mergeSetup({ ghFx: { workflows: { "ci.yml": yml } }, prFx: { statusCheckRollup: [green] } });
+    m.merge();
+    m.watch();
+    assert.equal(m.entry().status, merged ? "merged" : "failed", yml);
+  }
+});
+
 test("red CI disarms auto-merge and goes to the live worker, or to the ledger with the respawn command", () => {
   for (const alive of [true, false]) {
     const m = mergeSetup({
