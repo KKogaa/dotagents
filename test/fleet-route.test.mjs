@@ -119,6 +119,10 @@ fs.appendFileSync(process.env.FAKE_TOKTOP_LOG, JSON.stringify(process.argv.slice
 process.stdout.write(fs.readFileSync(process.env.FAKE_TOKTOP_FIXTURE, "utf8"));
 `;
 
+const FAKE_TMUX = `#!/usr/bin/env node
+require("fs").appendFileSync(process.env.FAKE_TMUX_LOG, JSON.stringify(process.argv.slice(2)) + "\\n");
+`;
+
 // A fake harness CLI on PATH, so every harness counts as installed.
 const FAKE_CLI = "#!/bin/sh\\nexit 0\\n";
 
@@ -138,6 +142,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   fs.writeFileSync(path.join(bin, "workmux"), FAKE_WORKMUX, { mode: 0o755 });
   for (const cli of ["claude", "agy", "copilot", "opencode"]) fs.writeFileSync(path.join(bin, cli), FAKE_CLI, { mode: 0o755 });
   if (gh) fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "tmux"), FAKE_TMUX, { mode: 0o755 });
   // Never the real toktop: it would start claude and agy. Off unless a test gives quotas.
   const toktopBin = path.join(dir, "toktop-bin", "toktop");
   if (toktop) {
@@ -161,6 +166,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     PATH: `${bin}:/usr/bin:/bin`, HOME: home, XDG_STATE_HOME: path.join(dir, "state"),
     FAKE_WM_FIXTURE: fixture, FAKE_WM_LOG: path.join(dir, "workmux.log"),
     FAKE_GH_FIXTURE: ghFixture, FAKE_GH_LOG: path.join(dir, "gh.log"),
+    FAKE_TMUX_LOG: path.join(dir, "tmux.log"),
     FLEET_ROUTE_TOKTOP: toktop ? toktopBin : "off",
     FAKE_TOKTOP_FIXTURE: path.join(dir, "toktop.json"), FAKE_TOKTOP_LOG: path.join(dir, "toktop.log"),
   };
@@ -199,7 +205,8 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const wmCalls = () => lines(env.FAKE_WM_LOG);
   const ghCalls = () => lines(env.FAKE_GH_LOG);
-  return { dir, home, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls };
+  const tmuxCalls = () => lines(env.FAKE_TMUX_LOG);
+  return { dir, home, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls, tmuxCalls };
 }
 
 const git = (cwd, ...a) => {
@@ -1614,4 +1621,110 @@ test("workmux check status classifies detail vs capture across wait, send, sync,
   }));
   const clRes = JSON.parse(cl.run("cleanup", "--json").out);
   assert.deepEqual(clRes.candidates, [], "cleanup must never treat a check worker as finished work");
+});
+
+function pruneSetup(fx, specs, prs = () => []) {
+  const t = setup(fx, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  const repos = Object.fromEntries(Object.entries(specs).map(([name, o]) => [name, workerRepo(t, name, `feat/${name}`, o)]));
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: Object.fromEntries(Object.values(repos).map(({ w }) => [`proj:${w.name}`, w])) }));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({ tokens: { KKogaa: SECRET }, prs: prs(repos) }));
+  return { t, repos };
+}
+
+const pr = (number, state, name, headRefOid) => ({ number, state, headRefName: `feat/${name}`, headRefOid });
+const removed = (t) => t.wmCalls().filter((c) => c.args[0] === "remove").map((c) => c.args[1]);
+
+test("cleanup --self schedules removal through tmux for a merged or PR-less worker, and drops its trust", () => {
+  const { t, repos } = pruneSetup({ agents: [agent("merged", "agy", "working")], list: [] },
+    { merged: { trusted: "/wt/merged" }, nopr: { commits: 0 } },
+    (r) => [pr(1, "MERGED", "merged", r.merged.headOid)]);
+  const settings = path.join(t.home, ".gemini", "antigravity-cli", "settings.json");
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, JSON.stringify({ trustedWorkspaces: ["/keep", "/wt/merged"] }));
+
+  for (const [name, reason] of [["merged", "pr-merged"], ["nopr", "self-finished"]]) {
+    const r = t.runIn(repos[name].w.path, "cleanup", "--self", "--json");
+    assert.equal(r.code, 0, r.out + r.err);
+    const [c] = JSON.parse(r.out).candidates;
+    assert.deepEqual([c.worker, c.reason, c.action], [`proj:${name}`, reason, "scheduled"]);
+    const [cmd, flag, script] = t.tmuxCalls().at(-1);
+    assert.deepEqual([cmd, flag], ["run-shell", "-b"]);
+    assert.match(script, /^sleep 60; /);
+    assert.match(script, new RegExp(`capture '?proj:${name}'? -n 200 > '?${c.log}'?`));
+    assert.match(script, new RegExp(`remove --force --keep-branch '?${name}'?$`));
+    assert.equal(t.state().workers[`proj:${name}`].pruned.log, c.log);
+  }
+  assert.deepEqual(removed(t), [], "removal is left to tmux, outside the worker's process");
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")).trustedWorkspaces, ["/keep"]);
+
+  fs.rmSync(repos.merged.w.path, { recursive: true });
+  const w = t.run("wait", "merged");
+  assert.equal(w.code, 0, w.out + w.err);
+  assert.match(w.out, /pruned itself, its last output is in .*proj-merged-final\.txt/);
+});
+
+test("cleanup --self keeps a worker with unpushed commits, uncommitted changes or an open PR", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] },
+    { unpushed: {}, dirty: { dirty: true }, open: {} },
+    (r) => [pr(2, "MERGED", "dirty", r.dirty.headOid), pr(3, "OPEN", "open", r.open.headOid)]);
+  for (const [name, why] of [["unpushed", /unpushed commits/], ["dirty", /uncommitted changes/], ["open", /PR #3 is open/]]) {
+    const r = t.runIn(repos[name].w.path, "cleanup", "--self", "--json");
+    assert.equal(r.code, 1, r.out + r.err);
+    const res = JSON.parse(r.out);
+    assert.match(res.skipped[0].reasons.join("; "), why);
+    if (name === "dirty") assert.match(fs.readFileSync(res.skipped[0].patchFile, "utf8"), /\+dirty/);
+  }
+  assert.deepEqual(t.tmuxCalls(), []);
+  assert.deepEqual(removed(t), []);
+
+  const outside = t.run("cleanup", "--self");
+  assert.equal(outside.code, 1);
+  assert.match(outside.err, /inside the worktree of a worker/);
+});
+
+test("cleanup --self keeps a worker when the PR lookup fails", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] }, { nopr: { commits: 0 } });
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), "not json");
+  const r = t.runIn(repos.nopr.w.path, "cleanup", "--self");
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /could not check for a PR/);
+  assert.deepEqual(t.tmuxCalls(), []);
+});
+
+test("wait removes a worker that is done with a merged PR and shows its last output, but not one with an open PR", () => {
+  const { t } = pruneSetup({
+    agents: [agent("merged", "agy", "done"), agent("open", "agy", "done")],
+    captures: { "proj:merged": "Merged. Final report.", "proj:open": "PR ready." }, list: [],
+  }, { merged: {}, open: {} }, (r) => [pr(1, "MERGED", "merged", r.merged.headOid), pr(2, "OPEN", "open", r.open.headOid)]);
+
+  const kept = t.run("wait", "open", "--any");
+  assert.equal(kept.code, 0, kept.out + kept.err);
+  assert.doesNotMatch(kept.out, /removed|kept/);
+
+  const r = t.run("wait", "merged", "--any");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /removed the worker \(pr-merged\)/);
+  assert.match(r.out, /--- last output ---\nMerged\. Final report\./);
+  assert.deepEqual(removed(t), ["merged"]);
+  assert.deepEqual(Object.keys(t.state().workers), ["proj:open"]);
+});
+
+test("wait --first-turn removes a dead spawn at once, saving a patch first, and keeps one with commits", () => {
+  const { t } = pruneSetup({ agents: [], list: [{ handle: "clean" }] }, { clean: { commits: 0 }, dirty: { commits: 0, untracked: true }, ahead: {} });
+  const dead = (name) => t.run("wait", name, "--first-turn", "--timeout", "1s", "--interval", "1s", "--json");
+
+  for (const name of ["clean", "dirty"]) {
+    const r = dead(name);
+    assert.equal(r.code, 6, r.out + r.err);
+    const res = JSON.parse(r.out);
+    assert.match(res.outcome, /never started; spawn it again; removed the worker \(dead-spawn\)/);
+    if (name === "dirty") assert.match(fs.readFileSync(res.cleanup.patchFile, "utf8"), /\+new work/);
+  }
+  const kept = dead("ahead");
+  assert.equal(kept.code, 6, kept.out + kept.err);
+  assert.match(JSON.parse(kept.out).outcome, /kept the worker: it has commits or a PR/);
+  assert.deepEqual(removed(t), ["clean", "dirty"]);
+  assert.deepEqual(Object.keys(t.state().workers), ["proj:ahead"]);
 });

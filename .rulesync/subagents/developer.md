@@ -379,13 +379,14 @@ changes small, root-cause focused, and backed by behavioral tests.
      done`, when the repo has a Project and it hasn't been moved already).
   2. When running as a workmux worker (your prompt starts with the fleet worker
      rules), end your turn with a short final report: `Done: <pr-url>`, the review
-     verdict, the checks, and any manual follow-ups (or `Abandoned: <why>`). The
-     orchestrator reads it with `fleet-route wait` and runs `fleet-route cleanup --kill`
-     right away. In non-personal projects, do **not** keep the worker idling waiting for
-     teammates to merge: once the PR passes the reviewer gate, CI is green, and the
-     worktree is clean with nothing unpushed, `fleet-route cleanup` removes the worker
-     immediately and prints the `fleet-route spawn --pr <n>` to resume later if review
-     comments arrive.
+     verdict, the checks, and any manual follow-ups (or `Abandoned: <why>`).
+     As your very last step, after the PR has merged (personal), when you end a task with
+     no PR, or once a non-personal PR is Done (reviewer gate passed, CI green, clean, all
+     pushed), run `~/.aiglobal/bin/fleet-route cleanup --self` and say what it printed in
+     the report: it removes this worker 60s later, or names why it kept it. Do not run it
+     while a PR waits for the orchestrator to merge it or while you wait on the human. Do
+     **not** keep the worker idling for teammates to merge; resume later with
+     `fleet-route spawn developer --pr <n>` if review comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
   If blockers remain after one fix round or the verdict is **Requiere discusión** /
@@ -395,7 +396,7 @@ changes small, root-cause focused, and backed by behavioral tests.
     gate passes (**Ready to merge**, 0 unresolved Blocker/Important), CI is green, and
     the PR is mergeable — squash-merge with the `KKogaa` account
     (`GH_TOKEN=$(gh auth token -u KKogaa) gh pr merge <n> --squash --delete-branch`),
-    delete the branch, and clean up the worker (`fleet-route cleanup --kill`). In an
+    delete the branch, and as a worker run `fleet-route cleanup --self` last. In an
     orchestrator-managed multi-worker run, leave merging and merge order to the
     orchestrator (so sibling PRs merge in a conflict-safe order); when run standalone,
     `developer` merges it directly.
@@ -403,8 +404,8 @@ changes small, root-cause focused, and backed by behavioral tests.
     `develop` (or any base branch)**, even after `reviewer` (`cix-pr-reviewer`) passes
     and says it is ready to merge — Done = the PR into `develop` is created, passes the
     reviewer gate, and CI is green; merging always stays with the human. Move the story
-    to Done and end with the short final report so the orchestrator removes the worker
-    right away (resume later with `fleet-route spawn developer --pr <n>` if review
+    to Done, run `fleet-route cleanup --self` and end with the short final report
+    (resume later with `fleet-route spawn developer --pr <n>` if review
     comments arrive).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read

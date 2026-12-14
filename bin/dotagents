@@ -53,7 +53,7 @@ bin/fleet-route (spawn, wait, send, handoff, cleanup).
 
 Options:
   --no-generate                    Skip \`rulesync generate\` after add/install/update.
-  --no-timer                       Skip installing the hourly worker cleanup systemd user timer.
+  --no-timer                       Skip installing the 10-minute worker cleanup systemd user timer.
   --json                           Machine-readable output for doctor and list.`;
 
 // ---------- helpers ----------
@@ -618,10 +618,10 @@ function cleanupUnits() {
   ].join("\n");
   const timer = [
     "[Unit]",
-    "Description=Run dotagents fleet-route cleanup hourly",
+    "Description=Run dotagents fleet-route cleanup every 10 minutes",
     "",
     "[Timer]",
-    "OnCalendar=hourly",
+    "OnCalendar=*:0/10",
     "Persistent=true",
     "",
     "[Install]",
@@ -670,7 +670,7 @@ export function installCleanupTimer(opts) {
     : reload;
   const wrote = stale.length ? `wrote ${stale.join(", ")}` : "units up to date";
   if (enable.status === 0) {
-    console.log(`worker cleanup timer: ${wrote}; ${CLEANUP_TIMER} enabled (hourly -> ${CLEANUP_LOG})`);
+    console.log(`worker cleanup timer: ${wrote}; ${CLEANUP_TIMER} enabled (every 10 minutes -> ${CLEANUP_LOG})`);
   } else {
     console.log(`worker cleanup timer: ${wrote} in ${SYSTEMD_USER_DIR}, but could not enable via systemctl --user: ${(enable.stderr || enable.error?.message || "unavailable").trim()}`);
   }
