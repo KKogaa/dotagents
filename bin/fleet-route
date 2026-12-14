@@ -1030,7 +1030,9 @@ function openAgyDialog(text) {
     options.length - 1 - last <= 3 && !options.some((l) => /for shortcuts/i.test(l));
 }
 
-const PERMISSION_DIALOG = /copilot needs information|do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i;
+// Copilot's ask_user form: an open prompt, but the question is the orchestrator's to relay.
+const QUESTION_FORM = /copilot needs information/i;
+const PERMISSION_DIALOG = /do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i;
 
 function permissionDialog(text) {
   const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
@@ -1043,7 +1045,7 @@ function openHumanPrompt(text, harness) {
   if (harness === "agy" && openAgyDialog(text)) return true;
   const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
     .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
-  const dialog = tail.some((l) => PERMISSION_DIALOG.test(l));
+  const dialog = tail.some((l) => PERMISSION_DIALOG.test(l) || QUESTION_FORM.test(l));
   const prompt = tail.some((l) => GATE.some((re) => re.test(l)));
   const interactive = tail.some((l) => /\benter\b.*\b(?:accept|select|choose|confirm)\b|\b(?:y\/n|yes\/no)\b/i.test(l));
   const choices = tail.some((l) => /^(?:[>❯●•*]\s*)?(?:\d+[.)]\s*)?(?:allow|deny|yes|no|once|always|approve|cancel|skip|continue)\b/i.test(l));

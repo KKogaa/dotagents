@@ -663,6 +663,21 @@ test("wait reports an open Copilot selection dialog at the bottom of the pane", 
   assert.match(r.out, /waiting for the human on a copilot permission dialog/);
 });
 
+test("wait reports a Copilot question form as a question, not a permission dialog", () => {
+  const workers = { "proj:c1": worker("c1", "copilot", "auto") };
+  const capture = [
+    "Copilot needs information.",
+    "Which storage should the design use?",
+    "> 1. Local files",
+    "  2. A database",
+    "Enter to select",
+  ].join("\n");
+  const t = setup({ agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": capture } }, { workers });
+  const r = t.run("wait", "c1", "--any", "--timeout", "1s", "--interval", "1s");
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /waiting for the human: read .* and relay its question/);
+});
+
 test("wait reports agy's file access dialog as waiting, and not a pane that moved past it", () => {
   const workers = { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
   const dialog = [
