@@ -134,18 +134,25 @@ bin/dotagents doctor       # versions, installs, and whether generated files are
 
 Ask the `product-owner` agent with a rough idea. It runs three `product-explorer`
 subagents in parallel (users, market and technical lenses), shows you the directions,
-helps you choose and scope a first version, then writes
-`docs/product/<slug>/brief.md` and `backlog.json` (epics → stories with acceptance
-criteria, priority and size). After you approve the preview, it runs:
+helps you choose and scope a first version, then writes `brief.md` and
+`backlog.json` (epics → stories with acceptance criteria, priority and size). Those
+working files live outside every repo, in
+`~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/`; nothing is added to the
+product's repo. The shared, durable copy is GitHub. After you approve the preview, it
+runs:
 
 ```bash
-bin/backlog validate docs/product/<slug>/backlog.json   # format check, no network
-bin/backlog plan  docs/product/<slug>/backlog.json      # what would be created
-bin/backlog apply docs/product/<slug>/backlog.json      # issues, sub-issues, Project items
+dir=~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>
+bin/backlog validate $dir/backlog.json   # format check, no network
+bin/backlog plan  $dir/backlog.json      # what would be created
+bin/backlog apply $dir/backlog.json      # issues, sub-issues, Project items
 ```
 
 `apply` creates epics as issues with stories as sub-issues, links dependencies, and
-creates the GitHub Project if missing, with Priority and Size fields. Re-running it
+creates the GitHub Project if missing, with Priority and Size fields. The `brief.md`
+next to the backlog file becomes the Project README and a marked "Product brief" block
+in each epic issue (without one, the README is built from the file's `product` fields).
+On later runs only that block is refreshed in existing epics. Re-running it
 never duplicates: each issue carries a hidden `backlog-id`. GitHub Projects need the
 `project` scope (`gh auth refresh -h github.com -s project`).
 

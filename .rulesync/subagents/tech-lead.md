@@ -28,8 +28,11 @@ You build the skeleton, not features. Stories are for the developers and their a
 
 ## Inputs
 
-- The product brief and backlog, usually `docs/product/<slug>/brief.md` and
-  `backlog.json` from the **product-owner**. Read both first. If there are none,
+- The product brief and backlog from the **product-owner**. Read both first: the
+  local copies in `~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/`
+  (`brief.md`, `backlog.json`) when they exist on this machine, else the brief from the
+  GitHub Project README or an epic issue and the backlog from the epic and story
+  issues. Link to the brief by its Project URL, never a local path. If there are none,
   ask for a 3-line description of the product and its first version, or suggest
   running the product-owner first if the idea is still fuzzy.
 - The repo, if it exists. Check its state:

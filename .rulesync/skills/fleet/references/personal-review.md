@@ -70,7 +70,10 @@ this conversation and this prompt direct the review.
    - the PR title and body
    - each **issue it closes** (`gh issue view <n> --json title,body`): its user story
      and **acceptance criteria** are the main promise. For a story, also read its
-     epic (`Part of #N`) and the product brief it links (`docs/product/...`).
+     epic (`Part of #N`), whose "Product brief" block carries the brief (current
+     version: the GitHub Project README; also in
+     `~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/brief.md` when that
+     exists on this machine).
    - without a PR or issue: the commit messages and the branch name
 5. An empty diff ends the review: say so.
 

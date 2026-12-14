@@ -65,7 +65,7 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 | `external-agents.json` | external agents, each pinned to a commit `sha` |
 | `requirements.json` | required Node, pinned rulesync, gh and tool versions |
 | `bin/dotagents` | the installer (Node, no dependencies) |
-| `bin/backlog` | turns an approved `backlog.json` into GitHub issues, sub-issues and Project items; used by `product-owner` (`backlog schema` prints the format) |
+| `bin/backlog` | turns an approved `backlog.json` into GitHub issues, sub-issues and Project items; publishes the `brief.md` next to it to the Project README and epic issues; used by `product-owner`, whose files live in `~/.local/state/dotagents/backlogs/` (`backlog schema` prints the format) |
 | `bin/repo-setup` | creates and configures a GitHub repo (squash-merge, labels, branch protection) and writes PR/issue/ADR templates; used by `tech-lead` |
 | `bin/board` | GitHub Project moves for `developer`: next ready story, claim, move, release, stale, status |
 | `bin/fleet-route` | picks harness and model per role from `fleet-models.json` and runs fleet workers in workmux: `spawn`, bounded `wait`/`send` (agy's "done" checked against its output for a pending question), `handoff` to another harness, `cleanup` (hourly via `dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; disable with `systemctl --user disable --now dotagents-cleanup.timer`); quota left from `toktop quota --json`, quota marks from workers' output and agy logs; read-only `permissions` |

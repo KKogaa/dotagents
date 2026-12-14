@@ -1,0 +1,140 @@
+// Tests for how bin/backlog publishes brief.md. Runs the real script against a fake
+// `gh` that keeps issues and the project README in a JSON file.
+//   node --test test/backlog.test.mjs
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const tempDirs = [];
+after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "backlog");
+
+const FAKE_GH = `#!/usr/bin/env node
+const fs = require("fs");
+const db = JSON.parse(fs.readFileSync(process.env.FAKE_GH_DB, "utf8"));
+const a = process.argv.slice(2);
+const flag = (n) => a[a.indexOf(n) + 1];
+const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
+const save = () => fs.writeFileSync(process.env.FAKE_GH_DB, JSON.stringify(db));
+const url = (n) => "https://github.com/o/r/issues/" + n;
+const cmd = a[0] + " " + a[1];
+if (cmd === "label list") out([{ name: "epic" }, { name: "story" }]);
+else if (cmd === "issue list") out(db.issues);
+else if (cmd === "issue create") {
+  const number = db.issues.length + 1;
+  db.issues.push({ number, title: flag("--title"), body: fs.readFileSync(0, "utf8"), url: url(number) });
+  save(); out(url(number));
+} else if (cmd === "issue edit") {
+  db.edits.push(Number(a[2]));
+  db.issues.find((i) => i.number === Number(a[2])).body = fs.readFileSync(0, "utf8");
+  save();
+} else if (cmd === "project list") out({ projects: [{ number: 1, title: "Board", id: "P", url: "u" }] });
+else if (cmd === "project edit") { db.readme = flag("--readme"); save(); }
+else if (cmd === "project field-list") out({ fields: ["Status", "Priority", "Size"].map((name) => ({ name, id: name, options: [] })) });
+else if (cmd === "project item-add") out({ id: "ITEM" });
+else if (cmd === "project link") out("");
+else if (a[0] === "api") out(a.includes("--jq") ? "1" : []);
+else process.exit(1);
+`;
+
+const BACKLOG = {
+  repo: "o/r",
+  project: { owner: "o", title: "Board" },
+  product: { name: "Thing", problem: "Nobody can do it." },
+  epics: [{ id: "first", title: "First epic", stories: [
+    { id: "one", title: "One", story: "As a user, I want one.", acceptance: ["it works"], priority: "P0", size: "S" },
+  ] }],
+};
+
+function setup(brief) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backlog-"));
+  tempDirs.push(dir);
+  fs.writeFileSync(path.join(dir, "gh"), FAKE_GH, { mode: 0o755 });
+  const file = path.join(dir, "backlog.json");
+  const db = path.join(dir, "db.json");
+  fs.writeFileSync(file, JSON.stringify(BACKLOG));
+  fs.writeFileSync(db, JSON.stringify({ issues: [], edits: [], readme: "" }));
+  const writeBrief = (text) => fs.writeFileSync(path.join(dir, "brief.md"), text);
+  if (brief) writeBrief(brief);
+  const run = (cmd) => {
+    const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, FAKE_GH_DB: db };
+    const r = spawnSync(process.execPath, [SCRIPT, cmd, file, "--json"], { env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.slice(r.stdout.indexOf("{")));
+  };
+  const read = () => JSON.parse(fs.readFileSync(db, "utf8"));
+  const save = (value) => fs.writeFileSync(db, JSON.stringify(value));
+  return { run, read, save, writeBrief };
+}
+
+const BRIEF = "# Thing: brief\n\n## Decisions\n- keep $& and $1 as written";
+
+test("apply publishes brief.md to the project README and the epic body only", () => {
+  const { run, read } = setup(BRIEF);
+  run("apply");
+  const { readme, issues: [epic, story] } = read();
+  assert.equal(readme, BRIEF);
+  assert.ok(epic.body.includes(BRIEF));
+  assert.ok(epic.body.indexOf("backlog-id: first") < epic.body.indexOf(BRIEF));
+  assert.ok(!story.body.includes(BRIEF));
+});
+
+test("re-apply refreshes only the brief block and keeps edits made on GitHub", () => {
+  const { run, read, save, writeBrief } = setup(BRIEF);
+  run("apply");
+  const db = read();
+  db.issues[0].body = `Edited on GitHub\r\n\r\n${db.issues[0].body.replace(/\n/g, "\r\n")}\r\n\r\nHuman footer`;
+  save(db);
+  writeBrief("Changed $& brief");
+  assert.equal(run("plan").items[0].briefRefresh, true);
+  assert.equal(run("apply").briefRefreshed, 1);
+  const { readme, issues: [epic] } = read();
+  assert.equal(readme, "Changed $& brief");
+  assert.ok(epic.body.startsWith("Edited on GitHub"));
+  assert.ok(epic.body.endsWith("Human footer"));
+  assert.ok(epic.body.includes("Changed $& brief"));
+  assert.ok(!epic.body.includes(BRIEF));
+});
+
+test("re-apply with the same brief edits nothing", () => {
+  const { run, read } = setup(BRIEF);
+  run("apply");
+  const edits = read().edits.length;
+  assert.equal(run("plan").items[0].briefRefresh, false);
+  assert.equal(run("apply").briefRefreshed, 0);
+  assert.equal(read().edits.length, edits);
+});
+
+test("a brief that quotes the end marker is not duplicated on re-apply", () => {
+  const { run, read, writeBrief } = setup("Ends with <!-- brief:end --> in the text");
+  run("apply");
+  const { body } = read().issues[0];
+  assert.equal(run("apply").briefRefreshed, 0);
+  assert.equal(read().issues[0].body, body);
+  writeBrief("Short brief");
+  run("apply");
+  assert.ok(!read().issues[0].body.includes("in the text"));
+});
+
+test("an epic created without a brief gets the block appended once there is one", () => {
+  const { run, read, writeBrief } = setup(null);
+  run("apply");
+  writeBrief(BRIEF);
+  assert.equal(run("apply").briefRefreshed, 1);
+  assert.ok(read().issues[0].body.includes(BRIEF));
+  assert.ok(read().issues[0].body.includes("backlog-id: first"));
+});
+
+test("without brief.md the README comes from the product fields and epics have no brief", () => {
+  const { run, read } = setup(null);
+  assert.equal(run("plan").brief, false);
+  run("apply");
+  const { readme, issues: [epic] } = read();
+  assert.match(readme, /\*\*Problem:\*\* Nobody can do it\./);
+  assert.ok(!epic.body.includes("Product brief"));
+});

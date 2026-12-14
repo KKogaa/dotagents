@@ -10,15 +10,22 @@
 //   backlog validate <file>           check the file, no network
 //   backlog plan <file>               read GitHub, show what apply would do
 //   backlog apply <file> [--update]   create (and with --update, rewrite) items
+//
+// A brief.md next to <file> is published as the Project README and in a marked
+// block of each epic body; apply keeps that block current on existing epics.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 
 const PRIORITIES = ["P0", "P1", "P2"];
 const SIZES = ["XS", "S", "M", "L", "XL"];
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const MARKER = (id) => `<!-- backlog-id: ${id} -->`;
 const MARKER_RE = /<!-- backlog-id: ([a-z0-9-]+) -->/;
+const BRIEF_START = "<!-- brief:start -->";
+const BRIEF_END = "<!-- brief:end -->";
+const BRIEF_RE = new RegExp(`${BRIEF_START}[\\s\\S]*${BRIEF_END}`);
 const LABELS = {
   epic: { color: "5319e7", description: "A user-facing outcome, split into stories" },
   story: { color: "0e8a16", description: "A user story with acceptance criteria" },
@@ -94,6 +101,12 @@ function load(file) {
   }
 }
 
+function loadBrief(file) {
+  const brief = path.join(path.dirname(file), "brief.md");
+  if (!fs.existsSync(brief)) return null;
+  return fs.readFileSync(brief, "utf8").trim() || null;
+}
+
 function validate(b) {
   const errs = [];
   if (!/^[\w.-]+\/[\w.-]+$/.test(b.repo || "")) errs.push(`repo must be "owner/name"`);
@@ -162,13 +175,25 @@ function mustValidate(b) {
 
 const ref = (num) => (num ? `#${num}` : null);
 
-function epicBody(e) {
+const briefBlock = (brief) =>
+  [BRIEF_START, "<details>\n<summary>Product brief</summary>", brief, "</details>", BRIEF_END].join("\n\n");
+
+function epicBody(e, brief) {
   return [
     e.description || "",
     e.outcome ? `**Outcome:** ${e.outcome}` : "",
     "_The stories for this epic are its sub-issues._",
     MARKER(e.id),
+    brief ? briefBlock(brief) : "",
   ].filter(Boolean).join("\n\n");
+}
+
+function refreshedBody(body, brief) {
+  if (!brief) return null;
+  const cur = body.replace(/\r\n/g, "\n").trim();
+  const block = briefBlock(brief.replace(/\r\n/g, "\n"));
+  const next = BRIEF_RE.test(cur) ? cur.replace(BRIEF_RE, () => block) : `${cur}\n\n${block}`;
+  return next === cur ? null : next;
 }
 
 function storyBody(s, epicNum, nums) {
@@ -184,7 +209,8 @@ function storyBody(s, epicNum, nums) {
   return parts.join("\n\n");
 }
 
-function projectReadme(p) {
+function projectReadme(p, brief) {
+  if (brief) return brief;
   const list = (title, xs) => (xs?.length ? `## ${title}\n${xs.map((x) => `- ${x}`).join("\n")}` : "");
   return [
     `# ${p.name}`,
@@ -223,14 +249,16 @@ function findProject(b) {
 
 // ---------- commands ----------
 
-function plan(b, { json = false } = {}) {
+function plan(b, { brief = null, json = false } = {}) {
   mustValidate(b);
   const existing = existingIssues(b.repo);
   const project = findProject(b);
   const { wave } = waves(b);
   const rows = [];
   for (const e of b.epics) {
-    rows.push({ id: e.id, kind: "epic", title: e.title, issue: existing[e.id]?.number || null });
+    const cur = existing[e.id];
+    rows.push({ id: e.id, kind: "epic", title: e.title, issue: cur?.number || null,
+      briefRefresh: Boolean(cur && refreshedBody(cur.body, brief)) });
     for (const s of e.stories) {
       rows.push({ id: s.id, kind: "story", title: s.title, priority: s.priority, size: s.size, epic: e.id,
         wave: wave[s.id], dependsOn: s.dependsOn || [], issue: existing[s.id]?.number || null });
@@ -239,6 +267,7 @@ function plan(b, { json = false } = {}) {
   const out = {
     repo: b.repo,
     project: project.missing ? { create: project.title, owner: project.owner } : { number: project.number, url: project.url },
+    brief: Boolean(brief),
     create: rows.filter((r) => !r.issue).length,
     existing: rows.filter((r) => r.issue).length,
     items: rows,
@@ -246,11 +275,14 @@ function plan(b, { json = false } = {}) {
   if (json) return console.log(JSON.stringify(out, null, 2));
   console.log(`Repo:    ${b.repo}`);
   console.log(`Project: ${project.missing ? `create "${project.title}" under ${project.owner}` : `#${project.number} ${project.url}`}`);
+  console.log(brief
+    ? "Brief:   brief.md becomes the Project README and a block in every epic body"
+    : "Brief:   no brief.md next to the file; README built from the product fields");
   for (const r of rows) {
     const what = r.issue ? `exists #${r.issue}` : "create";
     const meta = r.kind === "story"
       ? ` [${r.priority} ${r.size}] wave ${r.wave}${r.dependsOn.length ? ` after ${r.dependsOn.join(", ")}` : ""}`
-      : "";
+      : r.briefRefresh ? " (brief block will be refreshed)" : "";
     console.log(`  ${what.padEnd(12)} ${r.kind === "epic" ? "EPIC " : "  - "}${r.title}${meta}`);
   }
   const byWave = {};
@@ -267,14 +299,14 @@ function ensureLabels(repo) {
   }
 }
 
-function ensureProject(b) {
+function ensureProject(b, brief) {
   let p = findProject(b);
   if (p.missing) {
     p = { ...gh(["project", "create", "--owner", p.owner, "--title", p.title, "--format", "json"], { json: true }), owner: p.owner };
     console.log(`created project #${p.number} ${p.url}`);
   }
   gh(["project", "link", String(p.number), "--owner", p.owner, "--repo", b.repo], { allowFail: true });
-  gh(["project", "edit", String(p.number), "--owner", p.owner, "--readme", projectReadme(b.product),
+  gh(["project", "edit", String(p.number), "--owner", p.owner, "--readme", projectReadme(b.product, brief),
     "--description", (b.product.vision || b.product.name).slice(0, 250)]);
   const fieldList = () => gh(["project", "field-list", String(p.number), "--owner", p.owner, "--limit", "100", "--format", "json"], { json: true }).fields;
   let fields = fieldList();
@@ -305,12 +337,12 @@ function issueNumber(url) {
   return Number(m[1]);
 }
 
-function apply(b, { update = false, json = false } = {}) {
+function apply(b, { brief = null, update = false, json = false } = {}) {
   mustValidate(b);
   const repo = b.repo;
   ensureLabels(repo);
   const existing = existingIssues(repo);
-  const project = ensureProject(b);
+  const project = ensureProject(b, brief);
   const nums = Object.fromEntries(Object.entries(existing).map(([id, i]) => [id, i.number]));
   const result = [];
   const touched = new Set();
@@ -334,8 +366,17 @@ function apply(b, { update = false, json = false } = {}) {
   };
 
   // Pass 1: epics, then stories (bodies may reference numbers not known yet).
-  for (const e of b.epics) upsert(e.id, e.title, epicBody(e), "epic");
+  for (const e of b.epics) upsert(e.id, e.title, epicBody(e, brief), "epic");
   for (const e of b.epics) for (const s of e.stories) upsert(s.id, s.title, storyBody(s, nums[e.id], nums), "story");
+
+  for (const e of b.epics) {
+    const cur = existing[e.id];
+    const body = cur && !touched.has(e.id) && refreshedBody(cur.body, brief);
+    if (!body) continue;
+    gh(["issue", "edit", String(cur.number), "-R", repo, "--body-file", "-"], { input: body });
+    result.find((r) => r.id === e.id).action = "brief";
+    console.log(`refreshed the brief in #${cur.number} ${cur.title}`);
+  }
 
   // Pass 2: fill in "Depends on" numbers for stories created or updated in this run.
   for (const e of b.epics) {
@@ -378,10 +419,11 @@ function apply(b, { update = false, json = false } = {}) {
     created: result.filter((r) => r.action === "created").length,
     updated: result.filter((r) => r.action === "updated").length,
     unchanged: result.filter((r) => r.action === "unchanged").length,
+    briefRefreshed: result.filter((r) => r.action === "brief").length,
     items: result,
   };
   if (json) console.log(JSON.stringify(summary, null, 2));
-  else console.log(`\nDone: ${summary.created} created, ${summary.updated} updated, ${summary.unchanged} unchanged.\nBoard: ${project.url}`);
+  else console.log(`\nDone: ${summary.created} created, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.briefRefreshed} brief refreshed.\nBoard: ${project.url}`);
 }
 
 // ---------- main ----------
@@ -402,10 +444,10 @@ switch (cmd) {
     process.exit(errs.length ? 1 : 0);
   }
   case "plan":
-    plan(load(file), { json });
+    plan(load(file), { brief: loadBrief(file), json });
     break;
   case "apply":
-    apply(load(file), { update: flags.has("--update"), json });
+    apply(load(file), { brief: loadBrief(file), update: flags.has("--update"), json });
     break;
   default:
     console.log(`Usage: backlog <schema|validate|plan|apply> [file] [--update] [--json]
@@ -415,6 +457,8 @@ switch (cmd) {
   plan <file>               read GitHub and show what apply would create
   apply <file> [--update]   create issues, sub-issues and project items;
                             --update also rewrites existing issues from the file
+                            a brief.md next to <file> becomes the Project README
+                            and a marked block in each epic body
   --json                    machine-readable output
 
 Pick the GitHub account with GH_TOKEN, e.g.

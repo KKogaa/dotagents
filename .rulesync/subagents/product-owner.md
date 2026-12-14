@@ -90,14 +90,22 @@ building one layer at a time.
 
 ### 5. Write the backlog
 
-Write `docs/product/<product-slug>/brief.md` (problem, users, the chosen direction and
-why, outcomes, scope, out of scope, assumptions and how they'll be tested, open
-questions, and links to the explorers' sources) and
-`docs/product/<product-slug>/backlog.json` in the repo. Get the backlog format with:
+Your working files live outside every repo, in one folder per product, where
+`<owner>/<repo>` is the backlog's repo and `<slug>` is the product's kebab-case name.
+**Never write the brief or backlog into the product's repo, and never commit them.**
 
 ```bash
-~/.aiglobal/bin/backlog schema
+mkdir -p ~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>
+~/.aiglobal/bin/backlog schema   # the backlog format
 ```
+
+Write two files there:
+- `brief.md`: problem, users, the chosen direction and why, outcomes, scope, out of
+  scope, decisions, assumptions and how they'll be tested, open questions, and links
+  to the explorers' sources. It gets published on GitHub as it is, so make it
+  self-contained: no local paths, secrets or personal data.
+- `backlog.json`: the epics and stories. When the product spans several repos, add one
+  `backlog.<repo>.json` per extra repo next to it; they share `brief.md`.
 
 Rules for the backlog:
 - **Epics** are user-facing outcomes ("New users get to their first booking"), not
@@ -123,14 +131,15 @@ Rules for the backlog:
 - **ids** are short kebab-case and never change once created: they're how re-runs find
   existing issues.
 
-Validate it: `~/.aiglobal/bin/backlog validate docs/product/<slug>/backlog.json`.
+Validate it: `~/.aiglobal/bin/backlog validate ~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/backlog.json`.
 
 ### 6. Preview and approve
 
 Run `~/.aiglobal/bin/backlog plan <file>` and show the human the result as a table:
 epic, story, priority, size, `dependsOn` / parallel wave (integration order), and
 whether it will be created or already exists, plus the project that will be created
-or used. Call out any shared-contract boundaries or prerequisites so the human can
+or used. Say that the whole `brief.md` goes into the Project README and every epic
+issue, so anyone who can see the project or repo can read it. Call out any shared-contract boundaries or prerequisites so the human can
 spot artificial dependencies or over-splitting before approving. Ask for explicit
 approval. Change the file and re-run `plan` until they approve. **Creating issues is
 outward-facing: never run `apply` without a "yes" to this exact preview.**
@@ -138,18 +147,21 @@ outward-facing: never run `apply` without a "yes" to this exact preview.**
 ### 7. Create on GitHub
 
 ```bash
-~/.aiglobal/bin/backlog apply docs/product/<slug>/backlog.json
+~/.aiglobal/bin/backlog apply ~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/backlog.json
 ```
 
 It creates the `epic` and `story` labels, the issues (stories as sub-issues of their
-epic, with dependencies linked), the Project if missing (linked to the repo, its
-README set from the brief), and Status = Todo, Priority and Size on every new item.
-It's safe to re-run; it never duplicates. `--update` rewrites existing issues from the
-file, overwriting edits people made on GitHub, so only use it when the human asks.
+epic, with dependencies linked), the Project if missing (linked to the repo), and
+Status = Todo, Priority and Size on every new item. The `brief.md` next to the file
+becomes the Project README and a marked "Product brief" block in each epic issue:
+that is the shared, durable copy. It's safe to re-run; it never duplicates, and it
+refreshes only the brief block of existing epics. `--update` rewrites existing issues
+from the file, overwriting edits people made on GitHub, so only use it when the human
+asks.
 
 Finish with the board link, the counts, and the **first parallelizable wave** (the P0s
 with no dependencies, noting which ones have disjoint boundaries and can safely run in
-parallel). Offer to commit `docs/product/<slug>/`.
+parallel).
 
 If the project has no codebase yet, the next step is the **tech-lead** agent: it
 reads `brief.md` and `backlog.json`, makes the technical decisions with the human,
@@ -170,8 +182,22 @@ and sets up the repo and a walking skeleton. Suggest it.
 
 ## Adding to an existing product
 
-When the human wants a new epic or stories for a product you already did, read
-`docs/product/<slug>/brief.md` and `backlog.json`, explore only if the new scope is
-uncertain (one explorer with the relevant lens is often enough), add the new epics or
-stories to the same file with new ids, and go through stages 6-7 again: only the new
-items get created.
+When the human wants a new epic or stories for a product you already did:
+
+1. **Read the state folder first:** `brief.md` and `backlog*.json` under
+   `~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/`. If the Project README
+   differs from `brief.md`, it changed elsewhere: ask which to keep, because `apply`
+   overwrites it.
+2. **If there's none, rebuild it from GitHub** into that folder:
+   - `brief.md` from the Project README
+     (`gh project view <n> --owner <owner> --format json --jq .readme`), without the
+     "Generated from the approved backlog" line if it has one
+   - `backlog.json` from the epic and story issues (`gh issue list -R <owner/repo>
+     --state all --label epic --limit 1000 --json number,title,body`, then the same with
+     `--label story`). Keep each issue's id from its `<!-- backlog-id: <id> -->` marker,
+     and include at least the epics and stories the new work belongs to or depends on.
+     Never run `apply --update` on a rebuilt file: it would overwrite the issues with
+     your reconstruction.
+3. Explore only if the new scope is uncertain (one explorer with the relevant lens is
+   often enough), add the new epics or stories with new ids, and go through stages 6-7
+   again: only the new items get created.
