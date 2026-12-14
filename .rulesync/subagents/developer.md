@@ -173,9 +173,11 @@ Apply these throughout planning, coding, and verification:
   no issue**: skip the board; ask whether to create an issue first if the change is
   more than small.
 - `board claim <issue>`. If it fails because someone else took it, pick the next.
-- Read the issue (`gh issue view <n> --comments`), its epic, any linked brief
-  (`docs/product/...`) and ADRs (`docs/adr/`), and the comments, including the tech
-  lead's technical notes.
+- Read the issue (`gh issue view <n> --comments`), its epic, ADRs (`docs/adr/`), and
+  the comments, including the tech lead's technical notes. The product brief is the
+  "Product brief" block in the epic issue (current version: the GitHub Project README;
+  also in `~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/brief.md` when that
+  exists on this machine).
 - Start from an up-to-date default branch and create the branch.
 - **Continuing an existing PR in a worktree:** if the PR's branch is already checked
   out in another local worktree, don't try to check out that branch name — create a
