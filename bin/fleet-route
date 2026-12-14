@@ -31,7 +31,8 @@
 //       that asks in plain text ends its turn as done, so every worker that shows done is read
 //       with `workmux capture` and treated as waiting when its last output (above the input
 //       box) asks the human something (a gate). agy reports no waiting status at all, so an
-//       agy worker still working at the timeout is checked the same way. Workmux status check
+//       agy worker is also read while working and at the timeout: an open permission dialog
+//       (such as "Allow access to this file?") is waiting. Workmux status check
 //       is never treated as finished work: its detail (or capture) is classified as a transient
 //       rate limit (exit 7) or usage limit (exit 4). With --retry-rate-limit, wait backs off
 //       (--backoff, default 90s), sends "Continue where you left off.", and keeps waiting up
@@ -1005,8 +1006,25 @@ function isRunningFooter(text) {
     /^(?:[✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)$/i.test(l));
 }
 
-function openHumanPrompt(text) {
+/**
+ * agy's permission dialogs ("File access … Allow access to this file?" over numbered
+ * options) have no "enter to select" hint. Open only while its options end the pane.
+ */
+function openAgyDialog(text) {
+  const lines = String(text || "").split("\n").map((l) => l.replace(/^[\s│┃|]+|[\s│┃|]+$/g, ""))
+    .filter((l) => l && !/^[─━╭╰╮╯]+$/.test(l));
+  const question = lines.findLastIndex((l) =>
+    /^(?:allow access to this (?:file|url)|allow calling this tool|run this command)\?$/i.test(l));
+  if (question < 0) return false;
+  const options = lines.slice(question + 1);
+  const last = options.findLastIndex((l) => /^(?:[>❯]\s*)?\d+[.)]\s+\S/.test(l));
+  return options.some((l) => /^[>❯]\s*\d+[.)]\s+(?:yes|no|allow|deny)\b/i.test(l)) &&
+    options.length - 1 - last <= 3 && !options.some((l) => /for shortcuts/i.test(l));
+}
+
+function openHumanPrompt(text, harness) {
   if (isRunningFooter(text)) return false;
+  if (harness === "agy" && openAgyDialog(text)) return true;
   const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
     .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
   const dialog = tail.some((l) => /copilot needs information|do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i.test(l));
@@ -1628,7 +1646,7 @@ function settle(w, agent, text = capture(w)) {
     return { outcome: `quota-like error with no reset time in its output; ${handoffHint(w)}`, code: 4 };
   }
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
-  if (openHumanPrompt(text)) {
+  if (openHumanPrompt(text, w.harness)) {
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question`, code: 2 };
   }
   if (agent.status === "done" && asksHuman(text)) {
@@ -1654,7 +1672,7 @@ function report(w, { outcome, code }, start, opts, retries = 0) {
 function timedOut(w, agent) {
   if (agent?.status === "check") return settle(w, agent);
   const text = capture(w);
-  if (openHumanPrompt(text)) return settle(w, agent, text);
+  if (openHumanPrompt(text, w.harness)) return settle(w, agent, text);
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -1681,7 +1699,7 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
     if (agent?.status === "working" || runningFooter) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
-    if (agent && openHumanPrompt(text)) return { ...settle(w, agent, text), agent };
+    if (agent && openHumanPrompt(text, w.harness)) return { ...settle(w, agent, text), agent };
     if (agent && runningFooter) {
       if (firstTurn) return { outcome: "took its first turn (working)", code: 0, agent };
       continue;
@@ -2343,7 +2361,7 @@ function permissions(opts) {
   const out = {
     harnesses: {},
     limits: [
-      "workmux starts each harness with its own permission settings (below); fleet-route only reads them, it never changes them.",
+      "workmux starts each harness with its own permission settings (below), plus the flags in worker_args for fleet workers; fleet-route never edits a harness's settings.",
       "A permission prompt shows as waiting in workmux status; agy has no waiting status, so fleet-route wait reads its output instead.",
       "A denied tool call is final: re-run it only after the human allows it.",
     ],
@@ -2366,7 +2384,10 @@ function permissions(opts) {
     permission: ocPerm === undefined ? "unset (opencode defaults)" : typeof ocPerm === "string" ? ocPerm
       : Object.fromEntries(Object.entries(ocPerm).map(([k, v]) => [k, typeof v === "string" ? v : "rules"])),
   };
-  out.harnesses.agy = { permission: "not read (agy keeps no permission config fleet-route can read)" };
+  out.harnesses.agy = {
+    permission: "not read (agy keeps no permission config fleet-route can read)",
+    worker_args: CONFIG.harnesses.agy?.extra_args || [],
+  };
   if (opts.json) {
     console.log(JSON.stringify(out, null, 2));
     return;

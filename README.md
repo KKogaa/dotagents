@@ -235,7 +235,9 @@ Because worktrees sit next to the repo, a workspace's `AGENTS.md` and `.claude/f
 are found by walking up. A worker that asks in plain text still shows done in workmux (and
 agy reports no "waiting" status at all), so when any worker shows done, `fleet-route` reads
 its output (`workmux capture`) and reports it as waiting when it ends by asking the human
-something.
+something. agy workers start with `--dangerously-skip-permissions` (fleet workers only, your
+agy settings are untouched), and `wait` also reports an open agy permission dialog as
+waiting.
 
 ### What changed from Agent Orchestrator (ao)
 
@@ -253,7 +255,7 @@ The fleet ran in ao until the `fleet-pre-workmux` tag. Moving to workmux lost:
   (`~/.local/state/dotagents/orchestrators/<repo-or-workspace>.md`).
 - **Per-project registration, rules and permission mode** (`ao-setup`): the rules now
   travel in each worker's prompt, the base branch is picked at spawn, and each harness
-  uses its own permission settings.
+  uses its own permission settings (agy workers also get `--dangerously-skip-permissions`).
 - **`ao-agents`** (subagents inside each session): use `workmux dashboard` or
   `workmux sidebar`, which show workers, not the subagents inside them.
 - **Status without hooks.** ao watched its sessions itself; workmux only knows a worker's
@@ -280,7 +282,7 @@ list:
 
 ```bash
 fleet-route roles                          # the table
-fleet-route pick developer --agent-cmd     # agy --model gemini-4-neon-medium (for workmux add -a)
+fleet-route pick developer --agent-cmd     # agy --dangerously-skip-permissions --model gemini-4-neon-medium (for workmux add -a)
 fleet-route usage                          # quota left (toktop) and tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors

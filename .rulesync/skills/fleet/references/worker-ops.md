@@ -21,6 +21,11 @@ summaries. Workers compact after planning, before verification and before the pu
 | Copilot CLI 1.0.125 | No threshold override is documented; auto-compaction starts at about 80% of the model window. Fleet workers lower `COPILOT_LARGE_OUTPUT_THRESHOLD_BYTES` to 8192 (the default is 20 KiB); use `/compact` at milestones. |
 | OpenCode 1.19.5 | Worker-only `OPENCODE_CONFIG_CONTENT` keeps auto-compaction and tool-output pruning enabled, with `compaction.reserved: 850000`. Both configured GLM models have 1M-token windows, so compaction starts near 150k tokens; `/compact` is also available. |
 
+Permissions: fleet agy workers start with `--dangerously-skip-permissions` (the agy
+`extra_args` in `fleet-models.json`), so they don't stall on tool or file-access dialogs
+nobody is watching; your own agy settings are untouched. If a dialog still opens,
+`fleet-route wait` reads it from the pane and exits `2`: relay it, don't answer it.
+
 These settings do not edit global harness configs, so `dotagents setup` has no global
 compaction setting to offer. `dotagents doctor` reports each configured worker strategy.
 
