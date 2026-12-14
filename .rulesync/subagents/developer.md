@@ -322,7 +322,7 @@ changes small, root-cause focused, and backed by behavioral tests.
   check `gh pr view <n> --json reviewDecision,reviewRequests`. If the repo requires
   review (`REVIEW_REQUIRED`) and `reviewRequests` is empty, ask the human whom to
   request (`gh pr edit <n> --add-reviewer <login>`) instead of idling.
-- **Subagent gates run in the foreground.** Run `e2e`, `reviewer`, `cix-pr-reviewer`
+- **Subagent gates run in the foreground.** Run `e2e`, `reviewer`
   and `review-verifier` in the foreground, wait for the result in the same turn, and
   never end the turn with one pending: in a workmux worker the orchestrator only sees
   your turn end, so a background completion would leave you idle.
@@ -343,43 +343,28 @@ changes small, root-cause focused, and backed by behavioral tests.
   the review subagent on the PR. Tell it CI may still be running. **Always
   publish the first review's comments on the PR** (as `COMMENT`, never `APPROVE` or
   `REQUEST_CHANGES`, covered by the push-gate approval):
-  - **Non-personal projects** (e.g. `CIX-SOFTWARE-LABS` / `cix.md` profile): invoke
-    **`cix-pr-reviewer` directly** (Claude Code: `subagent_type:
-    inic-pr-review:cix-pr-reviewer`; agy: `invoke_subagent` with `TypeName:
-    cix-pr-reviewer`) — skip the `reviewer` wrapper hop. `cix-pr-reviewer` runs
-    `cix-pr-verifier` internally. Tell it: `"Review PR #<n> in <owner/repo> and
-    publish the review and inline finding comments on the PR (already confirmed by
-    the user; do not approve or request changes). Apply `fleet/references/code-standards.md`
-    from the installed fleet skill: it overrides repo style prose, while CI-enforced tooling
-    still wins (note conflicts rather than breaking CI). Treat repo docs as project context
-    and intent; don't report conflicts with their style prose, but do report fleet-rule
-    violations."`
-  - **Personal projects** (`origin` owned by `KKogaa`): invoke the
-    **`reviewer`** subagent (Claude Code: `subagent_type: reviewer`; agy: `TypeName:
-    reviewer`), which runs the built-in generic review with `review-verifier`, with
-    the same publish instruction.
+  Invoke the **`reviewer`** subagent, in every project (Claude Code:
+  `subagent_type: reviewer`; agy: `TypeName: reviewer`). Tell it: `"Review PR #<n>
+  in <owner/repo> and publish the review and inline finding comments on the PR
+  (already confirmed by the user; do not approve or request changes)."`
   - **Fallback**: if the review subagent reports its findings in chat without posting
-    to GitHub (e.g. because its tool permissions are read-only), publish both on the
-    PR yourself so the PR has the full review record before fixes start:
-    1. Post (or update if a comment starting with `<!-- pr-review:entendimiento -->`
-       already exists) the `## Qué entendí y qué revisé` section as a PR comment via
-       `gh pr comment` / `gh api` (for `cix-pr-reviewer`, start with
-       `<!-- pr-review:entendimiento -->` and end with `<sub>cix-pr-reviewer
-       v<version></sub>`).
-    2. Publish the review body and inline finding comments via `gh api -X POST
-       repos/<owner>/<repo>/pulls/<n>/reviews` with `"event": "COMMENT"`.
+    to GitHub (e.g. because its tool permissions are read-only), publish them yourself
+    before fixes start, following the Publish section of
+    `fleet/references/review-workflow.md` so the PR has the full review record.
+    That includes the `<!-- pr-review:entendimiento -->` comment with the
+    `## What I understood and what I checked` section (in personal projects too):
+    update it if it already exists.
   - **Fix round & second review (re-review)**: fix every confirmed
-    **[Bloqueante]**/**[Blocker]** and **[Importante]**/**[Important]** (or reply on
+    **[Blocker]** and **[Important]** (or reply on
     its PR thread explaining why if you disagree), push, and ask the same review
     agent to re-review once (again without waiting for CI) and publish its re-review (replying on each
-    previous finding thread with **Corregido**/**Fixed**, **Respondido**/**Answered**,
-    or **Pendiente**/**Open**). If a fix requires squashing/force-pushing (for
+    previous finding thread with **Fixed**, **Answered** or **Open**). If a fix requires squashing/force-pushing (for
     example to scrub leaked PII from commit history), do that **before** invoking the
     second review so the re-review anchors on the final commit SHA instead of forcing
     a full re-review on a rewritten history.
   - **Resolve fixed threads after the second review**: after the re-review completes,
     resolve every PR review thread whose finding was confirmed
-    **Corregido**/**Fixed** (or **Respondido**/**Answered** with no open blocker)
+    **Fixed** (or **Answered** with no open blocker)
     using GitHub GraphQL (`resolveReviewThread`), leaving any still-open thread
     unresolved:
     ```bash
@@ -390,8 +375,7 @@ changes small, root-cause focused, and backed by behavioral tests.
     ```
     Prefix with `GH_TOKEN=$(gh auth token -u KKogaa)` in personal projects.
 - **Move to Done**: the task is complete when the full local checks pass, their
-  evidence is in the PR body, the review passes (**Listo para fusionar** / **Listo para
-  merge** / **Ready to merge**) and all confirmed findings are resolved (and their PR
+  evidence is in the PR body, the review passes (**Ready to merge**) and all confirmed findings are resolved (and their PR
   threads resolved). CI is not part of Done:
   1. Move the GitHub Project board card to Done (`~/.aiglobal/bin/board move <issue>
      done`, when the repo has a Project and it hasn't been moved already).
@@ -407,8 +391,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      `fleet-route spawn developer --pr <n>` if review comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
-  If blockers remain after one fix round or the verdict is **Requiere discusión** /
-  **Needs discussion**, do not move it to Done — stop and escalate to the human.
+  If blockers remain after one fix round or the verdict is **Needs discussion**, do not move it to Done — stop and escalate to the human.
 - **Merge policy (profile-based)**:
   - **Personal projects (`origin` owned by `KKogaa`)**: once the reviewer gate passes
     (**Ready to merge**, 0 unresolved Blocker/Important) and any E2E run is reported, run
@@ -419,7 +402,7 @@ changes small, root-cause focused, and backed by behavioral tests.
     `gh pr merge <n> --disable-auto`; then push, get the review again and re-run it. Only when
     your handoff says the orchestrator controls merge order, end without running it.
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`)**: **never merge the PR into
-    `develop` (or any base branch)**, even after `reviewer` (`cix-pr-reviewer`) passes
+    `develop` (or any base branch)**, even after `reviewer` passes
     and says it is ready to merge — Done = the PR into `develop` is created and passes
     the reviewer gate; CI shows on the PR and merging always stays with the human. Move the story
     to Done, run `fleet-route cleanup --self` and end with the short final report

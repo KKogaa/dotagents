@@ -140,8 +140,8 @@
       ]
     },
     "review": {
-      "description": "Reviewing a PR or branch: reviewer (delegates to CIX cix-pr-reviewer in non-personal projects).",
-      "agents": ["reviewer", "cix-pr-reviewer"],
+      "description": "Reviewing a PR or branch: reviewer.",
+      "agents": ["reviewer"],
       "candidates": [
         { "harness": "agy", "model": "gemini-4-neon-medium" },
         { "harness": "claude-code", "model": "opus", "effort": "high" },

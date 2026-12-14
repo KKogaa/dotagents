@@ -10,7 +10,7 @@ All sources live in `.rulesync/`:
 
 | Folder | Contents |
 |---|---|
-| `subagents/` | `product-owner` and `product-explorer` (idea → discovery → GitHub backlog), `tech-lead` (decisions, repo, walking skeleton, CI), `planner` (story/bug → plan file the human approves, which `developer` builds from without planning again), `developer` with its `e2e` subagent (story/bug/refactor → PR using pstack playbooks and principles inside the dotagents SDLC shell: push gate, deployed e2e, CI and review follow-up), `comment-sicko` (deletes comments from a diff for `no-comments`), `reviewer` (single verifier gate to Done: delegates to CIX's `cix-pr-reviewer` in non-personal projects, or runs with `review-verifier` in personal projects) |
+| `subagents/` | `product-owner` and `product-explorer` (idea → discovery → GitHub backlog), `tech-lead` (decisions, repo, walking skeleton, CI), `planner` (story/bug → plan file the human approves, which `developer` builds from without planning again), `developer` with its `e2e` subagent (story/bug/refactor → PR using pstack playbooks and principles inside the dotagents SDLC shell: push gate, deployed e2e, CI and review follow-up), `comment-sicko` (deletes comments from a diff for `no-comments`), `reviewer` (single verifier gate to Done: the fleet's own review workflow in every project, verified by `review-verifier`) |
 | `skills/` | `fleet` (routes work to the agents above and picks the harness and model, in this session or in workmux workers), `how` (read-only codebase walkthrough), `grilling` (frontier-round design-tree interview), language best-practices (`java-best-practices`, `quarkus-best-practices`, `python-best-practices`, `go-best-practices`), `dotagents` (drives the installer), `pr-to-develop`, `no-comments` (adapted from pstack for Java/checkstyle), plus curated external skills: cherry-picked `pstack` skills (`sharpen`, `reframe`, `why`, `architect`, `blast-radius`, `tdd`, `correct`, `unslop`, `typescript-best-practices`), `mattpocock/skills` design/architecture skills (`domain-modeling`, `grill-with-docs`, `codebase-design`, `improve-codebase-architecture`), and `design`/`design-system`. `fleet/profiles/` holds one profile per GitHub owner (account, base branch, branch name, PR format) |
 | `rules/` | global instructions (kept local, see below) |
 
@@ -101,11 +101,11 @@ Everything runs inside WSL; Windows only hosts it. Work through this list in ord
    they're included in the generated files (see [Local-only files](#local-only-files)):
    `.rulesync/rules/CLAUDE.md` and `.rulesync/skills/fleet/profiles/cix.md`. Use `scp`
    or a password manager; never commit them. Then run `./setup.sh`.
-7. **CIX's `inic-pr-review` plugin** (reviews in CIX repos). Install the same version in
-   both harnesses: in Claude Code, add its marketplace and install
+7. **CIX's `inic-pr-review` plugin** (optional, CIX repos). When it's installed, `reviewer`
+   reads its rule modules as extra review criteria; it runs none of the plugin's agents.
+   In Claude Code, add its marketplace and install
    `inic-pr-review@inic-pr-review-marketplace` (`/plugin`); in agy, put it in
-   `~/.gemini/config/plugins/inic-pr-review/` and check it with
-   `agy plugin validate <dir> --strict`. `doctor` warns when the two versions differ.
+   `~/.gemini/config/plugins/inic-pr-review/`.
 8. **workmux** (runs fleet workers). Install it and tmux, then run
    `workmux setup --hooks` in a terminal so workmux can see each harness's status
    (`doctor` checks both). `fleet-route spawn` trusts each agy worker's worktree for you
@@ -194,16 +194,18 @@ bin/board status
 The `reviewer` agent is the fleet's read-only code reviewer and **single verifier**
 gate to move a story to Done:
 
-- **Non-personal projects** (e.g. `CIX-SOFTWARE-LABS`): delegates to CIX Software Labs'
-  `inic-pr-review` plugin (`cix-pr-reviewer` and its internal `cix-pr-verifier`).
-- **Personal projects** (`origin` owned by `KKogaa`): runs the built-in
-  generic review workflow verified by `review-verifier` (without calling CIX's plugin).
+- Every project gets the same workflow
+  (`fleet/references/review-workflow.md`), with Blocker and Important findings verified
+  by `review-verifier`, reported in English.
+- **Non-personal projects** (e.g. `CIX-SOFTWARE-LABS`) verify every such finding with the
+  subagent, post a "what I understood" comment when publishing, and use the
+  `inic-pr-review` rule modules as extra criteria when installed.
 - `developer` runs `reviewer` on its PR right after the push (CI is checked at merge time by `bin/fleet-route merge`), fixes any confirmed
-  **[Bloqueante]**/**[Blocker]** and **[Importante]**/**[Important]** findings, and
+  **[Blocker]** and **[Important]** findings, and
   re-reviews once.
-- When `reviewer` passes (**Listo para fusionar** / **Ready to merge**, with no failed check),
+- When `reviewer` passes (**Ready to merge**, with no failed check),
   the story's board card moves to **Done** (`bin/board move <issue> done`). With
-  blockers or **Requiere discusión** / **Needs discussion**, it moves back to **In
+  blockers or **Needs discussion**, it moves back to **In
   Progress**.
 - Publishing comments to the PR still requires explicit human confirmation (comment
   only; never approve or merge). Supports re-review after new commits.

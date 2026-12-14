@@ -40,8 +40,8 @@ const MARKER = ".managed-by-dotagents";
 // Which fleet agents each agent may start (agy's `agents` allowlist). Kept explicit:
 // matching names in the instructions would let the read-only reviewer start developer.
 const SUBAGENTS = {
-  developer: ["e2e", "comment-sicko", "reviewer", "cix-pr-reviewer"],
-  reviewer: ["cix-pr-reviewer", "review-verifier"],
+  developer: ["e2e", "comment-sicko", "reviewer"],
+  reviewer: ["review-verifier"],
   "product-owner": ["product-explorer"],
   "tech-lead": ["product-explorer"],
 };
@@ -55,8 +55,6 @@ export const SUBAGENT_MODEL = {
   "review-verifier": "flash_lite",
   "product-explorer": "flash_lite",
 };
-// External plugin agents (e.g. inic-pr-review) allowed in `agents:` alongside local fleet agents.
-const EXTERNAL_SUBAGENTS = new Set(["cix-pr-reviewer"]);
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 // Agents that need a specific agy tool allowlist (e.g. e2e may write scenario scratchpads
 // but must never edit application code).
@@ -127,7 +125,7 @@ function convertAgent(name, fleet) {
     const mapped = [...new Set(tools.map((t) => READ_TOOL_MAP[t]).filter(Boolean))];
     out.push(`tools: [${mapped.map((t) => `'${t}'`).join(", ")}]`);
   }
-  const allowed = (SUBAGENTS[name] || []).filter((a) => fleet.includes(a) || EXTERNAL_SUBAGENTS.has(a));
+  const allowed = (SUBAGENTS[name] || []).filter((a) => fleet.includes(a));
   if ((tools.includes("Agent") || tools.includes("Task")) && allowed.length) {
     out.push(`agents: [${allowed.map((a) => `'${a}'`).join(", ")}]`);
   }

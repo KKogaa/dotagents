@@ -84,7 +84,7 @@ safely independent:
    - Shared contract: <topic/queue/endpoint/schema/interface, payload fields, error/idempotency rules>
    - Board & branch: claim #<issue> before editing (`board claim <issue>`); one story per PR on its own branch
    - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (rebase downstream PRs on base after upstream merges)
-   - Verification & review gate: every PR passes full checks, e2e (when configured), push gate, and its reviewer (`cix-pr-reviewer` in non-personal repos, `reviewer` in personal repos) before Done
+   - Verification & review gate: every PR passes full checks, e2e (when configured), push gate, and the `reviewer` gate before Done
    ```
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
 

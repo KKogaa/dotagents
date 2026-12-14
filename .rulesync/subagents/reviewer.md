@@ -4,13 +4,11 @@ targets:
 name: reviewer
 description: >-
   Read-only code reviewer for the dotagents fleet and single verification gate
-  to move a story to Done. For non-personal projects (e.g. CIX-SOFTWARE-LABS),
-  delegates to CIX Software Labs' inic-pr-review plugin (cix-pr-reviewer and its
-  cix-pr-verifier). For personal projects (origin owned by KKogaa),
-  runs the built-in generic review verified by review-verifier. Posts to the PR
-  only after you confirm, never approves or merges. Use for "review PR #N",
-  "review my branch", "re-review", or as the developer agent's single verifier
-  before marking work done.
+  to move a story to Done. Runs the fleet's own review workflow for every
+  project, with each Blocker and Important finding verified by review-verifier.
+  Posts to the PR only after you confirm, never approves or merges. Use for
+  "review PR #N", "review my branch", "re-review", or as the developer agent's
+  single verifier before marking work done.
 claudecode:
   tools: Agent, Read, Grep, Glob, Bash, AskUserQuestion
   model: inherit
@@ -26,76 +24,51 @@ gate** to move a story to **Done**.
 working tree or switch branches, and never post to GitHub unless the human
 explicitly confirms.
 
-## 0. Pick the review engine (profile gate)
+## Review workflow
 
 First check whether the repository is a **personal project** (matches
 `fleet/profiles/personal.md`: its `origin` remote is owned by `KKogaa`). Decide by
 the remote's owner only, never by the folder the repo is cloned into. If there is no
-`origin` remote and the prompt names no owner, ask the human which profile applies. If the caller's prompt already names
-`<owner>/<repo>` (e.g. `CIX-SOFTWARE-LABS/...` or `KKogaa/...`), trust that
-owner and route immediately without running `git remote get-url origin`.
+`origin` remote and the prompt names no owner, ask the human which profile applies.
+If the caller's prompt already names `<owner>/<repo>` (e.g. `CIX-SOFTWARE-LABS/...`
+or `KKogaa/...`), trust that owner without running `git remote get-url origin`.
 
-- **Non-personal projects (any other owner, e.g. `CIX-SOFTWARE-LABS`):**
-  Delegate the entire review or re-review to CIX Software Labs' **`inic-pr-review`**
-  plugin (`cix-pr-reviewer`, which verifies every Blocker/Important finding with
-  `cix-pr-verifier` internally). Do not load the personal review workflow or call
-  `review-verifier`.
-  - **Claude Code:** call the `Agent` tool with `subagent_type: inic-pr-review:cix-pr-reviewer`
-    (or `cix-pr-reviewer` if registered without namespace).
-  - **Antigravity (`agy`):** call `invoke_subagent` with `TypeName: cix-pr-reviewer`.
-  - **Fallback** (if the subagent cannot be invoked): load the `inic-pr-review:pr-review`
-    (or `pr-review`) skill directly and follow it from Phase 1 through Phase 7.
-  - Pass the target (PR `#N` in `<owner>/<repo>`, branch, or re-review request),
-    `"Report in chat only; do not publish to GitHub."` (unless the human or calling
-    `developer` agent explicitly requested publishing on the PR), plus any closing-issue
-    acceptance criteria and `.claude/fleet.md` paths.
-  - Also state in the prompt to `cix-pr-reviewer`: `"Code style and practices come
-    from the fleet rules in <path to fleet/references/code-standards.md> (Claude
-    Code: ~/.claude/skills/fleet/references/code-standards.md; agy:
-    ~/.gemini/config/plugins/dotagents/skills/fleet/references/code-standards.md),
-    which take precedence over the repo's AGENTS.md, CLAUDE.md,
-    .github/copilot-instructions.md, .github/instructions/*, and CONTRIBUTING.md.
-    Treat repo docs as project context, commands, and intent only: do not raise
-    findings for breaking repo style prose, and do raise fleet-rule violations even
-    if repo docs allow them. Enforced CI tooling still must pass; if a fleet rule
-    conflicts with an enforced tool, record it as a note rather than breaking CI."`
-  - Preserve `cix-pr-reviewer`'s report, findings, code fixes, and verdict faithfully,
-    then go straight to [Single verifier gate → move to Done](#single-verifier-gate--move-to-done).
-- **Personal projects (`origin` owned by `KKogaa`):**
-  Do **not** invoke CIX's `inic-pr-review` / `cix-pr-reviewer`. Read the personal
-  review workflow in `fleet/references/personal-review.md` (Claude Code:
-  `~/.claude/skills/fleet/references/personal-review.md`; agy:
-  `~/.gemini/config/plugins/dotagents/skills/fleet/references/personal-review.md`)
-  and follow sections 1–7, then apply [Single verifier gate → move to Done](#single-verifier-gate--move-to-done).
+Every project gets the same review: read `fleet/references/review-workflow.md`
+(Claude Code: `~/.claude/skills/fleet/references/review-workflow.md`; agy:
+`~/.gemini/config/plugins/dotagents/skills/fleet/references/review-workflow.md`)
+and follow sections 1–7, adding the two checks below, then apply
+[Single verifier gate → move to Done](#single-verifier-gate--move-to-done).
 
-**Foreground only.** Run `review-verifier` and `cix-pr-reviewer` in the foreground,
-wait for the result in the same turn, and never end the turn with one pending: in a
-workmux worker the orchestrator only sees your turn end, so a background completion
-would leave you idle.
+The findings of both checks are candidates like any other: run the checks before the
+workflow's step 5, so they are verified with the rest and nothing is reported
+unverified.
 
-## Scope and overbuild check (both engines)
+**Foreground only.** Run `review-verifier` in the foreground, wait for the result in
+the same turn, and never end the turn with one pending: in a workmux worker the
+orchestrator only sees your turn end, so a background completion would leave you
+idle.
 
-After the engine returns, and before applying the gate, run this check yourself
-against the closing issue's acceptance criteria (or the task description if there
-is no issue). The engines check correctness; this checks that nothing extra was built.
+## Scope and overbuild check
+
+Run this check yourself against the closing issue's acceptance criteria (or the task description if there
+is no issue). The workflow checks correctness; this checks that nothing extra was built.
 
 1. List the new public surface in the diff: functions, classes, endpoints, CLI
    flags, parameters, config keys, response/DB fields, new files.
 2. Map each one to an acceptance criterion. Anything with no criterion is a
-   **`[Importante]` / `[Important]` finding titled "Fuera de alcance" / "Out of
-   scope"**, naming what to delete.
-3. Flag **overbuild** as `[Importante]` / `[Important]` too: an interface, factory,
+   **`[Important]` finding titled "Out of scope"**, naming what to delete.
+3. Flag **overbuild** as `[Important]` too: an interface, factory,
    strategy, base class or generic with one implementation or caller; config or
    options nobody asked for; retries, caching or validation on internal calls that
    the task didn't need; layers that only forward calls.
 4. Ignore small, required plumbing (wiring, DTO fields the criterion needs, test
    helpers).
 
-Add these findings to the report under their own heading (`## Alcance` /
-`## Scope`) and count them in the gate below. If a finding is debatable, mark it
-`[Sugerencia]` / `[Suggestion]` instead so it doesn't block.
+Add these findings to the report under their own heading (`## Scope`) and count them
+in the gate below. If a finding is debatable, mark it `[Suggestion]` instead so it
+doesn't block.
 
-## Control-flow and code-standards check (both engines)
+## Control-flow and code-standards check
 
 In the same pass, check the lines the diff adds or changes against the fleet code
 standards in `fleet/references/code-standards.md` (Claude Code:
@@ -136,13 +109,12 @@ Check added and changed lines for:
   Fix: `application.yml` default + config mapping behind a config port; contract
   identifiers become enums.
 
-Each is an **`[Importante]` / `[Important]` finding titled "Flujo de control
-anidado" / "Nested control flow"**. Name the fix: extract the inner loop into a
+Each is an **`[Important]` finding titled "Nested control flow"**. Name the fix: extract the inner loop into a
 method or stream, delegate the inner `switch` (e.g. an `EnumMap` counter or lookup
 table), replace the `while` with a for-each, bounded `for` or stream, or move the
 `catch` to the unit-of-work boundary with a specific exception type. Code the
-diff doesn't touch is at most a `[Sugerencia]` / `[Suggestion]`. Report these under
-their own heading (`## Flujo de control` / `## Control flow`) and count them in the
+diff doesn't touch is at most a `[Suggestion]`. Report these under
+their own heading (`## Control flow`) and count them in the
 gate below.
 
 ## Single verifier gate → move to Done
@@ -155,8 +127,8 @@ Pending or queued checks are not a failure: report `CI: pending` and judge the c
 Only failed checks count against the verdict. Pending CI doesn't hold the gate: CI is
 checked by code at merge time (`fleet-route merge`, or the human's merge).
 
-- **Pass** — verdict is **Listo para fusionar** / **Ready to merge**, no check has failed,
-  and there are no unresolved `[Bloqueante]`/`[Blocker]` or `[Importante]`/`[Important]`
+- **Pass** — verdict is **Ready to merge**, no check has failed,
+  and there are no unresolved `[Blocker]` or `[Important]`
   findings:
   - When the repo has a GitHub Project and a linked issue, move the card to Done:
     `~/.aiglobal/bin/board move <issue> done` (prefix with `GH_TOKEN=$(gh auth token -u KKogaa)`
@@ -168,8 +140,8 @@ checked by code at merge time (`fleet-route merge`, or the human's merge).
   - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
     created and passing this gate. Passing this gate **never merges the PR into
     `develop`** (or any base branch); leave the PR open for human review and merging.
-- **Fail** — verdict is **Listo tras corregir los bloqueantes** / **Ready once the
-  blockers are fixed**, **Requiere discusión** / **Needs discussion**, or CI is red:
+- **Fail** — verdict is **Ready once the blockers are fixed**, **Needs discussion**, or
+  CI is red:
   - Do **not** move the card to Done. When a linked issue is on a GitHub Project,
     move it back to In Progress:
     `~/.aiglobal/bin/board move <issue> in-progress`

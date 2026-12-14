@@ -29,7 +29,7 @@ don't substitute another workflow for it.
 | A new project: stack, ADRs, repo setup, walking skeleton, CI, AGENTS.md; or one technical decision that needs an ADR | `tech-lead` | Run after `product-owner` for a new product. |
 | Plan before any code (see "Plan first") | `planner` | Read-only on code; writes a plan file the human approves. |
 | Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
-| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Delegates to CIX's `inic-pr-review` (`cix-pr-reviewer` + `cix-pr-verifier`) for non-personal projects, and runs the built-in generic review (`review-verifier`) for personal projects (`origin` owned by `KKogaa`). Posts to the PR only after the human confirms; read-only (never approves or merges itself). Passing unlocks auto-merge in personal projects; in non-personal projects, Done = PR to `develop` created and merging stays with the human. |
+| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Runs the fleet's own review workflow in every project, verified by `review-verifier`. Posts to the PR only after the human confirms; read-only (never approves or merges itself). Passing unlocks auto-merge in personal projects; in non-personal projects, Done = PR to `develop` created and merging stays with the human. |
 
 The order for a new product is product-owner → tech-lead → developer (running ready
 independent stories in parallel when safe, each verified by `reviewer` before Done). For greenfield design and architectural
@@ -42,9 +42,8 @@ directly: `sharpen`, `reframe`, `how`, `why`, `architect`, `blast-radius`, `tdd`
 `go-best-practices`).
 
 Agents meant to be called only by another agent: `product-explorer` (by
-product-owner and tech-lead), `e2e` (by developer), `review-verifier` (by
-`reviewer` in personal projects), and `cix-pr-verifier` (internally by
-`cix-pr-reviewer` in non-personal projects).
+product-owner and tech-lead), `e2e` (by developer) and `review-verifier` (by
+`reviewer`).
 
 ## Plan first, or straight to developer
 
@@ -229,8 +228,7 @@ session and no push event from workers. You learn what a worker did by blocking 
   commits, and saves a dirty worktree as a patch first. What it removes when, the safety
   checks and the 10-minute timer: `references/worker-ops.md`.
 - `developer` runs the single verification gate before moving a story to Done
-  (invoking CIX's `cix-pr-reviewer` directly in non-personal projects, or `reviewer`
-  in personal projects), so don't spawn a duplicate reviewer worker after every worker
+  (the `reviewer` subagent, in every project), so don't spawn a duplicate reviewer worker after every worker
   PR. Spawn a reviewer worker only for an external PR or an on-demand review:
   `fleet-route spawn reviewer --pr <pr> --repo <repo> --prompt "Review PR #<pr>."`
 - Keep a ledger at `~/.local/state/dotagents/orchestrators/<repo-or-workspace>.md`: the
@@ -273,7 +271,7 @@ Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 | Role | Agents | First choice | Then |
 |---|---|---|---|
 | `plan` | product-owner, tech-lead, planner | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
-| `review` | reviewer, cix-pr-reviewer | agy `gemini-4-neon-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `review` | reviewer | agy `gemini-4-neon-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 | `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |

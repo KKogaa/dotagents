@@ -102,9 +102,9 @@ when the task touches it.
 
 ## Review enforcement
 
-- Added or changed lines that break these rules are **`[Importante]` / `[Important]`**
+- Added or changed lines that break these rules are **`[Important]`**
   findings — even if the repo's `AGENTS.md` or `.github/instructions/*` allows them.
-  Code the diff doesn't touch is at most `[Sugerencia]` / `[Suggestion]`.
+  Code the diff doesn't touch is at most `[Suggestion]`.
 - Do **not** raise findings solely for breaking style or practice prose in a repo's
   `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`,
   `.github/instructions/*`, or `CONTRIBUTING.md`.

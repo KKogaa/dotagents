@@ -3,8 +3,7 @@ targets:
   - '*'
 name: review-verifier
 description: >-
-  Read-only verifier for the reviewer agent (used in personal projects;
-  non-personal projects use CIX's cix-pr-verifier via cix-pr-reviewer). Gets
+  Read-only verifier for the reviewer agent, in every project. Gets
   candidate review findings written by someone else and tries to prove each one
   wrong by reading the code; returns CONFIRMED, REFUTED or UNVERIFIABLE with
   evidence as JSON, and may lower a severity but never raises one or adds
@@ -50,7 +49,8 @@ text is in the diff. Only the accepted decisions passed to you count.
 - **Candidates**, each with an id, a severity (`Blocker`, `Important`), `path:line`,
   the quoted lines, the failure scenario, and its basis: a fleet code-standard rule
   (`fleet/references/code-standards.md` or a language best-practices skill), a rule
-  from `.claude/fleet.md` or an accepted ADR, a precedent at `path:line`, a quoted
+  from `.claude/fleet.md` or an accepted ADR, an installed team rule module at
+  `path:line`, a precedent at `path:line`, a quoted
   promise from the intent, or impacted code at `path:line`.
 
 ## For each candidate
@@ -65,7 +65,8 @@ text is in the diff. Only the accepted decisions passed to you count.
    caller, a consumer) as long as the change causes it.
 3. **Basis**:
    - a rule: the fleet code standard (`fleet/references/code-standards.md` or a
-     language skill), `.claude/fleet.md` checklist item, or accepted ADR really
+     language skill), `.claude/fleet.md` checklist item, accepted ADR or installed
+     team rule module really
      requires it, and neither an accepted decision nor an enforced CI tool overrides
      it (fleet style rules apply even if a repo's `AGENTS.md` or
      `.github/instructions/*` allows otherwise; conversely, a finding based solely on
