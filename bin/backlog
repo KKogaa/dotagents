@@ -25,7 +25,7 @@ const MARKER = (id) => `<!-- backlog-id: ${id} -->`;
 const MARKER_RE = /<!-- backlog-id: ([a-z0-9-]+) -->/;
 const BRIEF_START = "<!-- brief:start -->";
 const BRIEF_END = "<!-- brief:end -->";
-const BRIEF_RE = new RegExp(`${BRIEF_START}[\\s\\S]*?${BRIEF_END}`);
+const BRIEF_RE = new RegExp(`${BRIEF_START}[\\s\\S]*${BRIEF_END}`);
 const LABELS = {
   epic: { color: "5319e7", description: "A user-facing outcome, split into stories" },
   story: { color: "0e8a16", description: "A user story with acceptance criteria" },

@@ -110,6 +110,17 @@ test("re-apply with the same brief edits nothing", () => {
   assert.equal(read().edits.length, edits);
 });
 
+test("a brief that quotes the end marker is not duplicated on re-apply", () => {
+  const { run, read, writeBrief } = setup("Ends with <!-- brief:end --> in the text");
+  run("apply");
+  const { body } = read().issues[0];
+  assert.equal(run("apply").briefRefreshed, 0);
+  assert.equal(read().issues[0].body, body);
+  writeBrief("Short brief");
+  run("apply");
+  assert.ok(!read().issues[0].body.includes("in the text"));
+});
+
 test("an epic created without a brief gets the block appended once there is one", () => {
   const { run, read, writeBrief } = setup(null);
   run("apply");
