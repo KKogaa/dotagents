@@ -59,6 +59,7 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 | `.rulesync/subagents/` | agents (flat; rulesync ignores subfolders for Copilot and OpenCode) |
 | `.rulesync/skills/` | skills; `.curated/` holds external ones |
 | `.rulesync/rules/` | global rules (local-only) |
+| `docs/fleet/run-data.md` | [run data contract](docs/fleet/run-data.md): the run header, status event and run facts files and their rows |
 | `rulesync.jsonc` | rulesync config: global mode, targets, features, skill `sources` |
 | `rulesync.lock` | pinned commits for external skills |
 | `external-agents.json` | external agents, each pinned to a commit `sha` |
