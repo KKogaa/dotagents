@@ -2122,7 +2122,6 @@ function squashMatchesBase(worktree, baseRef, mergeCommitOid) {
   return false;
 }
 
-/** Pending checks are fine: the human who merges sees them on the PR. */
 function prCiNotRed(pr) {
   return Array.isArray(pr?.statusCheckRollup) && !checkResults(pr.statusCheckRollup).failed.length;
 }
@@ -2491,8 +2490,6 @@ function workerWindowOpen(w) {
   }
 }
 
-// ---------- merge ----------
-
 const MERGE = { grace_seconds: 90, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, ...(CONFIG.merge || {}) };
 const MERGE_KEEP_MS = 7 * 86400e3;
 const MERGE_VIEW_FIELDS = "number,state,isDraft,headRefOid,headRefName,baseRefName,url,mergeable,isCrossRepository,statusCheckRollup";
@@ -2501,7 +2498,6 @@ const PENDING = new Set(["", "PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WA
 
 const mergeKey = (slug, pr) => `${slug}#${pr}`;
 
-/** The PR's checks by outcome. A cancelled run superseded by another of the same name doesn't count. */
 function checkResults(rollup) {
   const checks = (rollup || []).map((c) => {
     const done = !c.status || String(c.status).toUpperCase() === "COMPLETED";
@@ -2523,7 +2519,6 @@ function ghCall(gh, args, slug) {
   return { ok: !r.error && r.status === 0, out: r.stdout || "", err: (r.stderr || r.error?.message || "").trim() };
 }
 
-/** The events under a workflow's `on:` key, and whether a manual dispatch would need inputs. */
 function workflowTriggers(yaml) {
   const lines = yaml.split("\n").filter((l) => !/^\s*(#|$)/.test(l));
   const at = lines.findIndex((l) => /^["']?on["']?\s*:/.test(l));
@@ -2539,8 +2534,7 @@ function workflowTriggers(yaml) {
   return { events, needsInputs: has(/^\s+required:\s*true/), pathFiltered: has(/^\s+paths(-ignore)?:/) };
 }
 
-/** Workflows that run on pull requests at that commit, or null when GitHub could not be read. */
-function prWorkflows(gh, slug, sha) {
+function readPrWorkflows(gh, slug, sha) {
   const list = ghCall(gh, ["api", `repos/${slug}/contents/.github/workflows?ref=${sha}`], slug);
   if (!list.ok) return /404|not found/i.test(list.err) ? [] : null;
   const found = [];
@@ -2550,8 +2544,8 @@ function prWorkflows(gh, slug, sha) {
     const t = workflowTriggers(atob(String(file.content).replace(/\s/g, "")));
     if (t.events.includes("pull_request")) {
       const dispatchable = t.events.includes("workflow_dispatch") && !t.needsInputs;
-      // a path filter may rightly skip it: only one we can start is certain to run
-      found.push({ path: f.path, name: f.name, dispatchable, expected: dispatchable || !t.pathFiltered });
+      const mayBeSkippedByPathFilter = t.pathFiltered && !dispatchable;
+      found.push({ path: f.path, name: f.name, dispatchable, expected: !mayBeSkippedByPathFilter });
     }
   }
   return found;
@@ -2578,7 +2572,6 @@ function updateMerge(key, change) {
 
 const watcherAlive = (m) => (m.pid ? processAlive(m.pid) : Date.now() - Date.parse(m.updatedAt) < 60e3);
 
-/** Whether the PR will be merged without its worker: GitHub auto-merge, or a live watcher on this head. */
 function mergeArmed(slug, pr) {
   if (pr.autoMergeRequest) return true;
   const m = readState().merges?.[mergeKey(slug, pr.number)];
@@ -2649,7 +2642,6 @@ function merge(sel, opts) {
   console.log(`${key}: ${how} at ${pr.headRefOid.slice(0, 7)}; no need to wait for CI. Log: ${log}`);
 }
 
-/** Red CI and other dead ends go to the orchestrator ledger, and to the worker when it is still there. */
 function reportUnmerged(gh, m, why) {
   if (m.mode === "auto") ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--disable-auto"], m.slug);
   const fix = `PR #${m.pr} (${m.slug}) was not merged: ${why}.`;
@@ -2667,33 +2659,31 @@ function reportUnmerged(gh, m, why) {
 }
 
 function finishMerged(gh, m, leftBranch) {
-  // gh leaves the branch behind after auto-merge; a failure here means it is already gone
+  // `gh pr merge --auto --delete-branch` leaves the branch behind once GitHub merges it.
   if (leftBranch) ghCall(gh, ["api", "-X", "DELETE", `repos/${m.slug}/git/refs/heads/${leftBranch}`], m.slug);
   updateMerge(mergeKey(m.slug, m.pr), { status: "merged" });
   console.log(`PR #${m.pr} (${m.slug}) merged`);
 }
 
-/**
- * What CI still has to happen on this head, starting the pull_request workflows that never ran.
- * `failed` and `pending` list names; `ready` means nothing is left to wait for.
- */
+function startWorkflowsThatNeverRan(gh, slug, branch, ctx, ran) {
+  for (const f of ctx.workflows.filter((x) => x.dispatchable && !ran(x) && !ctx.dispatched.has(x.path))) {
+    const r = ghCall(gh, ["workflow", "run", f.name, "-R", slug, "--ref", branch], slug);
+    console.log(r.ok ? `started ${f.name} on ${branch}` : `could not start ${f.name}: ${r.err.split("\n")[0]}`);
+    if (r.ok) ctx.dispatched.add(f.path);
+  }
+}
+
 function ciState(gh, m, pr, ctx) {
   const checks = checkResults(pr.statusCheckRollup);
   if (checks.failed.length) return { failed: checks.failed, pending: checks.pending, ready: false };
-  ctx.workflows ??= prWorkflows(gh, m.slug, m.head);
+  ctx.workflows ??= readPrWorkflows(gh, m.slug, m.head);
   const listed = gh.json(["api", `repos/${m.slug}/actions/runs?head_sha=${m.head}&per_page=100`], m.slug);
   if (!ctx.workflows || !listed) return { failed: [], pending: ["GitHub lookup"], ready: false };
   const runs = (listed.workflow_runs || []).filter((r) => ctx.workflows.some((f) => r.path?.startsWith(f.path)));
   const { failed, pending } = checkResults(runs.map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion })));
   const ran = (f) => runs.some((r) => r.path.startsWith(f.path));
   const graceOver = Date.now() - Date.parse(m.armedAt) >= MERGE.grace_seconds * 1000;
-  if (graceOver && !pr.isCrossRepository) {
-    for (const f of ctx.workflows.filter((x) => x.dispatchable && !ran(x) && !ctx.dispatched.has(x.path))) {
-      const r = ghCall(gh, ["workflow", "run", f.name, "-R", m.slug, "--ref", pr.headRefName], m.slug);
-      console.log(r.ok ? `started ${f.name} on ${pr.headRefName}` : `could not start ${f.name}: ${r.err.split("\n")[0]}`);
-      if (r.ok) ctx.dispatched.add(f.path);
-    }
-  }
+  if (graceOver && !pr.isCrossRepository) startWorkflowsThatNeverRan(gh, m.slug, pr.headRefName, ctx, ran);
   const missing = ctx.workflows.filter((f) => (ctx.dispatched.has(f.path) || f.dispatchable) && !ran(f)).map((f) => f.name);
   const unseen = ctx.required.filter((n) => !checks.passed.includes(n));
   const started = !ctx.workflows.some((f) => f.expected) || runs.length > 0;
@@ -2702,8 +2692,7 @@ function ciState(gh, m, pr, ctx) {
   return { failed, pending: waiting, ready: graceOver && !waiting.length };
 }
 
-/** One look at the PR; true when there is nothing left to watch. */
-function watchOnce(gh, m, ctx) {
+function watchFinished(gh, m, ctx) {
   const pr = gh.json(["pr", "view", String(m.pr), "-R", m.slug, "--json", MERGE_VIEW_FIELDS], m.slug);
   const expired = Date.now() - Date.parse(m.armedAt) >= MERGE.timeout_minutes * 60e3;
   if (!pr) {
@@ -2731,7 +2720,6 @@ function watchOnce(gh, m, ctx) {
   return reportUnmerged(gh, m, `timed out after ${MERGE.timeout_minutes} minutes, ${left}`), true;
 }
 
-/** The detached watcher behind `merge`; it stops when a later `merge` of the same PR replaces it. */
 function mergeWatch(key, token) {
   const gh = makeGhHelper();
   const ctx = { dispatched: new Set() };
@@ -2743,7 +2731,7 @@ function mergeWatch(key, token) {
   updateMerge(key, { pid: process.pid });
   for (let delay = MERGE.poll_seconds; ; delay = Math.min(delay * 1.5, MERGE.max_poll_seconds)) {
     const m = current();
-    if (!m || watchOnce(gh, m, ctx)) return;
+    if (!m || watchFinished(gh, m, ctx)) return;
     sleep(delay * 1000);
   }
 }

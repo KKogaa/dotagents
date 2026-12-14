@@ -1783,8 +1783,6 @@ test("wait --first-turn removes a dead spawn at once, saving a patch first, and 
   assert.deepEqual(Object.keys(t.state().workers), ["proj:ahead"]);
 });
 
-// ---------- merge ----------
-
 const CI_YML = "name: CI\non:\n  pull_request:\n  push:\n  workflow_dispatch:\njobs: {}\n";
 const DEPLOY_YML = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\njobs: {}\n";
 const INSTALL_YML = "on:\n  workflow_dispatch:\n    inputs:\n      sha:\n        required: true\n";
@@ -1794,7 +1792,6 @@ const fastMerge = (extra = {}) => (models) => {
   models.merge = { grace_seconds: 0, timeout_minutes: 0.02, poll_seconds: 0.01, max_poll_seconds: 0.01, ...extra };
 };
 
-/** A KKogaa worker with PR #7, `merge 7` run in its repo; `watch()` runs the watcher tmux was given. */
 function mergeSetup({ ghFx = {}, prFx = {}, fx = {}, config = fastMerge() } = {}) {
   const t = setup(fx, { gh: { prs: [] }, config });
   const { w, headOid } = workerRepo(t, "w1", "feat/w1", { pr: 7 });
@@ -1882,6 +1879,13 @@ test("red CI disarms auto-merge and goes to the live worker, or to the ledger wi
     assert.match(m.ledger(), /CI is red \(Full checks\)/);
     assert.match(m.ledger(), alive ? /Sent to proj:w1/ : /fleet-route spawn developer --pr 7 --repo /);
   }
+});
+
+test("a cancelled check replaced by another run of the same name is not red", () => {
+  const m = mergeSetup({ prFx: { statusCheckRollup: [{ ...green, conclusion: "CANCELLED" }, green] } });
+  m.merge();
+  m.watch();
+  assert.equal(m.entry().status, "merged");
 });
 
 test("a commit pushed after arming is never merged", () => {
