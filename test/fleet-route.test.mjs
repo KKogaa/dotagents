@@ -206,7 +206,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   const wmCalls = () => lines(env.FAKE_WM_LOG);
   const ghCalls = () => lines(env.FAKE_GH_LOG);
   const tmuxCalls = () => lines(env.FAKE_TMUX_LOG);
-  return { dir, home, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls, tmuxCalls };
+  return { dir, home, env, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls, tmuxCalls };
 }
 
 const git = (cwd, ...a) => {
@@ -1663,6 +1663,24 @@ test("cleanup --self schedules removal through tmux for a merged or PR-less work
   const w = t.run("wait", "merged");
   assert.equal(w.code, 0, w.out + w.err);
   assert.match(w.out, /pruned itself, its last output is in .*proj-merged-final\.txt/);
+});
+
+test("the scheduled --self removal runs only if the worktree is still as it was checked", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] }, { nopr: { commits: 0 } });
+  const r = t.runIn(repos.nopr.w.path, "cleanup", "--self", "--json");
+  assert.equal(r.code, 0, r.out + r.err);
+  const script = t.tmuxCalls().at(-1)[2].replace("sleep 60; ", "").replaceAll("##", "#");
+  const fire = () => assert.equal(spawnSync("sh", ["-c", script], { env: t.env }).status, 0);
+
+  const late = path.join(repos.nopr.w.path, "late.txt");
+  fs.writeFileSync(late, "follow-up\n");
+  fire();
+  assert.deepEqual(removed(t), []);
+  assert.match(fs.readFileSync(JSON.parse(r.out).candidates[0].log, "utf8"), /kept: the worktree changed/);
+
+  fs.rmSync(late);
+  fire();
+  assert.deepEqual(t.wmCalls().filter((c) => c.args[0] === "remove").map((c) => c.args), [["remove", "--force", "--keep-branch", "nopr"]]);
 });
 
 test("cleanup --self keeps a worker with unpushed commits, uncommitted changes or an open PR", () => {

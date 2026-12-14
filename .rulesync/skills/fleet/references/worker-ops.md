@@ -75,7 +75,8 @@ non-personal: PR created, reviewer passed, CI green, clean) or abandoned.
   removes itself when its PR is merged or closed, it has no PR, or a non-personal PR passed
   review and CI. An open PR, unpushed commits, a failed PR lookup or a dirty worktree (patch
   saved; `--kill-dirty` overrides) keep it. Removal runs from `tmux run-shell -b` 60s later,
-  after saving the pane to `~/.local/state/dotagents/handoffs/<project>-<name>-final.txt`;
+  after saving the pane to `~/.local/state/dotagents/handoffs/<project>-<name>-final.txt`, and is dropped if HEAD or
+  `git status` changed in the meantime;
   a later `wait` reports "pruned itself" with that path.
 - **`wait`:** a done worker whose PR is merged is removed, and `wait --first-turn` exit 6
   removes the dead spawn (patch first if dirty; kept if it has commits, a PR, or its window

@@ -2170,9 +2170,13 @@ function resolvePrForWorker(gh, slug, w, wtBranch) {
 /** Hands the removal to the tmux server, so it outlives the worker's own pane. */
 function schedulePrune(w, log) {
   const bin = spawnSync("sh", ["-c", "command -v workmux"], { encoding: "utf8" }).stdout.trim() || "workmux";
+  const state = `git -C ${shq(w.path)} rev-parse HEAD; git -C ${shq(w.path)} status --porcelain --untracked-files=all`;
+  const checked = spawnSync("sh", ["-c", state], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
   const script = [
     "sleep 60", `[ -d ${shq(w.path)} ] || exit 0`, "umask 077",
     `${shq(bin)} capture ${shq(targetOf(w))} -n 200 > ${shq(log)} 2>&1`,
+    // anything written since the checks passed would be lost without a patch: keep the worker
+    `[ "$(${state})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
     `cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}`,
   ].join("; ");
   // tmux expands #{...} formats in the command, so a literal # has to be doubled
