@@ -2168,15 +2168,22 @@ function resolvePrForWorker(gh, slug, w, wtBranch) {
 }
 
 /** Hands the removal to the tmux server, so it outlives the worker's own pane. */
-function schedulePrune(w, log) {
+/** A shell command printing HEAD and a tree of every file that isn't ignored, built in a throwaway index. */
+function worktreeStateCommand(worktree) {
+  const git = `git -C ${shq(worktree)}`;
+  return `i=$(mktemp -u); ${git} rev-parse HEAD; GIT_INDEX_FILE=$i ${git} read-tree HEAD && GIT_INDEX_FILE=$i ${git} add -A && GIT_INDEX_FILE=$i ${git} write-tree; rm -f "$i"`;
+}
+
+const worktreeState = (worktree) =>
+  spawnSync("sh", ["-c", worktreeStateCommand(worktree)], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
+
+function schedulePrune(w, log, checked) {
   const bin = spawnSync("sh", ["-c", "command -v workmux"], { encoding: "utf8" }).stdout.trim() || "workmux";
-  const state = `git -C ${shq(w.path)} rev-parse HEAD; git -C ${shq(w.path)} status --porcelain --untracked-files=all`;
-  const checked = spawnSync("sh", ["-c", state], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
   const script = [
     "sleep 60", `[ -d ${shq(w.path)} ] || exit 0`, "umask 077",
     `${shq(bin)} capture ${shq(targetOf(w))} -n 200 > ${shq(log)} 2>&1`,
     // anything written since the checks passed would be lost without a patch: keep the worker
-    `[ "$(${state})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
+    `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
     `cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}`,
   ].join("; ");
   // tmux expands #{...} formats in the command, so a literal # has to be doubled
@@ -2188,7 +2195,9 @@ function cleanupSelf(opts) {
   const real = (p) => (p && fs.existsSync(p) ? fs.realpathSync(p) : null);
   const own = top ? Object.values(readWorkers()).filter((w) => real(w.path) === real(top)) : [];
   if (own.length !== 1) die("--self runs inside the worktree of a worker started by spawn or handoff");
-  const summary = runCleanup({ ...opts, kill: true }, { worker: own[0], mode: "self" });
+  // taken before the checks, so anything written while they run also keeps the worker
+  const checked = worktreeState(own[0].path);
+  const summary = runCleanup({ ...opts, kill: true }, { worker: own[0], mode: "self", checked });
   if (!summary) die("could not read workmux status");
   printCleanup(summary, opts);
   if (!summary.killed.length) process.exit(1);
@@ -2390,7 +2399,7 @@ function runCleanup(opts, only = null) {
         fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
         const log = path.join(handoffDir, `${w.project}-${w.name}-final.txt`);
         saveWorker({ ...w, pruned: { at: new Date(now).toISOString(), log } });
-        if (schedulePrune(w, log)) {
+        if (schedulePrune(w, log, only.checked)) {
           item.action = "scheduled";
           item.log = log;
           killed.push(target);

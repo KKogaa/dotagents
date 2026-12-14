@@ -1680,7 +1680,17 @@ test("the scheduled --self removal runs only if the worktree is still as it was 
 
   fs.rmSync(late);
   fire();
-  assert.deepEqual(t.wmCalls().filter((c) => c.args[0] === "remove").map((c) => c.args), [["remove", "--force", "--keep-branch", "nopr"]]);
+  const removals = () => t.wmCalls().filter((c) => c.args[0] === "remove").map((c) => c.args);
+  assert.deepEqual(removals(), [["remove", "--force", "--keep-branch", "nopr"]]);
+
+  // --kill-dirty: a further edit to an already untracked file isn't in the saved patch
+  fs.writeFileSync(late, "in the patch\n");
+  const d = t.runIn(repos.nopr.w.path, "cleanup", "--self", "--kill-dirty", "--json");
+  assert.equal(d.code, 0, d.out + d.err);
+  const dirtyScript = t.tmuxCalls().at(-1)[2].replace("sleep 60; ", "").replaceAll("##", "#");
+  fs.writeFileSync(late, "written afterwards\n");
+  assert.equal(spawnSync("sh", ["-c", dirtyScript], { env: t.env }).status, 0);
+  assert.equal(removals().length, 1);
 });
 
 test("cleanup --self keeps a worker with unpushed commits, uncommitted changes or an open PR", () => {
