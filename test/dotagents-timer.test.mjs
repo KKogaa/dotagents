@@ -105,7 +105,7 @@ test("dotagents doctor reports worker compaction configuration for every harness
   assert.deepEqual(entries.map((entry) => entry.message.match(/^worker compaction ([^:]+):/)?.[1]),
     ["claude-code", "agy", "copilot", "opencode"]);
   assert.ok(entries.every((entry) => entry.level === "ok"));
-  assert.match(entries.find((entry) => entry.message.includes("claude-code")).message, /120k/);
+  assert.match(entries.find((entry) => entry.message.includes("claude-code")).message, /200k/);
   assert.match(entries.find((entry) => entry.message.includes("opencode")).message, /150k/);
 });
 

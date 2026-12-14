@@ -231,12 +231,16 @@ changes small, root-cause focused, and backed by behavioral tests.
 
 ## 4. Integrate and verify
 
-- **Checks without duplication:** during iterations run fast checks for what changed;
-  run the full `AGENTS.md` check suite (lint, type-check, test, build) **once** right
-  before the pull request (only re-run if files change afterwards). If an upstream or
-  sibling parallel PR merges into the base branch while this branch is open, rebase or
-  update cleanly onto the latest base branch and re-verify before final review/merge.
-  Keep build/test output compact (`-q` or tailing on success) so logs don't bloat
+- **Checks without duplication:** while iterating, run only the affected tests (the
+  project's `.claude/fleet.md` fast checks when present), not the whole suite after each
+  edit. Run the full check suite (lint, format, type-check, test, build) **once** right
+  before the push gate, and again only after a rebase or a later file change. If an
+  upstream or sibling parallel PR merges into the base branch while this branch is open,
+  rebase or update cleanly onto the latest base branch and re-verify before final
+  review/merge. Don't re-download tools with `npx -y`: use the repo's installed or
+  lockfile-pinned one (`node_modules/.bin`, uv, cargo), else install the pinned version
+  once into the session scratchpad and reuse it. Run doc format/check scripts only when
+  docs changed. Keep build/test output compact (`-q` or tailing on success) so logs don't bloat
   context.
 - Check **every acceptance criterion** one by one against the code and tests, and
   exercise the running app for behavioral criteria.
