@@ -67,6 +67,7 @@
 //       prints (or with --spawn runs) the spawn, branched from the old branch. Says when it
 //       balanced, as pick does. The old worker is left untouched.
 //   fleet-route cleanup [--repo dir] [--kill] [--kill-dirty] [--idle 24h] [--json]
+//   fleet-route cleanup --self [--json]
 //       List finished workers (merged/closed PR, non-personal open PR that passed reviewer +
 //       CI green with no idle wait, dead spawns, idle finished/pushed workers, idle/done
 //       reviewer workers). Only workers started by spawn or handoff are considered. Idle
@@ -76,6 +77,12 @@
 //       --kill-dirty is passed, verifies all commits are on origin/* or match the merged
 //       PR/base, removes the worktree and window (`workmux remove --force --keep-branch`),
 //       and releases stale board claims on dead spawns.
+//       --self (a worker's last step, run inside its worktree) applies the same checks to
+//       that worker alone, with no idle wait: it goes when its PR is merged or closed, or
+//       it has none (never with an open personal PR, unpushed commits or a dirty tree).
+//       `tmux run-shell` removes it 60s later and saves its last output in handoffs/.
+//       `wait` also removes a worker that is done with a merged PR, and `wait --first-turn`
+//       (exit 6) a spawn with no commits or PR (patch first if dirty), printing its output.
 //   fleet-route permissions [--json]
 //       Permission settings per harness (modes and counts only, never values).
 //   fleet-route roles
@@ -179,7 +186,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--first-turn", "--retry-rate-limit"].includes(a)) {
+    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit"].includes(a)) {
       opts[a.slice(2)] = true;
     }
     else opts[a.slice(2)] = argv[++i];
@@ -1654,18 +1661,53 @@ function settle(w, agent, text = capture(w)) {
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
-  return { outcome: "done; read its output before acting", code: 0 };
+  return { outcome: "done; read its output before acting", code: 0, done: true };
 }
 
-function report(w, { outcome, code }, start, opts, retries = 0) {
+function prunedResult(w) {
+  const pruned = readWorkers()[targetOf(w)]?.pruned;
+  if (!pruned || fs.existsSync(w.path)) return null;
+  return { outcome: `done; it pruned itself, its last output is in ${pruned.log}`, code: 0 };
+}
+
+function pruneAfterWait(w, res, firstTurn) {
+  const mode = firstTurn && res.code === 6 ? "never-started" : res.done && res.agent?.status === "done" ? "done-merged" : null;
+  if (!mode || !readWorkers()[targetOf(w)] || !fs.existsSync(w.path)) return res;
+  const lastOutput = capture(w, 40)?.trimEnd();
+  let item;
+  try {
+    item = runCleanup({ kill: true, "kill-dirty": mode === "never-started" }, { worker: w, mode })?.candidates[0];
+  } catch (e) {
+    return { ...res, outcome: `${res.outcome}; cleanup failed: ${e.message}` };
+  }
+  if (!item) return res;
+  const { reason, action, skipReasons, patchFile, releasedIssue } = item;
+  const removed = action === "killed";
+  const note = removed
+    ? `removed the worker (${reason})${patchFile ? `, uncommitted changes saved in ${patchFile}` : ""}${releasedIssue ? `, released #${releasedIssue}` : ""}`
+    : `kept the worker: ${skipReasons.join("; ")}${patchFile ? ` (patch: ${patchFile})` : ""}`;
+  const outcome = removed && mode === "never-started" ? "never started; spawn it again" : res.outcome;
+  return {
+    ...res, outcome: `${outcome}; ${note}`,
+    cleanup: { reason, removed, skipReasons, patchFile, releasedIssue },
+    ...(removed && lastOutput ? { lastOutput } : {}),
+  };
+}
+
+function report(w, { outcome, code, cleanup, lastOutput }, start, opts, retries = 0) {
   const agent = agentFor(w, liveAgents());
   const r = {
     worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
     waitedSeconds: Math.round((Date.now() - start) / 1000),
     ...(retries ? { retries } : {}),
+    ...(cleanup ? { cleanup } : {}),
+    ...(lastOutput ? { lastOutput } : {}),
   };
   if (opts.json) console.log(JSON.stringify(r, null, 2));
-  else console.log(`${r.worker}: ${outcome} (status ${r.status}, waited ${r.waitedSeconds}s${retries ? `, ${retries} ${retries === 1 ? "retry" : "retries"}` : ""})`);
+  else {
+    console.log(`${r.worker}: ${outcome} (status ${r.status}, waited ${r.waitedSeconds}s${retries ? `, ${retries} ${retries === 1 ? "retry" : "retries"}` : ""})`);
+    if (lastOutput) console.log(`--- last output ---\n${lastOutput}`);
+  }
   process.exit(code);
 }
 
@@ -1745,6 +1787,8 @@ function waitFor(sel, opts) {
     die("--max-retries must be a non-negative integer");
   }
   const overallStart = Date.now();
+  const gone = prunedResult(w);
+  if (gone) report(w, gone, overallStart, opts);
   const attempts = retryRateLimit ? maxRetries + 1 : 1;
   let attemptStart = overallStart;
   let prevAt = null;
@@ -1757,7 +1801,9 @@ function waitFor(sel, opts) {
       firstTurn: firstTurn && attempt === 0,
       any: attempt === 0 ? !!opts.any : false,
     });
-    if (!retryRateLimit || res.code !== 7) report(w, res, overallStart, opts, attempt);
+    if (!retryRateLimit || res.code !== 7) {
+      report(w, prunedResult(w) || pruneAfterWait(w, res, firstTurn && attempt === 0), overallStart, opts, attempt);
+    }
     if (attempt >= maxRetries) {
       report(w, { outcome: `rate limited (transient); gave up after ${maxRetries} ${maxRetries === 1 ? "retry" : "retries"}`, code: 7 }, overallStart, opts, attempt);
     }
@@ -1960,6 +2006,7 @@ function parseRepoSlug(url) {
 
 function makeGhHelper() {
   const tokenCache = new Map();
+  let failed = false;
   const envFor = (slug) => {
     if (!isPersonalSlug(slug)) return process.env;
     if (!tokenCache.has(PERSONAL_OWNER)) {
@@ -1975,14 +2022,15 @@ function makeGhHelper() {
     const r = spawnSync("gh", args, {
       encoding: "utf8", env: envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
     });
-    if (r.error || r.status !== 0) return null;
     try {
-      return JSON.parse(r.stdout);
+      if (!r.error && r.status === 0) return JSON.parse(r.stdout);
     } catch {
-      return null;
+      /* counted as a failed lookup */
     }
+    failed = true;
+    return null;
   };
-  return { envFor, json };
+  return { envFor, json, failed: () => failed };
 }
 
 function inspectWorktree(worktree, baseBranch) {
@@ -2119,13 +2167,58 @@ function resolvePrForWorker(gh, slug, w, wtBranch) {
   return null;
 }
 
+/** Hands the removal to the tmux server, so it outlives the worker's own pane. */
+/** A shell command printing HEAD and a tree of every file that isn't ignored, built in a throwaway index. */
+function worktreeStateCommand(worktree) {
+  const git = `git -C ${shq(worktree)}`;
+  // status as well: the tree only records a submodule's commit, not edits inside it
+  return `i=$(mktemp -u); ${git} rev-parse HEAD; ${git} status --porcelain --untracked-files=all; GIT_INDEX_FILE=$i ${git} read-tree HEAD && GIT_INDEX_FILE=$i ${git} add -A && GIT_INDEX_FILE=$i ${git} write-tree; rm -f "$i"`;
+}
+
+const worktreeState = (worktree) =>
+  spawnSync("sh", ["-c", worktreeStateCommand(worktree)], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
+
+function schedulePrune(w, log, checked) {
+  const bin = spawnSync("sh", ["-c", "command -v workmux"], { encoding: "utf8" }).stdout.trim() || "workmux";
+  const script = [
+    "sleep 60", `[ -d ${shq(w.path)} ] || exit 0`, "umask 077",
+    `${shq(bin)} capture ${shq(targetOf(w))} -n 200 > ${shq(log)} 2>&1`,
+    // anything written since the checks passed would be lost without a patch: keep the worker
+    `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
+    `cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}`,
+  ].join("; ");
+  // tmux expands #{...} formats in the command, so a literal # has to be doubled
+  return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
+}
+
+function cleanupSelf(opts) {
+  const top = gitTry(process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
+  const real = (p) => (p && fs.existsSync(p) ? fs.realpathSync(p) : null);
+  const own = top ? Object.values(readWorkers()).filter((w) => real(w.path) === real(top)) : [];
+  if (own.length !== 1) die("--self runs inside the worktree of a worker started by spawn or handoff");
+  // taken before the checks, so anything written while they run also keeps the worker
+  const checked = worktreeState(own[0].path);
+  const summary = runCleanup({ ...opts, kill: true }, { worker: own[0], mode: "self", checked });
+  if (!summary) die("could not read workmux status");
+  printCleanup(summary, opts);
+  if (!summary.killed.length) process.exit(1);
+}
+
 function cleanup(opts) {
+  if (opts.self) return cleanupSelf(opts);
+  const summary = runCleanup(opts);
+  if (!summary) die("could not read workmux status");
+  printCleanup(summary, opts);
+}
+
+function runCleanup(opts, only = null) {
+  const mode = only?.mode;
   const idleMs = opts.idle !== undefined ? parseDuration(opts.idle, "--idle") : CLEANUP_IDLE_HOURS * 3600e3;
   const now = Date.now();
   const dateStamp = new Date(now).toISOString().slice(0, 10).replace(/-/g, "");
   const handoffDir = path.join(path.dirname(STATE), "handoffs");
   const agents = liveAgents();
-  if (!agents) die("could not read workmux status");
+  if (!agents) return null;
   const onlyRepo = opts.repo ? gitTry(opts.repo, ["rev-parse", "--show-toplevel"])?.trim() || die(`${opts.repo} is not a git repo`) : null;
   const workers = Object.values(readWorkers()).filter((w) => !onlyRepo || w.repo === onlyRepo);
 
@@ -2189,11 +2282,13 @@ function cleanup(opts) {
   const skipped = [];
   const released = [];
 
-  for (const w of workers) {
+  for (const w of only ? [only.worker] : workers) {
     const agent = agentFor(w, agents);
-    if (agent?.status === "working") continue;
+    if (agent?.status === "working" && mode !== "self") continue;
     const target = targetOf(w);
     if (!w.path || !fs.existsSync(w.path)) {
+      // a self-pruned entry stays for a day so `wait` can still say what happened
+      if (only || (w.pruned && now - Date.parse(w.pruned.at) < CLEANUP_IDLE_HOURS * 3600e3)) continue;
       candidates.push({ worker: target, repo: slugOf(w.repo), branch: w.branch, reason: "worktree-gone", pr: null,
         commitsAhead: null, safeToKill: true, skipReasons: [], patchFile: null, releaseIssue: null, resumeCommand: null,
         action: opts.kill ? "forgotten" : "would-forget" });
@@ -2201,9 +2296,9 @@ function cleanup(opts) {
       continue;
     }
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
-    const idlePastThreshold = lastMs > 0 && (now - lastMs) > idleMs;
-    const waitingOnHuman = agent?.status === "waiting" ||
-      (agent?.status === "done" && asksHuman(capture(w)));
+    const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
+    const waitingOnHuman = mode !== "self" && mode !== "never-started" && (agent?.status === "waiting" ||
+      (agent?.status === "done" && asksHuman(capture(w))));
     if (waitingOnHuman && !idlePastThreshold) continue;
 
     const slug = slugOf(w.repo);
@@ -2231,12 +2326,25 @@ function cleanup(opts) {
     } else if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) {
       reason = pr.state === "MERGED" ? "pr-merged" : "pr-closed";
     } else if (!pr) {
-      if (commitsAhead === 0 && !agent && !workerWindowOpen(w)) reason = "dead-spawn";
+      if (mode !== "self" && commitsAhead === 0 && !agent && !workerWindowOpen(w)) reason = "dead-spawn";
       else if (idlePastThreshold && !stoppedForCheck) reason = commitsAhead === 0 ? "idle-finished" : "idle-pushed";
     }
-    if (!reason) continue;
-
     const skipReasons = [];
+    if (mode === "self" && !reason) {
+      const open = !reviewer && pr?.state === "OPEN";
+      reason = open ? "pr-open" : "self-finished";
+      if (open) skipReasons.push(`PR #${pr.number} is open`);
+    } else if (mode === "done-merged" && !reason?.endsWith("pr-merged")) {
+      continue;
+    } else if (mode === "never-started") {
+      reason = "dead-spawn";
+      const text = capture(w);
+      if (commitsAhead !== 0 || (pr && !reviewer)) skipReasons.push("it has commits or a PR");
+      if (isRunningFooter(text) || openHumanPrompt(text, w.harness)) skipReasons.push("its window shows it running or asking");
+    }
+    if (!reason) continue;
+    if (only && !pr && gh.failed()) skipReasons.push("could not check for a PR");
+
     let patchFile = null;
     if (wt.dirty) {
       if (opts.kill) {
@@ -2288,6 +2396,21 @@ function cleanup(opts) {
     if (opts.kill) {
       if (skipReasons.length) {
         skipped.push({ worker: target, reasons: skipReasons, ...(patchFile ? { patchFile } : {}) });
+      } else if (mode === "self") {
+        fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+        const log = path.join(handoffDir, `${w.project}-${w.name}-final.txt`);
+        saveWorker({ ...w, pruned: { at: new Date(now).toISOString(), log } });
+        if (schedulePrune(w, log, only.checked)) {
+          item.action = "scheduled";
+          item.log = log;
+          killed.push(target);
+          if (w.trusted) setTrust(w.harness, w.trusted, false);
+        } else {
+          saveWorker(w);
+          item.action = "kill-failed";
+          item.skipReasons.push("tmux run-shell failed");
+          skipped.push({ worker: target, reasons: ["tmux run-shell failed"] });
+        }
       } else {
         const kr = workmux(["remove", w.name, "--force", "--keep-branch"], { cwd: w.repo });
         if (kr.code === 0) {
@@ -2314,7 +2437,11 @@ function cleanup(opts) {
     candidates.push(item);
   }
 
-  const summary = { dryRun: !opts.kill, idleHours: idleMs / 3600e3, candidates, killed, skipped, released };
+  return { dryRun: !opts.kill, idleHours: idleMs / 3600e3, candidates, killed, skipped, released };
+}
+
+function printCleanup(summary, opts) {
+  const { candidates } = summary;
   if (opts.json) {
     console.log(JSON.stringify(summary, null, 2));
     return;
@@ -2330,7 +2457,8 @@ function cleanup(opts) {
     const relTag = c.releasedIssue ? ` [released #${c.releasedIssue}]`
       : c.releaseIssue ? ` [would release #${c.releaseIssue}]` : "";
     const resumeTag = c.resumeCommand ? ` [resume: ${c.resumeCommand}]` : "";
-    console.log(`${c.worker.padEnd(32)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${patchTag}${relTag}${resumeTag}`);
+    const logTag = c.log ? ` [removed in 60s, last output: ${c.log}]` : "";
+    console.log(`${c.worker.padEnd(32)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${patchTag}${relTag}${resumeTag}${logTag}`);
   }
   if (!opts.kill) console.log("\ndry run: pass --kill to remove safe workers and release dead-spawn board claims");
 }

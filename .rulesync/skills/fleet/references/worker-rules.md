@@ -21,8 +21,13 @@ question and stop; the answer arrives as your next prompt. Never end a turn whil
 subagent, background shell or other task you started is still running: run gate subagents
 (`reviewer`, `review-verifier`, `cix-pr-reviewer`, `e2e`, `comment-sicko`) in the foreground
 and wait for their result in the same turn. When the work is Done or abandoned, end with a
-short final report (PR URL, review verdict, checks, anything left for the human) and stop;
-the orchestrator cleans up with `fleet-route cleanup --kill`.
+short final report (PR URL, review verdict, checks, anything left for the human) and stop.
+
+Your last step, once your PR has merged (personal) or when you end a task with no PR, is
+`~/.aiglobal/bin/fleet-route cleanup --self`; put what it printed in the final report. It
+removes this worker 60s later, or says why it kept it (the orchestrator then handles it). In
+non-personal projects also run it once the PR is Done. Never run it while you wait on the
+human or while your PR still waits to be merged.
 
 ## Context budget
 

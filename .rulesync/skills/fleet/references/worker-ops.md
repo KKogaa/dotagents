@@ -67,8 +67,22 @@ safely independent:
 
 ## Worker cleanup
 
-Run `fleet-route cleanup --kill` when a story is Done (personal: merged; non-personal: PR
-created, reviewer passed, CI green, clean) or abandoned.
+Workers are pruned automatically in three layers, all with the safety checks below. Run
+`fleet-route cleanup --kill` for whatever is left when a story is Done (personal: merged;
+non-personal: PR created, reviewer passed, CI green, clean) or abandoned.
+
+- **Self:** a finished worker runs `fleet-route cleanup --self` inside its worktree. It
+  removes itself when its PR is merged or closed, it has no PR, or a non-personal PR passed
+  review and CI. An open PR, unpushed commits, a failed PR lookup or a dirty worktree (patch
+  saved; `--kill-dirty` overrides) keep it. Removal runs from `tmux run-shell -b` 60s later,
+  after saving the pane to `~/.local/state/dotagents/handoffs/<project>-<name>-final.txt`, and is dropped if HEAD or any
+  file that isn't ignored changed in the meantime;
+  a later `wait` reports "pruned itself" with that path.
+- **`wait`:** a done worker whose PR is merged is removed, and `wait --first-turn` exit 6
+  removes the dead spawn (patch first if dirty; kept if it has commits, a PR, or its window
+  shows a running turn or a question). The report says what was removed and prints the last
+  output.
+- **Timer:** every 10 minutes (below).
 
 - Dry run: `fleet-route cleanup [--repo <dir>] [--idle <dur>] [--json]` prints each
   candidate's reason and skip reasons.
@@ -85,7 +99,7 @@ created, reviewer passed, CI green, clean) or abandoned.
   Dirty worktrees: `--kill` writes uncommitted changes, untracked files included, to
   `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` first and skips them
   unless `--kill-dirty` is passed.
-- Schedule: `dotagents setup` installs an hourly Linux systemd user timer
+- Schedule: `dotagents setup` installs a 10-minute Linux systemd user timer
   (`dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; checked
   by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
   `systemctl --user disable --now dotagents-cleanup.timer`. (macOS `launchd`: follow-up.)

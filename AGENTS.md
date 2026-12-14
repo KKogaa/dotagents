@@ -13,7 +13,7 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 | Task | Command |
 |---|---|
 | Is everything installed, at the right version, and generated? | `bin/dotagents doctor --json` |
-| Fix what's broken (pinned rulesync, `~/.aiglobal` link, installs, generate, hourly worker cleanup timer) | `bin/dotagents setup` (pass `--no-timer` or `DOTAGENTS_NO_CLEANUP_TIMER=1` to opt out of the timer) |
+| Fix what's broken (pinned rulesync, `~/.aiglobal` link, installs, generate, 10-minute worker cleanup timer) | `bin/dotagents setup` (pass `--no-timer` or `DOTAGENTS_NO_CLEANUP_TIMER=1` to opt out of the timer) |
 | Fresh machine, or Node too old | `./setup.sh` |
 | What's installed? | `bin/dotagents list --json` |
 | Add skills from a GitHub repo | `bin/dotagents add-skill <owner/repo> --skills a,b [--path skills] [--ref tag]` |
@@ -68,6 +68,6 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 | `bin/backlog` | turns an approved `backlog.json` into GitHub issues, sub-issues and Project items; publishes the `brief.md` next to it to the Project README and epic issues; used by `product-owner`, whose files live in `~/.local/state/dotagents/backlogs/` (`backlog schema` prints the format) |
 | `bin/repo-setup` | creates and configures a GitHub repo (squash-merge, labels, branch protection) and writes PR/issue/ADR templates; used by `tech-lead` |
 | `bin/board` | GitHub Project moves for `developer`: next ready story, claim, move, release, stale, status |
-| `bin/fleet-route` | picks harness and model per role from `fleet-models.json` and runs fleet workers in workmux: `spawn`, bounded `wait`/`send` (agy's "done" checked against its output for a pending question), `handoff` to another harness, `cleanup` (hourly via `dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; disable with `systemctl --user disable --now dotagents-cleanup.timer`); quota left from `toktop quota --json`, quota marks from workers' output and agy logs; read-only `permissions` |
+| `bin/fleet-route` | picks harness and model per role from `fleet-models.json` and runs fleet workers in workmux: `spawn`, bounded `wait`/`send` (agy's "done" checked against its output for a pending question), `handoff` to another harness, `cleanup` (`--self` is a finished worker's last step; `wait` removes merged and never-started ones; every 10 minutes via `dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; disable with `systemctl --user disable --now dotagents-cleanup.timer`); quota left from `toktop quota --json`, quota marks from workers' output and agy logs; read-only `permissions` |
 | `test/` | `node --test test/*.test.mjs` (fake `workmux`/`gh`, throwaway HOME and state; touches nothing real) |
 | `setup.sh` | bootstrap: gets Node via nvm, then runs `bin/dotagents setup` |

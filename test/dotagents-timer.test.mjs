@@ -144,6 +144,7 @@ test("setup rewrites a stale cleanup unit with workmux's and tmux's dirs on PATH
   assert.match(before.message, /stale \(dotagents-cleanup\.service, dotagents-cleanup\.timer differs/);
 
   assert.match(installTimer(fake.env), /wrote dotagents-cleanup\.service, dotagents-cleanup\.timer/);
+  assert.match(fs.readFileSync(path.join(fake.unitDir, "dotagents-cleanup.timer"), "utf8"), /^OnCalendar=\*:0\/10$/m);
   const unit = fs.readFileSync(service, "utf8");
   assert.match(unit, /Description=Clean up finished dotagents workmux workers/);
   const unitPath = unit.match(/Environment="PATH=([^"]+)"/)[1].split(":");
