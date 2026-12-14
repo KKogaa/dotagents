@@ -1022,9 +1022,9 @@ function openAgyDialog(text) {
     options.length - 1 - last <= 3 && !options.some((l) => /for shortcuts/i.test(l));
 }
 
-function openHumanPrompt(text) {
+function openHumanPrompt(text, harness) {
   if (isRunningFooter(text)) return false;
-  if (openAgyDialog(text)) return true;
+  if (harness === "agy" && openAgyDialog(text)) return true;
   const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
     .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
   const dialog = tail.some((l) => /copilot needs information|do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i.test(l));
@@ -1646,7 +1646,7 @@ function settle(w, agent, text = capture(w)) {
     return { outcome: `quota-like error with no reset time in its output; ${handoffHint(w)}`, code: 4 };
   }
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
-  if (openHumanPrompt(text)) {
+  if (openHumanPrompt(text, w.harness)) {
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question`, code: 2 };
   }
   if (agent.status === "done" && asksHuman(text)) {
@@ -1672,7 +1672,7 @@ function report(w, { outcome, code }, start, opts, retries = 0) {
 function timedOut(w, agent) {
   if (agent?.status === "check") return settle(w, agent);
   const text = capture(w);
-  if (openHumanPrompt(text)) return settle(w, agent, text);
+  if (openHumanPrompt(text, w.harness)) return settle(w, agent, text);
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -1699,7 +1699,7 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
     if (agent?.status === "working" || runningFooter) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
-    if (agent && openHumanPrompt(text)) return { ...settle(w, agent, text), agent };
+    if (agent && openHumanPrompt(text, w.harness)) return { ...settle(w, agent, text), agent };
     if (agent && runningFooter) {
       if (firstTurn) return { outcome: "took its first turn (working)", code: 0, agent };
       continue;

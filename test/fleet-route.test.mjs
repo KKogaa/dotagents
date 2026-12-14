@@ -685,6 +685,10 @@ test("wait reports agy's file access dialog as waiting, and not a pane that move
     const r = wait("working", `${dialog}\n${after}`);
     assert.equal(r.code, 5, `${after}: ${r.out}`);
   }
+
+  const quoting = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": dialog } },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } });
+  assert.equal(quoting.run("wait", "c1", "--any").code, 0, "another harness quoting agy's dialog isn't stuck on it");
 });
 
 test("wait reports an open path-permission dialog at the bottom of the pane", () => {
