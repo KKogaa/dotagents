@@ -236,8 +236,8 @@ are found by walking up. A worker that asks in plain text still shows done in wo
 agy reports no "waiting" status at all), so when any worker shows done, `fleet-route` reads
 its output (`workmux capture`) and reports it as waiting when it ends by asking the human
 something. agy workers start with `--dangerously-skip-permissions` (fleet workers only, your
-agy settings are untouched), and `wait` also reports an open agy permission dialog as
-waiting.
+agy settings are untouched), and `wait` also reports an open permission dialog (agy's or
+Copilot's) as waiting.
 
 ### What changed from Agent Orchestrator (ao)
 

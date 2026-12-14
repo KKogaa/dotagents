@@ -23,11 +23,34 @@ summaries. Workers compact after planning, before verification and before the pu
 
 Permissions: fleet agy workers start with `--dangerously-skip-permissions` (the agy
 `extra_args` in `fleet-models.json`), so they don't stall on tool or file-access dialogs
-nobody is watching; your own agy settings are untouched. If a dialog still opens,
+nobody is watching; your own agy settings are untouched. Fleet Copilot workers run the
+`copilot-fleet` wrapper (not in this repo; it passes `--allow-all`), so it must be on `PATH` or
+Copilot counts as not installed. If a permission dialog still opens,
 `fleet-route wait` reads it from the pane and exits `2`: relay it, don't answer it.
 
 These settings do not edit global harness configs, so `dotagents setup` has no global
 compaction setting to offer. `dotagents doctor` reports each configured worker strategy.
+
+### Orchestrator session
+
+Every orchestrator turn re-reads the whole session, so turns are the cost, not output: a long
+session that polls workers costs far more than the workers themselves.
+
+- Never drive a worker's pane: no `tmux send-keys`, `tmux capture-pane` or keypress-and-look
+  loops, and never click through a worker's permission or trust dialog. When `wait` exits `2`
+  on a permission prompt, tell the human which harness asked for what and fix the standing
+  permissions once (`fleet-route permissions`; Claude Code workers run in auto mode,
+  `copilot-fleet` passes `--allow-all`, OpenCode uses its `external_directory` allow list)
+  instead of answering each prompt.
+- One blocking call per check-in: `fleet-route wait <worker> --timeout <T>` with `T` as long
+  as your shell tool lets a command run (10m for Claude Code's Bash; up to 30m in Code Mode,
+  giving the shell command a matching timeout), or `workmux wait ... --any` for several
+  workers. Don't loop short waits, sleeps or `workmux status` checks.
+- One feature per orchestrator session. When a worker's PR is merged or handed off, write the
+  ledger and tell the human to start a fresh session (or `/clear`) for the next feature; a new
+  session resumes from the ledger, not from this conversation.
+- Keep worker output out of context: capture with `-n 60`, read only the final report, and
+  don't re-capture output you already read.
 
 ## Parallel workers
 
@@ -136,7 +159,7 @@ in `fleet-models.json` (the Copilot and OpenCode fallbacks). Both are still used
 everything above them is blocked. Remove `quota.balance` to turn balancing off; missing keys
 inside `quota` or `quota.balance` fall back to defaults.
 
-Each harness also sets `max_concurrent` (defaults: `claude-code` 3, `agy` 3, `copilot` 2,
+Each harness also sets `max_concurrent` (defaults: `claude-code` 4, `agy` 3, `copilot` 2,
 `opencode` 2). Live `working`/`waiting` fleet-route workers and in-flight spawns count
 against their harness's cap. `spawn` reserves a slot atomically with candidate selection
 and releases it if `workmux add` fails; `pick`/`spawn` skips capped harnesses with
