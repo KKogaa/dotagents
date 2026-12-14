@@ -823,8 +823,9 @@ function liveAgents() {
   }
 }
 
-// The harness a workmux agent kind belongs to: its CLI command in fleet-models.json.
-const KIND_HARNESS = Object.fromEntries(Object.entries(CONFIG.harnesses).map(([h, c]) => [c.command, h]));
+// The harness a workmux agent kind belongs to: its CLI command in fleet-models.json, or the
+// harness name, which workmux reports when the command is a wrapper (copilot-fleet).
+const KIND_HARNESS = Object.fromEntries(Object.entries(CONFIG.harnesses).flatMap(([h, c]) => [[h, h], [c.command, h]]));
 const targetOf = (w) => `${w.project}:${w.name}`;
 const agentFor = (w, agents) => (agents || []).find((a) => a.worktree === w.name &&
   (!a.project || !w.project || a.project === w.project));
@@ -1029,12 +1030,20 @@ function openAgyDialog(text) {
     options.length - 1 - last <= 3 && !options.some((l) => /for shortcuts/i.test(l));
 }
 
+const PERMISSION_DIALOG = /copilot needs information|do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i;
+
+function permissionDialog(text) {
+  const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
+    .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
+  return tail.some((l) => PERMISSION_DIALOG.test(l));
+}
+
 function openHumanPrompt(text, harness) {
   if (isRunningFooter(text)) return false;
   if (harness === "agy" && openAgyDialog(text)) return true;
   const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
     .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
-  const dialog = tail.some((l) => /copilot needs information|do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i.test(l));
+  const dialog = tail.some((l) => PERMISSION_DIALOG.test(l));
   const prompt = tail.some((l) => GATE.some((re) => re.test(l)));
   const interactive = tail.some((l) => /\benter\b.*\b(?:accept|select|choose|confirm)\b|\b(?:y\/n|yes\/no)\b/i.test(l));
   const choices = tail.some((l) => /^(?:[>❯●•*]\s*)?(?:\d+[.)]\s*)?(?:allow|deny|yes|no|once|always|approve|cancel|skip|continue)\b/i.test(l));
@@ -1654,6 +1663,9 @@ function settle(w, agent, text = capture(w)) {
   }
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
   if (openHumanPrompt(text, w.harness)) {
+    if ((w.harness === "agy" && openAgyDialog(text)) || permissionDialog(text)) {
+      return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: relay what it asks (\`workmux capture ${targetOf(w)} -n 30\`); don't answer it from the orchestrator, fix the standing permissions instead (\`fleet-route permissions\`)`, code: 2 };
+    }
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question`, code: 2 };
   }
   if (agent.status === "done" && asksHuman(text)) {
@@ -1661,7 +1673,7 @@ function settle(w, agent, text = capture(w)) {
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
-  return { outcome: "done; read its output before acting", code: 0, done: true };
+  return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true };
 }
 
 function prunedResult(w) {

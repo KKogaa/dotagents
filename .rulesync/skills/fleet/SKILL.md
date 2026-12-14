@@ -121,7 +121,8 @@ ask only the questions that change the plan before handing it off.
 workmux is where the fleet works: each worker is a git worktree and branch next to the
 repo (`<repo>__worktrees/<name>`) with the agent running in its own tmux window. When
 `workmux` is installed and you are inside tmux, send implementation and review work to
-workers instead of running the agent in this session. Run it here only when workmux isn't
+workers instead of running the agent in this session or in a subagent of it (an
+implementation subagent here runs on this session's model and grows its context). Run it here only when workmux isn't
 installed, when the human asks for it, or for read-only questions and discovery you need
 before writing the handoff. If you are a worker yourself (your prompt starts with the
 fleet worker rules), do the work here with the agent you were given; don't spawn yourself
@@ -177,19 +178,24 @@ session and no push event from workers. You learn what a worker did by blocking 
 - **Waiting and talking to a worker:** `fleet-route wait <worker> [--timeout 10m]` blocks
   until its turn ends; `fleet-route send <worker> "<text>"` (or `--file`) sends the human's
   answer and waits for the next turn. Exit codes: 0 done (read its output with
-  `workmux capture <worker>` before acting), 2 waiting for the human (relay the question;
+  `workmux capture <worker> -n 60` before acting; raise `-n` only when the report is cut), 2 waiting for the human (relay the question;
   never answer a plan or approval gate on their behalf), 4 usage limit, 5 timeout,
   6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s] [--max-retries 5]`
   backs off, sends `"Continue where you left off."`, and keeps waiting). A worker that asks in
   plain text still shows done (and agy reports no waiting status), so `fleet-route` checks
   completed output for a final question and reports waiting only for an active prompt at the
-  bottom of the pane; a running footer overrides older question text. An open agy permission
-  dialog ("Allow access to this file?" with numbered options) is also waiting (2), even while
-  the status says working.
+  bottom of the pane; a running footer overrides older question text. An open permission
+  dialog (agy's "Allow access to this file?", Copilot's "Do you want to allow this?") is also
+  waiting (2), even while the status says working.
   Workmux `check` status is never treated as finished work: its `detail` (or capture) splits
   transient rate limits (7) from quota limits (4). For several workers at once,
   `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.
   Watch all of them with `workmux dashboard` or `workmux sidebar`.
+- **Orchestrator token budget:** every turn re-reads this whole session, so turns are the
+  cost. Make one blocking `wait` per check-in (no short-wait loops), never drive a worker's
+  pane or click its permission or trust dialogs (tell the human), capture only the final
+  report, and run one feature per orchestrator session. Details:
+  `references/worker-ops.md`.
 - A worker done with a pending background subagent is stalled: `fleet-route send` it to
   collect the result in the foreground.
 - **Merge policy (by profile):**
@@ -273,7 +279,7 @@ don't run the same review on several harnesses at once: every new session re-rea
 repo and instructions from scratch. Continue it with `fleet-route handoff <worker>`.
 
 Each harness entry in the file names its CLI and its model and effort flags, which
-become the worker's command (`copilot --model auto`, `claude --model opus --effort high`,
+become the worker's command (`copilot-fleet --model auto`, `claude --model opus --effort high`,
 `agy --model gemini-4-neon-medium`). The file is the source of truth; the table above
 mirrors its candidate order (a test keeps them in sync).
 

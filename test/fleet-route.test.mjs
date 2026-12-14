@@ -140,7 +140,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, ".copilot"), { recursive: true });
   fs.writeFileSync(path.join(bin, "workmux"), FAKE_WORKMUX, { mode: 0o755 });
-  for (const cli of ["claude", "agy", "copilot", "opencode"]) fs.writeFileSync(path.join(bin, cli), FAKE_CLI, { mode: 0o755 });
+  for (const cli of ["claude", "agy", "copilot-fleet", "opencode"]) fs.writeFileSync(path.join(bin, cli), FAKE_CLI, { mode: 0o755 });
   if (gh) fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "tmux"), FAKE_TMUX, { mode: 0o755 });
   // Never the real toktop: it would start claude and agy. Off unless a test gives quotas.
@@ -265,7 +265,7 @@ test("pick --agent-cmd prints the harness CLI with the candidate's model and eff
 test("worker launch settings apply to Copilot and OpenCode without changing other harnesses", () => {
   const t = setup({}, { copilotUsers: [{ host: "https://github.com", login: "someone" }] });
   const copilot = t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy,claude-code");
-  assert.equal(copilot.out.trim(), "env COPILOT_LARGE_OUTPUT_THRESHOLD_BYTES=8192 copilot --model auto");
+  assert.equal(copilot.out.trim(), "env COPILOT_LARGE_OUTPUT_THRESHOLD_BYTES=8192 copilot-fleet --model auto");
   const opencode = t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy,claude-code,copilot");
   assert.match(opencode.out.trim(),
     /^env 'OPENCODE_CONFIG_CONTENT=.*"reserved":850000.*' opencode --model zai-coding-plan\/glm-5\.4$/);
@@ -660,7 +660,7 @@ test("wait reports an open Copilot selection dialog at the bottom of the pane", 
   const t = setup({ agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": capture } }, { workers });
   const r = t.run("wait", "c1", "--any");
   assert.equal(r.code, 2, r.out);
-  assert.match(r.out, /waiting for the human/);
+  assert.match(r.out, /waiting for the human on a copilot permission dialog/);
 });
 
 test("wait reports agy's file access dialog as waiting, and not a pane that moved past it", () => {
@@ -681,7 +681,7 @@ test("wait reports agy's file access dialog as waiting, and not a pane that move
 
   const open = wait("working", dialog);
   assert.equal(open.code, 2, open.out);
-  assert.match(open.out, /waiting for the human/);
+  assert.match(open.out, /waiting for the human on an agy permission dialog/);
   assert.equal(wait("working", dialog.replace("> 1.", "❯ 1.")).code, 2, "a ❯ selector is read too");
 
   for (const after of [
@@ -1053,7 +1053,7 @@ test("balancing moves past an over-pace preferred candidate and explains the pic
   assert.deepEqual(r.skipped.map((s) => s.model), ["gemini-4-neon-medium"]);
   assert.match(t.run("pick", "developer", "--no-sync").out, /balanced: claude-code sonnet \(weekly 70% used, 70% gone, 1\.00x pace, proj 100%; soft 80%\)/);
   const usageOut = t.run("usage").out;
-  assert.match(usageOut, /^claude-code: available, 0\/3 workers, 70% used, proj 100%$/m);
+  assert.match(usageOut, /^claude-code: available, 0\/4 workers, 70% used, proj 100%$/m);
   assert.match(usageOut, /quota weekly 70% used, 70% gone, 1\.00x pace, proj 100%, resets /);
 
   const earlyBurn = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 45, claudeElapsed: 25, agyClaude: 45, agyElapsed: 75 }) }));
@@ -1414,6 +1414,7 @@ test("per-harness concurrency cap skips capped harnesses, exits 3 when none rema
     "proj:c1": worker("c1", "claude-code", "sonnet"),
     "proj:c2": worker("c2", "claude-code", "sonnet"),
     "proj:c3": worker("c3", "claude-code", "opus"),
+    "proj:c4": worker("c4", "claude-code", "opus"),
     "proj:o1": worker("o1", "opencode", "zai-coding-plan/glm-5.4"),
     "proj:o2": worker("o2", "opencode", "zai-coding-plan/glm-5.4"),
   };
@@ -1430,10 +1431,10 @@ test("per-harness concurrency cap skips capped harnesses, exits 3 when none rema
   assert.equal(r.skipped[0].skipped, "at concurrency cap (3/3)");
   const usageText = agyCapped.run("usage").out;
   assert.match(usageText, /^agy: unavailable, 3\/3 workers \(at concurrency cap \(3\/3\)\)$/m);
-  assert.match(usageText, /^claude-code: available, 0\/3 workers$/m);
+  assert.match(usageText, /^claude-code: available, 0\/4 workers$/m);
   const usageJson = JSON.parse(agyCapped.run("usage", "--json").out);
   assert.deepEqual([usageJson.agy.live_workers, usageJson.agy.max_concurrent], [3, 3]);
-  assert.deepEqual([usageJson["claude-code"].live_workers, usageJson["claude-code"].max_concurrent], [0, 3]);
+  assert.deepEqual([usageJson["claude-code"].live_workers, usageJson["claude-code"].max_concurrent], [0, 4]);
 
   const allCapped = setup({
     agents: [
@@ -1443,6 +1444,7 @@ test("per-harness concurrency cap skips capped harnesses, exits 3 when none rema
       agent("c1", "claude", "working"),
       agent("c2", "claude", "working"),
       agent("c3", "claude", "waiting"),
+      agent("c4", "claude", "working"),
       agent("o1", "opencode", "working"),
       agent("o2", "opencode", "working"),
     ],
@@ -1450,7 +1452,7 @@ test("per-harness concurrency cap skips capped harnesses, exits 3 when none rema
   const none = allCapped.run("pick", "developer", "--no-sync");
   assert.equal(none.code, 3);
   assert.match(none.err, /agy gemini-4-neon-medium: at concurrency cap \(3\/3\)/);
-  assert.match(none.err, /claude-code sonnet: at concurrency cap \(3\/3\)/);
+  assert.match(none.err, /claude-code sonnet: at concurrency cap \(4\/4\)/);
   assert.match(none.err, /opencode zai-coding-plan\/glm-5\.4: at concurrency cap \(2\/2\)/);
 
   const checkNotCounted = setup({
