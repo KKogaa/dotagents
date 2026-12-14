@@ -2492,7 +2492,7 @@ function workerWindowOpen(w) {
 
 const MERGE = { grace_seconds: 90, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, ...(CONFIG.merge || {}) };
 const MERGE_KEEP_MS = 7 * 86400e3;
-const MERGE_VIEW_FIELDS = "number,state,isDraft,headRefOid,headRefName,baseRefName,url,mergeable,isCrossRepository,statusCheckRollup";
+const MERGE_VIEW_FIELDS = "number,state,isDraft,headRefOid,headRefName,baseRefName,url,mergeable,isCrossRepository,autoMergeRequest,statusCheckRollup";
 const PASSED = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
 const PENDING = new Set(["", "PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"]);
 
@@ -2531,7 +2531,10 @@ function workflowTriggers(yaml) {
   const events = block.filter((l) => l.match(/^\s*/)[0].length === indent)
     .map((l) => l.trim().match(/^(?:- )?([a-z_]+)/)?.[1]).filter(Boolean);
   const has = (re) => block.some((l) => re.test(l));
-  return { events, needsInputs: has(/^\s+required:\s*true/), pathFiltered: has(/^\s+paths(-ignore)?:/) };
+  // `types: [closed]` is a post-merge job (often a deploy), not a check on the PR
+  const onlyAfterClose = has(/^\s+types:\s*\[\s*closed\s*\]/) ||
+    (has(/^\s+- closed\s*$/) && !has(/^\s+- (opened|synchronize|reopened)\b/));
+  return { events, onlyAfterClose, needsInputs: has(/^\s+required:\s*true/), pathFiltered: has(/^\s+paths(-ignore)?:/) };
 }
 
 function readPrWorkflows(gh, slug, sha) {
@@ -2542,7 +2545,7 @@ function readPrWorkflows(gh, slug, sha) {
     const file = gh.json(["api", `repos/${slug}/contents/${f.path}?ref=${sha}`], slug);
     if (!file) return null;
     const t = workflowTriggers(atob(String(file.content).replace(/\s/g, "")));
-    if (t.events.includes("pull_request")) {
+    if (t.events.includes("pull_request") && !t.onlyAfterClose) {
       const dispatchable = t.events.includes("workflow_dispatch") && !t.needsInputs;
       const mayBeSkippedByPathFilter = t.pathFiltered && !dispatchable;
       found.push({ path: f.path, name: f.name, dispatchable, expected: !mayBeSkippedByPathFilter });
@@ -2583,15 +2586,23 @@ function mergeTarget(gh, sel, opts) {
     const repo = gitTry(opts.repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim() ||
       die(`${opts.repo || "this folder"} is not a git repo`);
     const slug = parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
-    const worker = Object.values(readWorkers()).find((w) => String(w.pr) === sel &&
-      parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"])) === slug);
-    return { repo: worker?.repo || repo, slug, number: Number(sel), worker };
+    // the main checkout, not this worktree: it is gone once the worker is cleaned up
+    const common = gitTry(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
+    return { repo: common ? path.dirname(common) : repo, slug, number: Number(sel), worker: null };
   }
   const worker = resolveWorker(sel);
   const slug = parseRepoSlug(gitTry(worker.repo, ["remote", "get-url", "origin"]));
   const branch = inspectWorktree(worker.path, "main").branch;
   const number = resolvePrForWorker(gh, slug, worker, branch)?.number || die(`no PR found for ${targetOf(worker)}`);
   return { repo: worker.repo, slug, number, worker };
+}
+
+/** The worker to tell about this PR: spawned on it, or working on its branch. */
+function workerForPr(slug, number, branch) {
+  const mine = Object.values(readWorkers()).filter((w) => w.role !== "reviewer" && !w.pruned &&
+    parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"])) === slug);
+  return mine.find((w) => String(w.pr) === String(number)) ||
+    mine.find((w) => (inspectWorktree(w.path, "main").branch || w.branch) === branch) || null;
 }
 
 function startWatcher(key, token, log) {
@@ -2603,7 +2614,8 @@ function startWatcher(key, token, log) {
 
 function merge(sel, opts) {
   const gh = makeGhHelper();
-  const { repo, slug, number, worker } = mergeTarget(gh, sel, opts);
+  const target = mergeTarget(gh, sel, opts);
+  const { slug, number } = target;
   if (!isPersonalSlug(slug)) die(`merge is only for ${PERSONAL_OWNER} repos (${slug || "no GitHub origin"}); a human merges there`);
   const pr = gh.json(["pr", "view", String(number), "-R", slug, "--json", MERGE_VIEW_FIELDS], slug) ||
     die(`could not read PR #${number} in ${slug}`);
@@ -2618,6 +2630,11 @@ function merge(sel, opts) {
   }
   const { failed } = checkResults(pr.statusCheckRollup);
   if (failed.length) die(`${key}: CI is red (${failed.join(", ")}): fix it, push and get the review again`);
+
+  const worker = target.worker || workerForPr(slug, number, pr.headRefName);
+  const repo = worker?.repo || target.repo;
+  // an auto-merge armed for an earlier commit would otherwise stay on
+  if (pr.autoMergeRequest) ghCall(gh, ["pr", "merge", String(number), "-R", slug, "--disable-auto"], slug);
 
   // --auto only waits for required checks: without any, GitHub merges while CI is still pending
   let mode = "watch";
@@ -2651,17 +2668,32 @@ function reportUnmerged(gh, m, why) {
     `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-route merge ${m.pr}.`]).code === 0;
   const next = sent ? `Sent to ${m.worker}.` :
     `Resume with: fleet-route spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
-  const ledger = path.join(path.dirname(STATE), "orchestrators", `${path.basename(m.repo)}.md`);
-  fs.mkdirSync(path.dirname(ledger), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(ledger, `- ${new Date().toISOString()} merge: ${fix} ${next}\n`);
   updateMerge(mergeKey(m.slug, m.pr), { status: "failed", note: why });
-  console.log(`${fix} ${next}`);
+  noteInLedger(m, `${fix} ${next}`);
 }
 
-function finishMerged(gh, m, leftBranch) {
+function noteInLedger(m, line) {
+  const ledger = path.join(path.dirname(STATE), "orchestrators", `${path.basename(m.repo)}.md`);
+  fs.mkdirSync(path.dirname(ledger), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(ledger, `- ${new Date().toISOString()} merge: ${line}\n`);
+  console.log(line);
+}
+
+/** `left` is the merged PR when its branch may still be on GitHub. */
+function finishMerged(gh, m, left) {
   // `gh pr merge --auto --delete-branch` leaves the branch behind once GitHub merges it.
-  if (leftBranch) ghCall(gh, ["api", "-X", "DELETE", `repos/${m.slug}/git/refs/heads/${leftBranch}`], m.slug);
+  if (left && !left.isCrossRepository) {
+    const ref = gh.json(["api", `repos/${m.slug}/git/ref/heads/${left.headRefName}`], m.slug);
+    // commits pushed after the merge exist only on the branch
+    if (ref?.object?.sha === left.headRefOid) {
+      ghCall(gh, ["api", "-X", "DELETE", `repos/${m.slug}/git/refs/heads/${left.headRefName}`], m.slug);
+    }
+  }
   updateMerge(mergeKey(m.slug, m.pr), { status: "merged" });
+  if (left && left.headRefOid !== m.head) {
+    return noteInLedger(m, `PR #${m.pr} (${m.slug}) merged at ${left.headRefOid.slice(0, 7)}, but only ` +
+      `${m.head.slice(0, 7)} was reviewed: check the later commits.`);
+  }
   console.log(`PR #${m.pr} (${m.slug}) merged`);
 }
 
@@ -2699,7 +2731,7 @@ function watchFinished(gh, m, ctx) {
     if (expired) reportUnmerged(gh, m, "timed out: GitHub could not be read");
     return expired;
   }
-  if (pr.state === "MERGED") return finishMerged(gh, m, pr.isCrossRepository ? null : pr.headRefName), true;
+  if (pr.state === "MERGED") return finishMerged(gh, m, pr), true;
   const dead = pr.state !== "OPEN" ? "it was closed"
     : pr.headRefOid !== m.head ? "a commit was pushed after the merge was armed"
       : pr.mergeable === "CONFLICTING" ? `it has conflicts with ${pr.baseRefName}` : null;
@@ -2732,7 +2764,8 @@ function mergeWatch(key, token) {
   for (let delay = MERGE.poll_seconds; ; delay = Math.min(delay * 1.5, MERGE.max_poll_seconds)) {
     const m = current();
     if (!m || watchFinished(gh, m, ctx)) return;
-    sleep(delay * 1000);
+    // auto-merge stays on for new commits until we turn it off, so don't back off there
+    sleep((m.mode === "auto" ? MERGE.poll_seconds : delay) * 1000);
   }
 }
 

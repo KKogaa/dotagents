@@ -110,6 +110,7 @@ if (a[0] === "auth" && a[1] === "token") {
   const [, , , kind, ...rest] = a[1].split("?")[0].split("/");
   const flows = fx.workflows || {};
   if (!kind) out(fx.repo || { allow_auto_merge: false });
+  else if (kind === "git") out({ object: { sha: fx.refSha || "" } });
   else if (kind === "branches") out(fx.branch || { protected: false });
   else if (kind === "actions") out({ workflow_runs: fx.runs || [] });
   else if (rest.join("/") === ".github/workflows") {
@@ -1787,6 +1788,7 @@ const CI_YML = "name: CI\non:\n  pull_request:\n  push:\n  workflow_dispatch:\nj
 const DEPLOY_YML = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\njobs: {}\n";
 const INSTALL_YML = "on:\n  workflow_dispatch:\n    inputs:\n      sha:\n        required: true\n";
 const green = { name: "Full checks", status: "COMPLETED", conclusion: "SUCCESS" };
+const CLOSED_YML = "on:\n  pull_request:\n    types: [closed]\n  workflow_dispatch:\n";
 const PROTECTED = { protection: { required_status_checks: { contexts: ["Full checks"] } } };
 const fastMerge = (extra = {}) => (models) => {
   models.merge = { grace_seconds: 0, timeout_minutes: 0.02, poll_seconds: 0.01, max_poll_seconds: 0.01, ...extra };
@@ -1794,7 +1796,7 @@ const fastMerge = (extra = {}) => (models) => {
 
 function mergeSetup({ ghFx = {}, prFx = {}, fx = {}, config = fastMerge() } = {}) {
   const t = setup(fx, { gh: { prs: [] }, config });
-  const { w, headOid } = workerRepo(t, "w1", "feat/w1", { pr: 7 });
+  const { w, headOid } = workerRepo(t, "w1", "feat/w1");
   fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
   fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
     JSON.stringify({ marks: {}, workers: { "proj:w1": w } }));
@@ -1845,7 +1847,7 @@ test("merge only watches when auto-merge is off or nothing is required, then mer
 });
 
 test("the watcher starts only the pull_request CI that never ran, and merges after it passes", () => {
-  const m = mergeSetup({ ghFx: { workflows: { "ci.yml": CI_YML, "deploy.yml": DEPLOY_YML, "install.yml": INSTALL_YML } } });
+  const m = mergeSetup({ ghFx: { workflows: { "ci.yml": CI_YML, "deploy.yml": DEPLOY_YML, "install.yml": INSTALL_YML, "preview-teardown.yml": CLOSED_YML } } });
   m.merge();
   const r = m.watch();
   assert.equal(r.code, 0, r.out + r.err);
@@ -1886,6 +1888,18 @@ test("a cancelled check replaced by another run of the same name is not red", ()
   m.merge();
   m.watch();
   assert.equal(m.entry().status, "merged");
+});
+
+test("after auto-merge the branch is deleted only if it holds nothing newer, and an unreviewed merge is reported", () => {
+  const mergedSha = "f".repeat(40);
+  for (const [refSha, deleted] of [[mergedSha, 1], ["a".repeat(40), 0]]) {
+    const m = mergeSetup({ ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED, refSha } });
+    m.merge();
+    m.setGh({ prs: [{ ...m.prView, state: "MERGED", headRefOid: mergedSha }] });
+    m.watch();
+    assert.equal(m.calls("api", "-X", "DELETE").length, deleted);
+    assert.match(m.ledger(), /was reviewed: check the later commits/);
+  }
 });
 
 test("a commit pushed after arming is never merged", () => {

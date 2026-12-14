@@ -100,6 +100,9 @@ safely independent:
 - It gives up on red CI, conflicts, a commit pushed after arming, a closed PR or
   `merge.timeout_minutes`: auto-merge is turned off, the worker is told if it is still
   there, and the ledger `orchestrators/<repo>.md` gets the reason and respawn command.
+- GitHub leaves auto-merge on when a new commit is pushed; the watcher turns it off within
+  `merge.poll_seconds`, and writes to the ledger if an unreviewed commit got merged first.
+  To be sure, run `gh pr merge <n> --disable-auto` before pushing to an armed PR.
 - A reboot or tmux server exit kills the watcher: run `merge` again.
 
 ## Worker cleanup
