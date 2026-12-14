@@ -198,10 +198,10 @@ gate to move a story to Done:
   `inic-pr-review` plugin (`cix-pr-reviewer` and its internal `cix-pr-verifier`).
 - **Personal projects** (`origin` owned by `KKogaa`): runs the built-in
   generic review workflow verified by `review-verifier` (without calling CIX's plugin).
-- `developer` runs `reviewer` on its PR after CI passes, fixes any confirmed
+- `developer` runs `reviewer` on its PR right after the push (CI is checked at merge time by `bin/fleet-route merge`), fixes any confirmed
   **[Bloqueante]**/**[Blocker]** and **[Importante]**/**[Important]** findings, and
   re-reviews once.
-- When `reviewer` passes (**Listo para fusionar** / **Ready to merge**, with CI green),
+- When `reviewer` passes (**Listo para fusionar** / **Ready to merge**, with no failed check),
   the story's board card moves to **Done** (`bin/board move <issue> done`). With
   blockers or **Requiere discusión** / **Needs discussion**, it moves back to **In
   Progress**.

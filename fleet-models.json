@@ -17,6 +17,7 @@
     "elapsed_floor": 0.15,
     "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 }
   },
+  "merge": { "grace_seconds": 90, "timeout_minutes": 60, "poll_seconds": 30, "max_poll_seconds": 300 },
   "cleanup": {
     "idle_hours": 24
   },
