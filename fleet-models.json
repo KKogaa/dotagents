@@ -92,6 +92,7 @@
     },
     "agy": {
       "command": "agy",
+      "extra_args": ["--dangerously-skip-permissions"],
       "model_flag": "--model",
       "effort_flag": "--effort",
       "compaction": "No threshold override; use /compact at milestones.",

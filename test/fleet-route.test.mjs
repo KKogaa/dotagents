@@ -247,7 +247,8 @@ test("--until needs an explicit zone and is stored in UTC", () => {
 
 test("pick --agent-cmd prints the harness CLI with the candidate's model and effort for workmux add -a", () => {
   const t = setup();
-  assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd").out.trim(), "agy --model gemini-4-neon-medium");
+  assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd").out.trim(),
+    "agy --dangerously-skip-permissions --model gemini-4-neon-medium");
   assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy").out.trim(),
     "claude --autocompact 120k --model sonnet --effort medium");
   const json = JSON.parse(t.run("pick", "reviewer", "--no-sync", "--json", "--skip", "agy").out);
@@ -397,6 +398,7 @@ test("permissions shows modes and counts only", () => {
   const p = JSON.parse(r.out);
   assert.deepEqual([p.harnesses["claude-code"].defaultMode, p.harnesses["claude-code"].allow], ["acceptEdits", 1]);
   assert.ok(!r.out.includes(SECRET));
+  assert.deepEqual(p.harnesses.agy.worker_args, ["--dangerously-skip-permissions"]);
 });
 
 test("spawn starts a workmux worker on the picked harness from origin/develop, with the worker rules, and records it", () => {
@@ -409,7 +411,7 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
   const arg = (f) => add.args[add.args.indexOf(f) + 1];
   assert.deepEqual([add.args[1], arg("--name"), arg("-a"), arg("--base")],
-    ["feat/7-login", "feat-7-login", "agy --model gemini-4-neon-medium", "origin/develop"]);
+    ["feat/7-login", "feat-7-login", "agy --dangerously-skip-permissions --model gemini-4-neon-medium", "origin/develop"]);
   assert.ok(add.args.includes("-b"));
   const prompt = fs.readFileSync(arg("-P"), "utf8");
   assert.match(prompt, /Act directly as the `developer` agent/);
@@ -652,6 +654,37 @@ test("wait reports an open Copilot selection dialog at the bottom of the pane", 
   const r = t.run("wait", "c1", "--any");
   assert.equal(r.code, 2, r.out);
   assert.match(r.out, /waiting for the human/);
+});
+
+test("wait reports agy's file access dialog as waiting, and not a pane that moved past it", () => {
+  const workers = { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
+  const dialog = [
+    "● Read(/repo__worktrees/a1/.git)",
+    "───────────────",
+    "File access",
+    "Read: /repo__worktrees/a1/.git",
+    "Allow access to this file?",
+    "> 1. Yes, allow access",
+    "  2. Yes, and always allow access to '/repo__worktrees/a1'",
+    "  3. No, deny permission",
+    "↑/↓ Navigate · esc to cancel",
+  ].join("\n");
+  const wait = (status, pane) => setup({ agents: [agent("a1", "agy", status)], captures: { "proj:a1": pane } }, { workers })
+    .run("wait", "a1", "--any", "--timeout", "1s", "--interval", "1s");
+
+  const open = wait("working", dialog);
+  assert.equal(open.code, 2, open.out);
+  assert.match(open.out, /waiting for the human/);
+  assert.equal(wait("working", dialog.replace("> 1.", "❯ 1.")).code, 2, "a ❯ selector is read too");
+
+  for (const after of [
+    "● Read(.git)\n  gitdir: /repo/.git/worktrees/a1\n● Edit(a.js)\n  updated\n⣾ Working · esc to interrupt",
+    "● Done reading. Editing a.js now.\n  one\n  two\n  three",
+    "That was the dialog.\n? for shortcuts",
+  ]) {
+    const r = wait("working", `${dialog}\n${after}`);
+    assert.equal(r.code, 5, `${after}: ${r.out}`);
+  }
 });
 
 test("wait reports an open path-permission dialog at the bottom of the pane", () => {

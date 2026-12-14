@@ -183,7 +183,9 @@ session and no push event from workers. You learn what a worker did by blocking 
   backs off, sends `"Continue where you left off."`, and keeps waiting). A worker that asks in
   plain text still shows done (and agy reports no waiting status), so `fleet-route` checks
   completed output for a final question and reports waiting only for an active prompt at the
-  bottom of the pane; a running footer overrides older question text.
+  bottom of the pane; a running footer overrides older question text. An open agy permission
+  dialog ("Allow access to this file?" with numbered options) is also waiting (2), even while
+  the status says working.
   Workmux `check` status is never treated as finished work: its `detail` (or capture) splits
   transient rate limits (7) from quota limits (4). For several workers at once,
   `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.
@@ -222,8 +224,10 @@ session and no push event from workers. You learn what a worker did by blocking 
   waiting on counts as approved.
 - Permissions: `fleet-route permissions` shows each harness's own rule counts (never rule
   contents or env values). workmux starts each harness with its own settings, so behavior
-  can differ between harnesses. A denied tool call stays denied: ask the human; never retry
-  it another way or loosen a permission to get around it.
+  can differ between harnesses; fleet agy workers also get `--dangerously-skip-permissions`
+  (from `fleet-models.json`; the human's agy settings are untouched). A denied tool call
+  stays denied: ask the human; never retry it another way or loosen a permission to get
+  around it.
 - Credentials: never print, echo or pass token values in prompts, handoffs, reports or
   command arguments. Inspect config by key names, counts or `jq 'keys'`; `GH_TOKEN=$(gh
   auth token -u <login>) <cmd>` is fine because the value only reaches the child's
