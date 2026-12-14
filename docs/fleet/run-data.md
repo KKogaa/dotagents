@@ -19,8 +19,10 @@ answers cost and session queries by directory and time range.
   (`^[0-9a-f]+-[0-9a-f]{16}$`), for example `6b1f0a00-9f2c4e1ab37d5c80`. This is the
   id workmux generates today.
 - `bin/fleet-route` generates it for fleet runs and passes it with
-  `workmux add --meta run_id=<id>`. With a workmux that has no `--meta`,
-  `fleet-route` reads workmux's id back from `runs.jsonl` by worktree path.
+  `workmux add --meta run_id=<id>` when `workmux add --help` lists `run_id` under
+  `--meta`. With any other workmux, including one whose `--meta` rejects unknown
+  keys, `fleet-route` passes no `run_id` and reads workmux's id back from
+  `runs.jsonl` by worktree path.
 - workmux generates it for every other run, and exports it to the worker as
   `WORKMUX_RUN_ID`.
 - Every row in every file carries it. In `runs.jsonl` the field is named `id`; in
@@ -128,8 +130,8 @@ Optional fields are omitted when unset.
 
 ## `run-events.jsonl`: status events
 
-No row is written for a worktree with no run header. `last_status` in
-`runs.jsonl` is still updated.
+No row is written for a worktree with no run header. For runs with a header,
+`last_status` in `runs.jsonl` is still updated as well.
 
 ### `status`
 
@@ -267,6 +269,7 @@ Written with the outcome row. Numbers come from
 | `entries[].cache_write` | integer | cache-write tokens |
 | `entries[].cost_usd` | number or null | cost in USD |
 | `entries[].sessions` | integer | session count |
+| `truncated` | boolean, optional | see below |
 | `missing` | array of strings, optional | `["cost"]` when toktop is absent, fails or takes over 10 seconds; `entries` is then null and `scope` omitted |
 
 ```json
@@ -286,6 +289,7 @@ time range. Values come from `toktop sessions --cwd <worktree> --json`.
 | `entries[].transcript_path` | string or null | null when the harness has no transcript file; the file may be deleted later |
 | `entries[].first_at` | string | first activity, RFC 3339 |
 | `entries[].last_at` | string | last activity, RFC 3339 |
+| `truncated` | boolean, optional | see below |
 | `missing` | array of strings, optional | `["sessions"]` when they could not be listed; `entries` is then null |
 
 ```json
@@ -293,7 +297,12 @@ time range. Values come from `toktop sessions --cwd <worktree> --json`.
 ```
 
 A `cost` or `sessions` row whose `entries` would push it over 4096 bytes keeps as
-many as fit and sets `truncated` (boolean, optional) to true.
+many as fit and sets `truncated` to true. `cost` keeps the highest `cost_usd`
+first (null last), `sessions` the latest `last_at` first. Sums over a truncated
+row are lower bounds.
+
+A refreshed outcome never appends a `cost` or `sessions` row with `missing` over
+an earlier one that has `entries`.
 
 ### `review`
 
