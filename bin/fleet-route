@@ -1608,7 +1608,8 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const promptFile = path.join(dir, `${project}-${name}-${stampNow()}.md`);
   const rules = fs.readFileSync(WORKER_RULES, "utf8").replaceAll("{{agent}}", agent).trim();
   const taskText = String(task).trim();
-  const taskBody = autonomy === "codemaxxing" && !/^Autonomy: codemaxxing$/m.test(taskText) ? `${AUTONOMY_LINE}\n${taskText}` : taskText;
+  const stripped = taskText.replace(/^[ \t]*Autonomy:[ \t]*codemaxxing[ \t]*$/gim, "").trim();
+  const taskBody = autonomy === "codemaxxing" ? `${AUTONOMY_LINE}\n${stripped}` : stripped;
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${taskBody}\n`, { mode: 0o600 });
   const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),

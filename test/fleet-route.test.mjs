@@ -2310,6 +2310,9 @@ test("spawn under codemaxxing records it, passes --codemaxxing and adds the Auto
   assert.equal(t.state().workers["proj:feat-a"].autonomy, undefined);
   assert.doesNotMatch(promptOf(t.state().workers["proj:feat-a"]).split("## Task")[1], /Autonomy: codemaxxing/);
 
+  t.runIn(repo, "spawn", "developer", "feat/q", "--prompt", "quote:\nAutonomy: codemaxxing\nend", "--no-sync");
+  assert.doesNotMatch(promptOf(t.state().workers["proj:feat-q"]).split("## Task")[1], /Autonomy: codemaxxing/);
+
   inPane(t, "%3", { "%3": "1" });
   assert.equal(t.runIn(repo, "spawn", "developer", "feat/b", "--prompt", "do b", "--no-sync").code, 0);
   assert.ok(add().args.includes("--codemaxxing"));
