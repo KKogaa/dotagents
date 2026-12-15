@@ -1754,6 +1754,38 @@ test("cleanup --self keeps a worker with unpushed commits, uncommitted changes o
   assert.match(outside.err, /inside the worktree of a worker/);
 });
 
+test("cleanup ignores an untracked node_modules symlink, but not other untracked files", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] },
+    { linked: {}, mixed: { untracked: true }, plain: {} },
+    (r) => [pr(1, "MERGED", "linked", r.linked.headOid), pr(2, "MERGED", "mixed", r.mixed.headOid), pr(3, "MERGED", "plain", r.plain.headOid)]);
+  for (const name of ["linked", "mixed"]) {
+    const docs = path.join(repos[name].w.path, "docs");
+    fs.mkdirSync(docs);
+    fs.symlinkSync(t.dir, path.join(docs, "node_modules"));
+  }
+  fs.symlinkSync(t.dir, path.join(repos.linked.w.path, "node_modules"));
+  fs.writeFileSync(path.join(repos.plain.w.path, "node_modules"), "a file, not a link\n");
+
+  const res = JSON.parse(t.run("cleanup", "--kill", "--json").out);
+  assert.deepEqual(res.killed, ["proj:linked"]);
+  assert.deepEqual(res.skipped.map((s) => [s.worker, s.reasons]).sort(),
+    [["proj:mixed", ["has uncommitted changes"]], ["proj:plain", ["has uncommitted changes"]]]);
+  assert.deepEqual(removed(t), ["linked"]);
+  const patch = fs.readFileSync(res.skipped.find((s) => s.worker === "proj:mixed").patchFile, "utf8");
+  assert.match(patch, /notes\.txt/);
+  assert.doesNotMatch(patch, /docs\/node_modules/);
+});
+
+test("cleanup keeps a worker when git status fails", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] }, { broken: {} },
+    (r) => [pr(1, "MERGED", "broken", r.broken.headOid)]);
+  fs.writeFileSync(path.join(repos.broken.w.path, ".git", "index"), "not an index");
+
+  const res = JSON.parse(t.run("cleanup", "--kill", "--json").out);
+  assert.deepEqual(res.killed, []);
+  assert.ok(res.skipped[0].reasons.includes("has uncommitted changes"));
+});
+
 test("cleanup --self keeps a worker when the PR lookup fails", () => {
   const { t, repos } = pruneSetup({ agents: [], list: [] }, { nopr: { commits: 0 } });
   fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), "not json");
