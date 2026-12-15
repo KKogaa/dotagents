@@ -30,7 +30,9 @@
 //       Wait until the worker's turn ends (workmux status done, waiting or check). A worker
 //       that asks in plain text ends its turn as done, so every worker that shows done is read
 //       with `workmux capture` and treated as waiting when its last output (above the input
-//       box) asks the human something (a gate). agy reports no waiting status at all, so an
+//       box) asks the human something (a gate); a worker workmux marks waiting is read the
+//       same way (bare waiting is not trusted: no gate keeps wait polling, and at the timeout
+//       it is reported as waiting, never as still working). agy reports no waiting status at all, so an
 //       agy worker is also read while working and at the timeout: an open permission dialog
 //       (such as "Allow access to this file?") is waiting. Workmux status check
 //       is never treated as finished work: its detail (or capture) is classified as a transient
@@ -1733,10 +1735,10 @@ function settle(w, agent, text = capture(w)) {
     }
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint()}`, code: 2 };
   }
-  if (agent.status === "done" && asksHuman(text)) {
-    return { outcome: `${w.harness} shows done, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint()}`, code: 2 };
+  if ((agent.status === "done" || agent.status === "waiting") && asksHuman(text)) {
+    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint()}`, code: 2 };
   }
-  if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting", code: 5 };
+  if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting (its output asks nothing)", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
   if (awaitsSubagent(text)) {
     return { outcome: `${w.harness} shows done, but it is waiting on a subagent and wakes with the result: wait again`, code: 5, subagent: true };
@@ -1794,7 +1796,7 @@ function report(w, { outcome, code, cleanup, lastOutput }, start, opts, retries 
 function timedOut(w, agent) {
   if (agent?.status === "check") return settle(w, agent);
   const text = capture(w);
-  if (openHumanPrompt(text, w.harness) || (agent?.status === "done" && awaitsSubagent(text))) return settle(w, agent, text);
+  if (openHumanPrompt(text, w.harness) || agent?.status === "waiting" || (agent?.status === "done" && awaitsSubagent(text))) return settle(w, agent, text);
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -1826,7 +1828,10 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
       if (firstTurn) return { outcome: "took its first turn (working)", code: 0, agent };
       continue;
     }
-    if (agent?.status === "waiting") continue;
+    if (agent?.status === "waiting") {
+      if (asksHuman(text)) return { ...settle(w, agent, text), agent };
+      continue;
+    }
     if (agent?.status === "done" && awaitsSubagent(text)) {
       const settled = settle(w, agent, text);
       if (!settled.subagent) return { ...settled, agent };
