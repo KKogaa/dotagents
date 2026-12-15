@@ -198,10 +198,10 @@ otherwise stop and ask), then implement it:
 - Stop and ask only when the code contradicts the plan; say what the plan assumes, what
   the code shows and what you recommend.
 
-Start the E2E design below and pick the playbook as usual; every verification, push and
-reviewer gate still applies.
-
-Without that line, plan as follows.
+Everything else in this section still applies, including the ambiguity, other-repo,
+shared-code and owned-boundary rules, the E2E design and the playbook choice, and every
+verification, push and reviewer gate. Only the two paragraphs right below (goal, scope
+map and root-cause trace) are for tasks without that line.
 
 Restate the goal and the smallest change that meets it. Write a **scope map**: one
 line per planned change (file, new function/class/endpoint/field) and the acceptance
