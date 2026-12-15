@@ -1814,18 +1814,18 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
 
 /**
  * Sends the collect-the-result prompt, once per ended turn, when a subagent wait has passed
- * its grace period: the result was probably lost. Returns a settled result if the send failed.
+ * its grace period: the result was probably lost. Only for workers fleet-route started, the
+ * ones it can record the nudge on. Returns a settled result if the send failed.
  */
 function nudgeStalledSubagentWait(w, agent) {
   const { grace_seconds: grace, prompt } = WORKMUX.subagent_wait;
   const turnEnded = agentAt(agent);
   if (!turnEnded || Date.now() - turnEnded < grace * 1000) return null;
   const known = readWorkers()[targetOf(w)];
-  if ((known || w).subagentNudgedTurn === turnEnded) return null;
+  if (!known || known.subagentNudgedTurn === turnEnded) return null;
   const failed = sendContinue(w, prompt);
   if (failed) return failed;
-  w.subagentNudgedTurn = turnEnded;
-  if (known) saveWorker({ ...known, subagentNudgedTurn: turnEnded });
+  saveWorker({ ...known, subagentNudgedTurn: turnEnded });
   return null;
 }
 

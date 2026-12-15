@@ -57,9 +57,9 @@
       "grace_seconds": 900,
       "prompt": "Collect the pending subagent result in the foreground and continue.",
       "patterns": [
-        "\\bwaiting (for|on) (the |its |their )?((review|re-?review|verification|subagent) )?(verdict|result|completion message)\\b",
+        "\\bwaiting (for|on) (the |its |their )?((review|re-?review|verification|subagent) )?(verdict|result|completion message)(?=\\.?$| so\\b)",
         "\\bwaiting (for|on) (the |its )?(\\S+ )?subagents?\\b",
-        "\\bwaiting (for|on) (the |its )?`?(reviewer|review-verifier|e2e|comment-sicko)`?('s\\b| to (verify|finish|return|complete|report)\\b|\\.?$)"
+        "\\bwaiting (for|on) (the |its )?`?(`reviewer`|`?(review-verifier|e2e|comment-sicko)`?)('s\\b| to (verify|finish|return|complete|report)\\b|\\.?$)"
       ]
     },
     "gate_lines": 12,
