@@ -210,7 +210,10 @@ session and no push event from workers. You learn what a worker did by blocking 
   reviewer gate); nobody polls CI, including you.
   - **Personal projects (`origin` owner `KKogaa`):** once a PR passes the reviewer gate
     (`Ready to merge`, 0 unresolved Blocker/Important), `fleet-route merge <pr|worker>`
-    merges it when CI is green (never `gh pr merge` or a CI wait). Workers run it
+    merges it when CI is green (never `gh pr merge` or a CI wait; if a fork only runs
+    dispatched CI and GitHub doesn't link check-runs to the PR, the watcher falls back to
+    `--admin` once every required check succeeds on the reviewed head and notes it in the
+    ledger). Workers run it
     themselves; to control merge order across parallel PRs, say so in each handoff and run
     it yourself one at a time, confirming a merge (`gh pr view <n> --json state`) before the
     next dependent one. Red CI, conflicts or a timeout go to the worker, or to your ledger
