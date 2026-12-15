@@ -1885,7 +1885,9 @@ function uncommittedPaths(worktree, opts = {}) {
   const isDependencyLink = (entry) => entry.startsWith("?? ") && path.basename(entry.slice(3)) === "node_modules"
     && fs.lstatSync(path.join(worktree, entry.slice(3))).isSymbolicLink();
   const workmuxPath = workmuxManagedMatcher(worktree);
-  const workmuxFile = (entry) => workmuxPath(entry.slice(3)) || (entry.slice(3) === WORKMUX_CONFIG && onlyCodemaxxingChanged(worktree));
+  // a tracked file a pattern happens to match is real work; only the codemaxxing toggle is ignored there
+  const workmuxFile = (entry) => entry.startsWith("?? ") ? workmuxPath(entry.slice(3))
+    : entry.slice(3) === WORKMUX_CONFIG && onlyCodemaxxingChanged(worktree);
   const ignorable = (e) => isDependencyLink(e) || workmuxFile(e);
   return {
     files: entries.filter((e) => !ignorable(e)).map((e) => e.slice(3)),
@@ -1954,7 +1956,7 @@ function exportChanges(worktree, patchFile, opts = {}) {
     const env = { GIT_INDEX_FILE: tmpIndex };
     git(worktree, ["read-tree", "HEAD"], env, opts);
     git(worktree, ["add", "-A"], env, opts);
-    if (links.length) git(worktree, ["--literal-pathspecs", "rm", "--cached", "-q", "--", ...links], env, opts);
+    if (links.length) git(worktree, ["--literal-pathspecs", "rm", "-r", "--cached", "-q", "--", ...links], env, opts);
     if (tracked.length) git(worktree, ["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...tracked], env, opts);
     const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env, opts);
     fs.writeFileSync(patchFile, patch, { mode: 0o600 });

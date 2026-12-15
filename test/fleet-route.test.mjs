@@ -1806,6 +1806,24 @@ test("cleanup ignores what workmux itself changed: the codemaxxing line, files.s
   assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "handoffs")), false, "nothing worth a patch");
 });
 
+test("--kill-dirty saves a patch of the real changes only, leaving out a copied folder", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] }, { mixed: {} });
+  const wt = repos.mixed.w.path;
+  fs.writeFileSync(path.join(wt, ".workmux.yaml"), "files:\n  copy:\n    - .claude\n");
+  git(wt, "add", ".workmux.yaml");
+  git(wt, "commit", "-q", "-m", "workmux config");
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({ tokens: { KKogaa: SECRET },
+    prs: [pr(1, "MERGED", "mixed", git(wt, "rev-parse", "HEAD"))] }));
+  fs.mkdirSync(path.join(wt, ".claude"));
+  fs.writeFileSync(path.join(wt, ".claude", "settings.json"), "{}\n");
+  fs.writeFileSync(path.join(wt, "real.txt"), "real work\n");
+  const res = JSON.parse(t.run("cleanup", "--kill", "--kill-dirty", "--json").out);
+  assert.deepEqual(res.killed, ["proj:mixed"]);
+  const patch = fs.readFileSync(res.candidates[0].patchFile, "utf8");
+  assert.match(patch, /real\.txt/);
+  assert.doesNotMatch(patch, /\.claude/);
+});
+
 test("a dry run and a skipped cleanup write no patch; only a removal that goes ahead does", () => {
   const { t, repos } = pruneSetup({ agents: [], list: [] }, { dirty: { dirty: true } },
     (r) => [pr(1, "MERGED", "dirty", r.dirty.headOid)]);
