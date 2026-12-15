@@ -1396,7 +1396,8 @@ test("cleanup dry-runs by default, uses the KKogaa token for personal repos, and
   assert.match(res.skipped.find((s) => s.worker === "proj:w-dirty").reasons[0], /uncommitted changes/);
   const onlyUntracked = res.skipped.find((s) => s.worker === "proj:w-untracked");
   assert.deepEqual(onlyUntracked.reasons, ["has uncommitted changes"]);
-  assert.match(fs.readFileSync(onlyUntracked.patchFile, "utf8"), /notes\.txt[\s\S]*\+new work/);
+  assert.equal(onlyUntracked.patchFile, undefined, "a skipped worker gets no patch");
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "handoffs")), false);
   assert.ok(fs.existsSync(path.join(untracked.w.path, "notes.txt")), "an untracked file is never deleted");
   assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { model: "x", trustedWorkspaces: ["/keep"] }, "a removed worker's trust is taken back");
   assert.match(res.skipped.find((s) => s.worker === "proj:w-diverged").reasons[0], /headRefOid/);
@@ -1744,7 +1745,7 @@ test("cleanup --self keeps a worker with unpushed commits, uncommitted changes o
     assert.equal(r.code, 1, r.out + r.err);
     const res = JSON.parse(r.out);
     assert.match(res.skipped[0].reasons.join("; "), why);
-    if (name === "dirty") assert.match(fs.readFileSync(res.skipped[0].patchFile, "utf8"), /\+dirty/);
+    assert.equal(res.skipped[0].patchFile, undefined, "a skipped worker gets no patch");
   }
   assert.deepEqual(t.tmuxCalls(), []);
   assert.deepEqual(removed(t), []);
@@ -1771,9 +1772,75 @@ test("cleanup ignores an untracked node_modules symlink, but not other untracked
   assert.deepEqual(res.skipped.map((s) => [s.worker, s.reasons]).sort(),
     [["proj:mixed", ["has uncommitted changes"]], ["proj:plain", ["has uncommitted changes"]]]);
   assert.deepEqual(removed(t), ["linked"]);
-  const patch = fs.readFileSync(res.skipped.find((s) => s.worker === "proj:mixed").patchFile, "utf8");
-  assert.match(patch, /notes\.txt/);
-  assert.doesNotMatch(patch, /docs\/node_modules/);
+});
+
+const WORKMUX_YAML = "agent: claude\nfiles:\n  symlink:\n    - node_modules\n    - docs/node_modules\n  copy:\n    - .env*\n";
+
+function withWorkmuxYaml(wt) {
+  fs.writeFileSync(path.join(wt, ".workmux.yaml"), WORKMUX_YAML);
+  git(wt, "add", ".workmux.yaml");
+  git(wt, "commit", "-q", "-m", "workmux config");
+  return git(wt, "rev-parse", "HEAD");
+}
+
+test("cleanup ignores what workmux itself changed: the codemaxxing line, files.symlink and files.copy paths", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] },
+    { toggled: {}, managed: {}, edited: {}, stray: {} });
+  const oids = {};
+  for (const name of Object.keys(repos)) oids[name] = withWorkmuxYaml(repos[name].w.path);
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({ tokens: { KKogaa: SECRET },
+    prs: Object.keys(repos).map((n, i) => pr(i + 1, "MERGED", n, oids[n])) }));
+  const yaml = (name) => path.join(repos[name].w.path, ".workmux.yaml");
+  fs.appendFileSync(yaml("toggled"), "codemaxxing: true\n");
+  fs.writeFileSync(path.join(repos.managed.w.path, ".env.local"), "SECRET=1\n");
+  fs.symlinkSync(t.dir, path.join(repos.managed.w.path, "node_modules"));
+  fs.mkdirSync(path.join(repos.managed.w.path, "docs"));
+  fs.symlinkSync(t.dir, path.join(repos.managed.w.path, "docs", "node_modules"));
+  fs.appendFileSync(yaml("edited"), "codemaxxing: true\nagent: other\n");
+  fs.writeFileSync(path.join(repos.stray.w.path, ".env.local"), "x\n");
+  fs.writeFileSync(path.join(repos.stray.w.path, "other.txt"), "real work\n");
+
+  const res = JSON.parse(t.run("cleanup", "--kill", "--json").out);
+  assert.deepEqual(res.killed.sort(), ["proj:managed", "proj:toggled"]);
+  assert.deepEqual(res.skipped.map((s) => s.worker).sort(), ["proj:edited", "proj:stray"]);
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "handoffs")), false, "nothing worth a patch");
+});
+
+test("a dry run and a skipped cleanup write no patch; only a removal that goes ahead does", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] }, { dirty: { dirty: true } },
+    (r) => [pr(1, "MERGED", "dirty", r.dirty.headOid)]);
+  const dry = JSON.parse(t.run("cleanup", "--json").out);
+  assert.equal(dry.candidates[0].patchFile, null);
+  const self = JSON.parse(t.runIn(repos.dirty.w.path, "cleanup", "--self", "--json").out);
+  assert.equal(self.skipped[0].patchFile, undefined);
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "handoffs")), false, "nothing written by a dry run or a skip");
+  const kill = JSON.parse(t.run("cleanup", "--kill", "--kill-dirty", "--json").out);
+  assert.match(fs.readFileSync(kill.candidates[0].patchFile, "utf8"), /\+dirty/);
+});
+
+test("a planner left with only workmux's changes is removed with no patch; real changes keep it and are listed", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] },
+    { clean: { agent: "planner" }, edited: { agent: "planner" } });
+  const oids = Object.fromEntries(["clean", "edited"].map((n) => [n, withWorkmuxYaml(repos[n].w.path)]));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({ tokens: { KKogaa: SECRET },
+    prs: [pr(1, "MERGED", "clean", oids.clean), pr(2, "MERGED", "edited", oids.edited)] }));
+  const yaml = path.join(repos.clean.w.path, ".workmux.yaml");
+  fs.appendFileSync(yaml, "codemaxxing: true\n");
+  fs.mkdirSync(path.join(repos.clean.w.path, "docs"));
+  fs.symlinkSync(t.dir, path.join(repos.clean.w.path, "docs", "node_modules"));
+  fs.writeFileSync(path.join(repos.edited.w.path, "src.js"), "edited code\n");
+
+  const ok = t.runIn(repos.clean.w.path, "cleanup", "--self", "--json");
+  assert.equal(ok.code, 0, ok.out + ok.err);
+  const [c] = JSON.parse(ok.out).candidates;
+  assert.deepEqual([c.action, c.patchFile], ["scheduled", null]);
+
+  const bad = t.runIn(repos.edited.w.path, "cleanup", "--self", "--json");
+  assert.equal(bad.code, 1, bad.out + bad.err);
+  const [s] = JSON.parse(bad.out).skipped;
+  assert.match(s.reasons[0], /planner has uncommitted changes.*src\.js/);
+  assert.equal(s.patchFile, undefined);
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "handoffs", "proj-edited-final.txt")), false);
 });
 
 test("cleanup keeps a worker when git status fails", () => {

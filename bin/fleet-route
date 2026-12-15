@@ -73,9 +73,11 @@
 //       finished/pushed workers and idle/done reviewer workers. Only workers started by spawn
 //       or handoff are considered. Idle
 //       threshold defaults to cleanup.idle_hours in fleet-models.json (24h). Dry-run by
-//       default; --kill saves dirty worktrees (untracked files too) to
-//       ~/.local/state/dotagents/handoffs/<worker>-<date>.patch and skips them unless
-//       --kill-dirty is passed, verifies all commits are on origin/* or match the merged
+//       default; a dirty worktree is skipped unless --kill-dirty is passed (changes workmux
+//       itself makes don't count: files.symlink/files.copy paths of .workmux.yaml, its
+//       `codemaxxing:` line, node_modules links; a planner's real changes are listed).
+//       Only a removal that goes ahead saves them (untracked too) to
+//       ~/.local/state/dotagents/handoffs/<worker>-<date>.patch; dry runs and skips write nothing, verifies all commits are on origin/* or match the merged
 //       PR/base, removes the worktree and window (`workmux remove --force --keep-branch`),
 //       and releases stale board claims on dead spawns.
 //       --self (a worker's last step, run inside its worktree) applies the same checks to
@@ -1882,10 +1884,53 @@ function uncommittedPaths(worktree, opts = {}) {
     .split("\0").filter(Boolean);
   const isDependencyLink = (entry) => entry.startsWith("?? ") && path.basename(entry.slice(3)) === "node_modules"
     && fs.lstatSync(path.join(worktree, entry.slice(3))).isSymbolicLink();
+  const workmuxPath = workmuxManagedMatcher(worktree);
+  const workmuxFile = (entry) => workmuxPath(entry.slice(3)) || (entry.slice(3) === WORKMUX_CONFIG && onlyCodemaxxingChanged(worktree));
+  const ignorable = (e) => isDependencyLink(e) || workmuxFile(e);
   return {
-    files: entries.filter((e) => !isDependencyLink(e)).map((e) => e.slice(3)),
-    links: entries.filter(isDependencyLink).map((e) => e.slice(3)),
+    files: entries.filter((e) => !ignorable(e)).map((e) => e.slice(3)),
+    links: entries.filter((e) => ignorable(e) && e.startsWith("?? ")).map((e) => e.slice(3)),
+    tracked: entries.filter((e) => ignorable(e) && !e.startsWith("?? ")).map((e) => e.slice(3)),
   };
+}
+
+const WORKMUX_CONFIG = ".workmux.yaml";
+
+/** The `files.symlink` and `files.copy` entries of the committed .workmux.yaml: what workmux puts in a worktree. */
+function workmuxManagedMatcher(worktree) {
+  const text = gitTry(worktree, ["show", `HEAD:${WORKMUX_CONFIG}`]) || "";
+  const patterns = [];
+  let inFiles = false;
+  let inList = false;
+  for (const line of text.split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) { inFiles = /^files:\s*$/.test(line); inList = false; continue; }
+    if (!inFiles) continue;
+    const key = line.trim().match(/^(symlink|copy):\s*(.*)$/);
+    if (key && indent > 0) {
+      inList = true;
+      const inline = key[2].match(/^\[(.*)\]$/);
+      if (inline) { patterns.push(...inline[1].split(",")); inList = false; }
+      continue;
+    }
+    const item = line.trim().match(/^-\s+(.+)$/);
+    if (item && inList) patterns.push(item[1]);
+    else inList = false;
+  }
+  const regexes = patterns.map((p) => p.trim().replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/\/+$/, ""))
+    .filter(Boolean)
+    .map((p) => new RegExp(`^${p.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}(?:/|$)`));
+  return (file) => regexes.some((re) => re.test(file));
+}
+
+/** True when .workmux.yaml differs from HEAD only by a top-level `codemaxxing:` line, which workmux's toggle writes. */
+function onlyCodemaxxingChanged(worktree) {
+  const strip = (s) => s.split("\n").filter((l) => !/^codemaxxing:/.test(l)).join("\n").trimEnd();
+  const head = gitTry(worktree, ["show", `HEAD:${WORKMUX_CONFIG}`]);
+  let now;
+  try { now = fs.readFileSync(path.join(worktree, WORKMUX_CONFIG), "utf8"); } catch { return false; }
+  return head !== null && head !== undefined && strip(head) === strip(now);
 }
 
 function hasUncommittedChanges(worktree) {
@@ -1902,7 +1947,7 @@ function hasUncommittedChanges(worktree) {
  * they are. Returns the changed paths and the patch file, or null when it's clean.
  */
 function exportChanges(worktree, patchFile, opts = {}) {
-  const { files, links } = uncommittedPaths(worktree, opts);
+  const { files, links, tracked } = uncommittedPaths(worktree, opts);
   if (!files.length) return null;
   const tmpIndex = path.join(os.tmpdir(), `fleet-route-index-${process.pid}-${Date.now()}`);
   try {
@@ -1910,6 +1955,7 @@ function exportChanges(worktree, patchFile, opts = {}) {
     git(worktree, ["read-tree", "HEAD"], env, opts);
     git(worktree, ["add", "-A"], env, opts);
     if (links.length) git(worktree, ["--literal-pathspecs", "rm", "--cached", "-q", "--", ...links], env, opts);
+    if (tracked.length) git(worktree, ["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...tracked], env, opts);
     const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env, opts);
     fs.writeFileSync(patchFile, patch, { mode: 0o600 });
   } finally {
@@ -2388,19 +2434,11 @@ function runCleanup(opts, only = null) {
     if (!reason) continue;
     if (only && !pr && gh.failed()) skipReasons.push("could not check for a PR");
 
-    let patchFile = null;
-    if (wt.dirty) {
-      if (opts.kill) {
-        fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
-        const targetPatch = path.join(handoffDir, `${w.project}-${w.name}-${dateStamp}.patch`);
-        try {
-          exportChanges(w.path, targetPatch, { throwOnError: true });
-          patchFile = targetPatch;
-        } catch {
-          skipReasons.push("failed to save a patch of uncommitted changes");
-        }
-      }
-      if (!opts["kill-dirty"]) skipReasons.push("has uncommitted changes");
+    if (wt.dirty && !opts["kill-dirty"]) {
+      const listed = w.agent === "planner" ? uncommittedPaths(w.path).files : [];
+      skipReasons.push(listed.length
+        ? `planner has uncommitted changes (it must not edit code): ${listed.slice(0, 20).join(", ")}${listed.length > 20 ? ", ..." : ""}`
+        : "has uncommitted changes");
     }
 
     const headMatchesPr = Boolean(wt.exists && wt.headOid && pr?.headRefOid && wt.headOid === pr.headRefOid);
@@ -2426,6 +2464,19 @@ function runCleanup(opts, only = null) {
       const num = extractIssueNumber(w, wt.branch);
       if (num && inProgressIssues(slug).has(num) && !hasLiveSiblingForIssue(w, num) && !hasOpenPrForIssue(slug, num)) {
         releaseIssue = num;
+      }
+    }
+
+    // written only when the removal goes ahead: a skipped or dry run leaves no file behind
+    let patchFile = null;
+    if (wt.dirty && opts.kill && !skipReasons.length) {
+      fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+      const targetPatch = path.join(handoffDir, `${w.project}-${w.name}-${dateStamp}.patch`);
+      try {
+        exportChanges(w.path, targetPatch, { throwOnError: true });
+        patchFile = targetPatch;
+      } catch {
+        skipReasons.push("failed to save a patch of uncommitted changes");
       }
     }
 

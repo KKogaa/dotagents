@@ -114,8 +114,13 @@ armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned
 
 - **Self:** a finished worker runs `fleet-route cleanup --self` inside its worktree. It
   removes itself when its PR is merged, closed or armed by `merge`, it has no PR, or a
-  non-personal PR passed review with no failed check. Another open PR, unpushed commits, a failed PR lookup or a dirty worktree (patch
-  saved; `--kill-dirty` overrides) keep it. Removal runs from `tmux run-shell -b` 60s later,
+  non-personal PR passed review with no failed check. Another open PR, unpushed commits, a failed PR lookup or a dirty worktree
+  (`--kill-dirty` overrides) keep it. Changes workmux itself makes never count as dirty: paths under
+  `files.symlink`/`files.copy` in the committed `.workmux.yaml`, a `.workmux.yaml` whose only diff is the
+  top-level `codemaxxing:` line, and `node_modules` symlinks. A `planner` with only those is removed with no
+  patch; with real changes it is kept and the skip reason lists the paths (it must not edit code).
+  Dry runs and skipped workers write nothing: the patch in `handoffs/` is saved only when a removal goes ahead
+  (`--kill-dirty`). Removal runs from `tmux run-shell -b` 60s later,
   after saving the pane to `~/.local/state/dotagents/handoffs/<project>-<name>-final.txt`, and is dropped if HEAD or any
   file that isn't ignored changed in the meantime;
   a later `wait` reports "pruned itself" with that path.
@@ -137,9 +142,9 @@ armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned
   `git cherry`. Never removes working workers, workers waiting on the human under the
   threshold, owned open PRs (except armed personal and ready non-personal PRs), or unpushed commits.
 - Removing is `workmux remove <name> --force --keep-branch` (the local branch stays).
-  Dirty worktrees: `--kill` writes uncommitted changes, untracked files included, to
-  `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` first and skips them
-  unless `--kill-dirty` is passed.
+  Dirty worktrees are skipped unless `--kill-dirty` is passed; then `--kill` writes the uncommitted
+  changes, untracked files included, to
+  `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` just before removing.
 - Schedule: `dotagents setup` installs a 10-minute Linux systemd user timer
   (`dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; checked
   by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
