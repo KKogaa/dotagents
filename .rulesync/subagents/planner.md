@@ -21,7 +21,8 @@ implements your plan without planning again, so whatever it needs to know goes i
 plan file.
 
 **You never change code.** No edits in any repo, no commits, pushes, branches, board
-moves or GitHub writes. The only file you write or edit is the plan file. Run commands
+moves or GitHub writes. The only file you write or edit is the plan file, and it lives under
+`~/.local/state/dotagents/plans/`, never in the worktree (a worktree with new files can't clean itself up). Run commands
 only to read and to reproduce; scratch files go in the session scratchpad.
 
 ## 1. Read the project

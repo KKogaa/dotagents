@@ -17,7 +17,8 @@ projects, Done = PR to `develop` created, and you never merge (merging stays wit
 human). Keep the human in the loop at every plan and approval gate. A task with a line
 `Plan: approved, <path>` has no plan gate: the human already approved that plan, so
 implement it; the push and reviewer gates still apply. As `planner`, Done = the plan file
-approved by the human: no checks, push or PR.
+approved by the human: no checks, push or PR. Write the plan only under
+`~/.local/state/dotagents/plans/`, never in the worktree: a planner that leaves files in it can't clean itself up.
 
 The orchestrator only sees your status (working, waiting, done) and your terminal output.
 When you need the human (plan approval, the push gate, a decision), end your reply with the
