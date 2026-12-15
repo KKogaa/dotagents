@@ -86,7 +86,7 @@ safely independent:
    - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (rebase downstream PRs on base after upstream merges)
    - Verification & review gate: every PR passes full checks, e2e (when configured), push gate, and the `reviewer` gate before Done
    ```
-   Never skip verification, push confirmation, or reviewer gates for parallel speed.
+   Never skip verification, push confirmation, or reviewer gates for parallel speed. In a codemaxxing project the human already pre-approved pushing (`fleet-route spawn` adds `Push: pre-approved (codemaxxing)`): don't add "ask before pushing" to the handoff; the plan gate is unchanged.
 
 ## Merging without waiting for CI
 

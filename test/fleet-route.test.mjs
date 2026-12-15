@@ -42,7 +42,10 @@ if (a[0] === "status") {
   }
   out({ agents: fx.agents || [] });
 }
-else if (a[0] === "capture") {
+else if (a[0] === "codemaxxing") {
+  if (fx.codemaxxing === "fail") { process.stderr.write("boom\\n"); process.exit(1); }
+  out(fx.codemaxxing === "on" ? "Codemaxxing is ON for this project (/x/.workmux.yaml)\\n" : "Codemaxxing is OFF for this project (no .workmux.yaml found)\\n");
+} else if (a[0] === "capture") {
   const t = (fx.captures || {})[a[1]];
   if (t == null) { process.stderr.write("agent_not_found\\n"); process.exit(5); }
   out(t);
@@ -481,6 +484,25 @@ test("spawn warns when the task exceeds the configured character limit in text a
 
   const json = t.runIn(repo, "spawn", "developer", "feat/json", "--prompt", "12345678901", "--no-sync", "--json");
   assert.equal(JSON.parse(json.out).warnings[0], "task prompt is 11 characters (limit 10); keep handoffs concise and point to files or PRs");
+});
+
+test("spawn adds the pre-approved push line only when codemaxxing is on", () => {
+  const promptOf = (fx) => {
+    const t = setup(fx);
+    const repo = repoAt(path.join(t.dir, "proj"));
+    const r = t.runIn(repo, "spawn", "developer", "feat/9", "--prompt", "Do it", "--no-sync");
+    assert.equal(r.code, 0, r.err);
+    const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+    const cm = t.wmCalls().find((c) => c.args[0] === "codemaxxing");
+    assert.deepEqual(cm?.args, ["codemaxxing", "status"]);
+    return fs.readFileSync(add.args[add.args.indexOf("-P") + 1], "utf8");
+  };
+  assert.match(promptOf({ codemaxxing: "on" }), /## Task\n\nPush: pre-approved \(codemaxxing\)\n\nDo it/);
+  for (const state of ["off", "fail", undefined]) {
+    const p = promptOf({ codemaxxing: state });
+    assert.doesNotMatch(p.split("## Task")[1], /pre-approved/);
+    assert.match(p, /## Task\n\nDo it/);
+  }
 });
 
 test("spawn passes supported label and effort metadata to workmux add (and the dry run)", () => {
