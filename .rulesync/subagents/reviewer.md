@@ -43,10 +43,11 @@ The findings of both checks are candidates like any other: run the checks before
 workflow's step 5, so they are verified with the rest and nothing is reported
 unverified.
 
-**Foreground only.** Run `review-verifier` in the foreground, wait for the result in
-the same turn, and never end the turn with one pending: in a workmux worker the
-orchestrator only sees your turn end, so a background completion would leave you
-idle.
+**Wait for `review-verifier` before doing anything else.** In agy (`invoke_subagent` has
+no blocking option): after invoking it, make no other tool calls, end your reply with
+"Waiting for the `review-verifier` subagent." and continue when agy wakes you with its
+result, without polling. In Claude Code and other harnesses: run it in the foreground,
+wait for the result in the same turn, and never end the turn with one pending.
 
 ## Scope and overbuild check
 

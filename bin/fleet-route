@@ -38,6 +38,8 @@
 //       (--backoff, default 90s), sends "Continue where you left off.", and keeps waiting up
 //       to --max-retries (default 5) times.
 //       --first-turn (default timeout 3m) checks a fresh worker started.
+//       A "done" whose output ends waiting on a subagent is not finished: wait goes on, and
+//       sends a nudge once if it is still so after workmux.subagent_wait.grace_seconds.
 //       Exit 0 done, 2 waiting for the human, 4 usage limit, 5 timeout,
 //       6 agent gone or never started, 7 rate limited (transient).
 //   fleet-route send <worker> (<text> | --file f) [--timeout 10m] [--json]
@@ -1002,6 +1004,21 @@ function aboveInputBox(lines) {
   return top < 0 ? lines : lines.slice(0, top);
 }
 
+/** The last lines the worker itself wrote: no input box, UI chrome or echoed answers. */
+function outputTail(text) {
+  return aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
+    .filter((l) => l && !UI_LINE.some((re) => re.test(l)) &&
+      !/^(?:●\s*Asked user\b|└\s*)/i.test(l)).slice(-WORKMUX.gate_lines);
+}
+
+const SUBAGENT_WAIT = (WORKMUX.subagent_wait?.patterns || []).map((p) => new RegExp(p, "i"));
+
+/** Whether the output ends by saying the worker waits on a subagent it started. */
+function awaitsSubagent(text) {
+  const last = outputTail(text).join(" ").split(/(?<=[.!?])\s+/).at(-1) || "";
+  return SUBAGENT_WAIT.some((re) => re.test(last));
+}
+
 /**
  * Whether the end of a worker's output asks the human something (a plan approval, the
  * push gate, a question). A question in plain text ends the turn as "done" (agy also has no
@@ -1009,10 +1026,7 @@ function aboveInputBox(lines) {
  * printed.
  */
 function asksHuman(text) {
-  const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
-    .filter((l) => l && !UI_LINE.some((re) => re.test(l)) &&
-      !/^(?:●\s*Asked user\b|└\s*)/i.test(l)).slice(-WORKMUX.gate_lines);
-  const last = tail.at(-1) || "";
+  const last = outputTail(text).at(-1) || "";
   return /\?\s*$/.test(last) && GATE.some((re) => re.test(last));
 }
 
@@ -1683,6 +1697,9 @@ function settle(w, agent, text = capture(w)) {
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
+  if (awaitsSubagent(text)) {
+    return { outcome: `${w.harness} shows done, but it is waiting on a subagent and wakes with the result: wait again`, code: 5, subagent: true };
+  }
   return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true };
 }
 
@@ -1736,7 +1753,7 @@ function report(w, { outcome, code, cleanup, lastOutput }, start, opts, retries 
 function timedOut(w, agent) {
   if (agent?.status === "check") return settle(w, agent);
   const text = capture(w);
-  if (openHumanPrompt(text, w.harness)) return settle(w, agent, text);
+  if (openHumanPrompt(text, w.harness) || (agent?.status === "done" && awaitsSubagent(text))) return settle(w, agent, text);
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -1769,6 +1786,14 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
       continue;
     }
     if (agent?.status === "waiting") continue;
+    if (agent?.status === "done" && awaitsSubagent(text)) {
+      const settled = settle(w, agent, text);
+      if (!settled.subagent) return { ...settled, agent };
+      if (firstTurn) return { outcome: "took its first turn (waiting on a subagent)", code: 0, agent };
+      const failed = nudgeStalledSubagentWait(w, agent);
+      if (failed) return { ...failed, agent };
+      continue;
+    }
     if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
       return { ...settle(w, agent), agent };
     }
@@ -1785,8 +1810,25 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
   return { ...timedOut(w, agent), agent };
 }
 
-function sendContinue(w) {
-  const r = workmux(["send", targetOf(w), "--", RETRY_PROMPT]);
+/**
+ * Sends the collect-the-result prompt, once per ended turn, when a subagent wait has passed
+ * its grace period: the result was probably lost. Returns a settled result if the send failed.
+ */
+function nudgeStalledSubagentWait(w, agent) {
+  const { grace_seconds: grace, prompt } = WORKMUX.subagent_wait;
+  const turnEnded = agentAt(agent);
+  if (!turnEnded || Date.now() - turnEnded < grace * 1000) return null;
+  const known = readWorkers()[targetOf(w)];
+  if ((known || w).subagentNudgedTurn === turnEnded) return null;
+  const failed = sendContinue(w, prompt);
+  if (failed) return failed;
+  w.subagentNudgedTurn = turnEnded;
+  if (known) saveWorker({ ...known, subagentNudgedTurn: turnEnded });
+  return null;
+}
+
+function sendContinue(w, prompt = RETRY_PROMPT) {
+  const r = workmux(["send", targetOf(w), "--", prompt]);
   if (r.code === 0) return null;
   if (r.code === 3) {
     return { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };

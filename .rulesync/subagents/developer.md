@@ -322,10 +322,15 @@ changes small, root-cause focused, and backed by behavioral tests.
   check `gh pr view <n> --json reviewDecision,reviewRequests`. If the repo requires
   review (`REVIEW_REQUIRED`) and `reviewRequests` is empty, ask the human whom to
   request (`gh pr edit <n> --add-reviewer <login>`) instead of idling.
-- **Subagent gates run in the foreground.** Run `e2e`, `reviewer`
-  and `review-verifier` in the foreground, wait for the result in the same turn, and
-  never end the turn with one pending: in a workmux worker the orchestrator only sees
-  your turn end, so a background completion would leave you idle.
+- **Wait for subagent gates (`e2e`, `reviewer`, `review-verifier`) before doing anything
+  else.** How depends on the harness:
+  - **agy** (`invoke_subagent` has no blocking option): after `invoke_subagent`, or
+    `send_message` to a subagent, make no edits and no other tool calls. End your reply
+    with "Waiting for the `<name>` subagent." agy wakes you with its result, so don't
+    poll for it.
+  - **Claude Code and others:** run it in the foreground and wait for the result in the
+    same turn. Never end the turn with one pending: a background completion would leave
+    you idle.
 - **Never wait for CI.** Your local full checks and the evidence in the PR body prove
   the change; code checks CI at merge time. Don't run `gh pr checks --watch`, watch CI
   runs, rerun them in a loop or start a CI fix round. Order after the push: **review
