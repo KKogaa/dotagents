@@ -204,6 +204,13 @@ session and no push event from workers. You learn what a worker did by blocking 
   pane or click its permission or trust dialogs (tell the human), capture only the final
   report, and run one feature per orchestrator session. Details:
   `references/worker-ops.md`.
+- **Search output caps (you and every worker):** search output stays in context and is
+  re-read on every later turn, so cap it where it's produced. Find files with `rg -l`
+  before reading matches; cap matches with `rg -n -m 5 -C 2 --max-columns 200`; scope by
+  path, `-g` or `-t` instead of searching the whole repo; pipe open-ended `rg`, `find`
+  or `git grep` through `| head -50`; read line ranges, not whole files. Widen a search
+  only when the capped result is cut and you need the rest. Put this rule in every
+  worker handoff prompt.
 - A `done` worker waiting on its subagent isn't stalled: it wakes with the result. `wait`
   keeps waiting (exit 5) and nudges it once after 15 minutes.
 - **Merge policy (by profile).** Workers end at Done (local checks, evidence in the PR,

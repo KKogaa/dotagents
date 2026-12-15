@@ -166,6 +166,11 @@ Apply these throughout planning, coding, and verification:
 - **Sequence verifiable units.** Build, verify, and commit in small ordered slices
   that each end in a green state (e.g. failing repro before fix, subtraction before
   reshape).
+- **Cap search output.** Search output stays in context and is re-read on every later
+  turn. Find files with `rg -l` before reading matches; cap matches with
+  `rg -n -m 5 -C 2 --max-columns 200`; scope by path, `-g` or `-t`; pipe open-ended
+  `rg`, `find` or `git grep` through `| head -50`; read line ranges, not whole
+  files. Widen a search only when the capped result is cut and you need the rest.
 
 ## 1. Pick and claim
 
