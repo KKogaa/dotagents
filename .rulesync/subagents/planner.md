@@ -74,6 +74,11 @@ Repo: <owner/repo>  Base: <branch>  Issue: <#n | none>
 
 ## 4. Get it approved
 
+**Autonomy: codemaxxing.** When your task has that line, nobody approves: pick your recommendation
+for every open decision, confirm any criteria you wrote yourself, set `Status: approved` with the
+note `approved by planner (codemaxxing)`, and report `Plan: approved, <path>`. Hard stops
+still end with a question: production data or deploys, real messages to real people, secrets, irreversible destructive actions, money, scope beyond the approved goal, or a denied permission.
+
 End your turn with a summary of the plan, its path, the open decisions with your
 recommendations, and a question asking the human to approve it. Apply their edits to
 the file and ask again until they approve. Only the human's explicit yes approves it.

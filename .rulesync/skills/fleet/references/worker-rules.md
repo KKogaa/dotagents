@@ -41,6 +41,17 @@ removes this worker 60s later, or says why it kept it (the orchestrator then han
 non-personal projects also run it once the PR is Done. Never run it while you wait on the
 human.
 
+## Autonomy
+
+A task with the line `Autonomy: codemaxxing` is an unattended run: there are no human gates, and
+"keep the human in the loop", plan approval, the push gate and any "ask the human" in your agent
+file do not apply. Resolve every ambiguity with your recommended option and list those choices in the PR
+body under "Decisions taken without the human". The reviewer gate, full local checks and the
+profile's merge policy still apply (non-personal repos never merge).
+Hard stops still end your reply with a question and wait: production data or deploys, real
+messages to real people, secrets, irreversible destructive actions, money, scope beyond the
+approved goal, and a denied permission. Without the line, every gate stays as written.
+
 ## Context budget
 
 Use grep/glob to locate before reading; read only needed line ranges, never whole large files,

@@ -187,23 +187,19 @@ session and no push event from workers. You learn what a worker did by blocking 
   until its turn ends; `fleet-route send <worker> "<text>"` (or `--file`) sends the human's
   answer and waits for the next turn. Exit codes: 0 done (read its output with
   `workmux capture <worker> -n 60` before acting; raise `-n` only when the report is cut), 2 waiting for the human (relay the question;
-  never answer a plan or approval gate on their behalf), 4 usage limit, 5 timeout,
+  never answer a plan or approval gate on their behalf; under codemaxxing answer it yourself, see Autonomy), 4 usage limit, 5 timeout,
   6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s] [--max-retries 5]`
-  backs off, sends `"Continue where you left off."`, and keeps waiting). A worker that asks in
-  plain text still shows done (and agy reports no waiting status), so `fleet-route` checks
-  completed output for a final question and reports waiting only for an active prompt at the
-  bottom of the pane; a running footer overrides older question text. An open permission
-  dialog (agy's "Allow access to this file?", Copilot's "Do you want to allow this?") is also
-  waiting (2), even while the status says working.
-  Workmux `check` status is never treated as finished work: its `detail` (or capture) splits
-  transient rate limits (7) from quota limits (4). For several workers at once,
+  backs off, sends `"Continue where you left off."`, and keeps waiting). How `wait` detects
+  questions, permission dialogs and `check` status: `references/worker-ops.md`. For several workers at once,
   `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.
   Watch all of them with `workmux dashboard` or `workmux sidebar`.
-- **Orchestrator token budget:** every turn re-reads this whole session, so turns are the
-  cost. Make one blocking `wait` per check-in (no short-wait loops), never drive a worker's
-  pane or click its permission or trust dialogs (tell the human), capture only the final
-  report, and run one feature per orchestrator session. Details:
-  `references/worker-ops.md`.
+- **Orchestrator token budget:** turns are the cost. One blocking `wait` per check-in, never
+  drive a worker's pane or click its dialogs (tell the human), capture only the final
+  report, one feature per session. Details: `references/worker-ops.md`.
+- **Autonomy:** run `fleet-route autonomy` at start and before every gate. `codemaxxing`
+  means unattended: the human's goal approval covers the whole run, workers get `Autonomy:
+  codemaxxing` (spawn/handoff do it), and you answer their gates, merge, fix and escalate
+  per `references/worker-ops.md` ("Codemaxxing"). `attended` keeps every gate below.
 - **Search output caps (you and every worker):** search output stays in context and is
   re-read on every later turn, so cap it where it's produced. Find files with `rg -l`
   before reading matches; cap matches with `rg -n -m 5 -C 2 --max-columns 200`; scope by
@@ -230,13 +226,10 @@ session and no push event from workers. You learn what a worker did by blocking 
     The worker moves the story to Done and ends with a short final report; you run
     `fleet-route cleanup --kill` right away (no idle wait). Resume later for teammate
     comments with `fleet-route spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
-- **Worker cleanup:** workers prune themselves (`cleanup --self` as their last step) and
-  `wait` removes merged and never-started ones, reporting it. For the rest, when a story is
-  Done or abandoned, run `fleet-route cleanup --kill` (`fleet-route cleanup --json` is the
-  dry run). It never removes working workers, workers waiting on the human under the idle
-  threshold, open PRs (except armed personal and ready non-personal ones) or unpushed
-  commits, and saves a dirty worktree as a patch first. What it removes when, the safety
-  checks and the 10-minute timer: `references/worker-ops.md`.
+- **Worker cleanup:** workers prune themselves (`cleanup --self`) and `wait` removes merged
+  and never-started ones. For the rest, run `fleet-route cleanup --kill` when a story is
+  Done or abandoned (`cleanup --json` is the dry run); it never removes working workers or
+  unpushed commits. Details: `references/worker-ops.md`.
 - `developer` runs the single verification gate before moving a story to Done
   (the `reviewer` subagent, in every project), so don't spawn a duplicate reviewer worker after every worker
   PR. Spawn a reviewer worker only for an external PR or an on-demand review:

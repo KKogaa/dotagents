@@ -189,6 +189,21 @@ Apply these throughout planning, coding, and verification:
   new local branch at the PR's verified full head SHA (e.g. `<branch>-continue`) and
   push updates later with `git push origin HEAD:<pr-branch>` once confirmed.
 
+## Autonomy: codemaxxing
+
+When your task has the line `Autonomy: codemaxxing`, the run is unattended and there are no
+human gates; the rest of this file applies with these changes:
+
+- The push gate is approved once the full local checks pass and `git diff --stat` matches the
+  scope. Don't ask: push, open the PR, run e2e, publish the reviewer's comments and resolve
+  fixed threads. Show the same facts (diff stat, check results, criteria) in the PR body.
+- Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option,
+  and list each under "Decisions taken without the human" in the PR body.
+- Do up to 3 fix rounds on reviewer findings instead of one, then follow the merge policy; if
+  blockers remain after 3, stop and escalate.
+- Hard stops still end your reply with a question and wait: production data or deploys, real messages to real people, secrets, irreversible destructive actions, money, scope beyond the approved goal, or a denied permission.
+- Non-personal repos never merge, as above.
+
 ## 2. Choose the playbook and plan
 
 **Approved plan.** When your task has a line `Plan: approved, <path>`, the **planner**
@@ -297,7 +312,7 @@ changes small, root-cause focused, and backed by behavioral tests.
   tests, docs, and lockfiles). If it exceeds ~400 lines, call it out at the push gate
   and offer to split standalone scaffolding (such as a new `AGENTS.md` or unrelated
   refactors) into its own PR so review stays fast and focused.
-- **Push gate.** Pushing writes to GitHub and may deploy, so ask first. Show the
+- **Push gate.** Pushing writes to GitHub and may deploy, so ask first (skipped under `Autonomy: codemaxxing`, see above). Show the
   human the branch, `git diff --stat <base>...HEAD`, the check results, each
   acceptance criterion's status, what the push deploys (from `.claude/fleet.md`, e.g.
   "a push to `feature/**` deploys to the shared d01"), and any e2e scenarios with
@@ -401,7 +416,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      `fleet-route spawn developer --pr <n>` if review comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
-  If blockers remain after one fix round or the verdict is **Needs discussion**, do not move it to Done — stop and escalate to the human.
+  If blockers remain after one fix round (three under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not move it to Done — stop and escalate to the human.
 - **Merge policy (profile-based)**:
   - **Personal projects (`origin` owned by `KKogaa`)**: once the reviewer gate passes
     (**Ready to merge**, 0 unresolved Blocker/Important) and any E2E run is reported, run

@@ -30,3 +30,19 @@ test("fleet SKILL.md model table lists every role's candidates in fleet-models.j
     assert.deepEqual(rows[role], candidates.map(cell), `row for ${role}`);
   }
 });
+
+test("codemaxxing is documented where the orchestrator and every gated agent read it", () => {
+  const read = (...p) => fs.readFileSync(path.join(ROOT, ".rulesync", ...p), "utf8");
+  assert.match(fs.readFileSync(SKILL, "utf8"), /fleet-route autonomy/);
+  const ops = read("skills", "fleet", "references", "worker-ops.md");
+  assert.match(ops, /## Codemaxxing/);
+  for (const needle of ["fleet-route autonomy", "handoff <worker> --spawn", "--retry-rate-limit", "max_fix_attempts", "Hard stops"]) {
+    assert.ok(ops.includes(needle), `worker-ops.md mentions ${needle}`);
+  }
+  for (const f of [["skills", "fleet", "references", "worker-rules.md"], ["subagents", "developer.md"], ["subagents", "planner.md"],
+    ["subagents", "product-owner.md"], ["subagents", "tech-lead.md"]]) {
+    assert.match(read(...f), /Autonomy: codemaxxing/, f.join("/"));
+  }
+  assert.match(read("subagents", "planner.md"), /approved by planner \(codemaxxing\)/);
+  assert.match(read("subagents", "developer.md"), /Decisions taken without the human/);
+});
