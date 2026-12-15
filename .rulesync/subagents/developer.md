@@ -166,6 +166,11 @@ Apply these throughout planning, coding, and verification:
 - **Sequence verifiable units.** Build, verify, and commit in small ordered slices
   that each end in a green state (e.g. failing repro before fix, subtraction before
   reshape).
+- **Cap search output.** Search output stays in context and is re-read on every later
+  turn. Find files with `rg -l` before reading matches; cap matches with
+  `rg -n -m 5 -C 2 --max-columns 200`; scope by path, `-g` or `-t`; pipe open-ended
+  `rg`, `find` or `git grep` through `| head -50`; read line ranges, not whole
+  files. Widen a search only when the capped result is cut and you need the rest.
 
 ## 1. Pick and claim
 
@@ -183,6 +188,21 @@ Apply these throughout planning, coding, and verification:
   out in another local worktree, don't try to check out that branch name — create a
   new local branch at the PR's verified full head SHA (e.g. `<branch>-continue`) and
   push updates later with `git push origin HEAD:<pr-branch>` once confirmed.
+
+## Autonomy: codemaxxing
+
+When your task has the line `Autonomy: codemaxxing`, the run is unattended and there are no
+human gates; the rest of this file applies with these changes:
+
+- The push gate is approved once the full local checks pass and `git diff --stat` matches the
+  scope. Don't ask: push, open the PR, run e2e, publish the reviewer's comments and resolve
+  fixed threads. Show the same facts (diff stat, check results, criteria) in the PR body.
+- Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option,
+  and list each under "Decisions taken without the human" in the PR body.
+- Do up to 3 fix rounds on reviewer findings instead of one, then follow the merge policy; if
+  blockers remain after 3, stop and escalate.
+- Hard stops still end your reply with a question and wait: production data or deploys, real messages to real people, secrets, irreversible destructive actions, money, scope beyond the approved goal, or a denied permission.
+- Non-personal repos never merge, as above.
 
 ## 2. Choose the playbook and plan
 
@@ -292,7 +312,7 @@ changes small, root-cause focused, and backed by behavioral tests.
   tests, docs, and lockfiles). If it exceeds ~400 lines, call it out at the push gate
   and offer to split standalone scaffolding (such as a new `AGENTS.md` or unrelated
   refactors) into its own PR so review stays fast and focused.
-- **Push gate.** Pushing writes to GitHub and may deploy, so ask first. Show the
+- **Push gate.** Pushing writes to GitHub and may deploy, so ask first (skipped under `Autonomy: codemaxxing`, see above). Show the
   human the branch, `git diff --stat <base>...HEAD`, the check results, each
   acceptance criterion's status, what the push deploys (from `.claude/fleet.md`, e.g.
   "a push to `feature/**` deploys to the shared d01"), and any e2e scenarios with
@@ -322,10 +342,15 @@ changes small, root-cause focused, and backed by behavioral tests.
   check `gh pr view <n> --json reviewDecision,reviewRequests`. If the repo requires
   review (`REVIEW_REQUIRED`) and `reviewRequests` is empty, ask the human whom to
   request (`gh pr edit <n> --add-reviewer <login>`) instead of idling.
-- **Subagent gates run in the foreground.** Run `e2e`, `reviewer`
-  and `review-verifier` in the foreground, wait for the result in the same turn, and
-  never end the turn with one pending: in a workmux worker the orchestrator only sees
-  your turn end, so a background completion would leave you idle.
+- **Wait for subagent gates (`e2e`, `reviewer`, `review-verifier`) before doing anything
+  else.** How depends on the harness:
+  - **agy** (`invoke_subagent` has no blocking option): after `invoke_subagent`, or
+    `send_message` to a subagent, make no edits and no other tool calls. End your reply
+    with "Waiting for the `<name>` subagent." agy wakes you with its result, so don't
+    poll for it.
+  - **Claude Code and others:** run it in the foreground and wait for the result in the
+    same turn. Never end the turn with one pending: a background completion would leave
+    you idle.
 - **Never wait for CI.** Your local full checks and the evidence in the PR body prove
   the change; code checks CI at merge time. Don't run `gh pr checks --watch`, watch CI
   runs, rerun them in a loop or start a CI fix round. Order after the push: **review
@@ -391,7 +416,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      `fleet-route spawn developer --pr <n>` if review comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
-  If blockers remain after one fix round or the verdict is **Needs discussion**, do not move it to Done — stop and escalate to the human.
+  If blockers remain after one fix round (three under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not move it to Done — stop and escalate to the human.
 - **Merge policy (profile-based)**:
   - **Personal projects (`origin` owned by `KKogaa`)**: once the reviewer gate passes
     (**Ready to merge**, 0 unresolved Blocker/Important) and any E2E run is reported, run

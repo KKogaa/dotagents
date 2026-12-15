@@ -114,6 +114,40 @@ safely independent:
   To be sure, run `gh pr merge <n> --disable-auto` before pushing to an armed PR.
 - A reboot or tmux server exit kills the watcher: run `merge` again.
 
+## Reading `wait`
+
+A worker that asks in plain text still shows done (and agy reports no waiting status), so
+`fleet-route` checks completed output for a final question and reports waiting (2) only for an
+active prompt at the bottom of the pane; a running footer overrides older question text. An
+open permission dialog (agy's "Allow access to this file?", Copilot's "Do you want to allow
+this?") is also waiting (2), even while the status says working. Workmux `check` status is
+never treated as finished work: its `detail` (or capture) splits transient rate limits (7)
+from quota limits (4).
+
+## Codemaxxing (unattended runs)
+
+`fleet-route autonomy [--json]` prints `codemaxxing` when your own pane's window has the
+workmux orchestrator option (`workmux orchestrator --codemaxxing`, or Tab in the dashboard
+picker), else `attended`. Run it at start and before any gate; attended changes nothing.
+Under codemaxxing:
+
+- The human's goal approval covers the whole run: start the next waves without asking.
+- `spawn`/`handoff` record `autonomy: codemaxxing` on the worker, pass `--codemaxxing` to
+  `workmux add` and add the line `Autonomy: codemaxxing` to its task; the worker then has no
+  human gates (`worker-rules.md`).
+- Answer worker gates (plan, push, decisions) with `fleet-route send`, using the worker's
+  recommended option. **Hard stops** go to the human: production data or deploys, real
+  messages to real people, secrets, irreversible destructive actions, money, scope beyond the
+  approved goal, a denied permission. Non-personal repos never merge.
+- Merge personal PRs yourself, in order (`fleet-route merge`), unless a handoff said otherwise.
+- Fix errors yourself: exit 4 or 6 → `handoff <worker> --spawn`; 7 → `wait
+  --retry-rate-limit`; 5 → nudge (`send`); red CI or conflicts → the worker, or a fixer
+  (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is
+  gone, `fleet-route` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
+  `fixAttempts` in the merge entry), and notes it in the ledger.
+- Escalate only after 2 failed attempts at the same fix, or at a hard stop.
+- Log every decision you took for the human in the ledger, and give one final report.
+
 ## Worker cleanup
 
 Workers are pruned automatically in three layers, all with the safety checks below. Run

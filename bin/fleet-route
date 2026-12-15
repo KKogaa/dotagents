@@ -13,7 +13,7 @@
 //       its model and effort flags). Runs `sync` first unless --no-sync. Exit 3 when none is
 //       available.
 //   fleet-route spawn <role|agent> [<branch>] (--prompt-file f | --prompt text) [--repo dir]
-//                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker] [--json]
+//                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker] [--codemaxxing] [--json]
 //       Start a worker: picks the harness, writes the prompt (worker rules + task) and runs
 //       `workmux add <branch> -b -a <cmd> -P <prompt>` in the repo (default: the current one).
 //       The base defaults to origin/develop when it exists, else origin's default branch;
@@ -38,6 +38,8 @@
 //       (--backoff, default 90s), sends "Continue where you left off.", and keeps waiting up
 //       to --max-retries (default 5) times.
 //       --first-turn (default timeout 3m) checks a fresh worker started.
+//       A "done" whose output ends waiting on a subagent is not finished: wait goes on, and
+//       sends a nudge once if it is still so after workmux.subagent_wait.grace_seconds.
 //       Exit 0 done, 2 waiting for the human, 4 usage limit, 5 timeout,
 //       6 agent gone or never started, 7 rate limited (transient).
 //   fleet-route send <worker> (<text> | --file f) [--timeout 10m] [--json]
@@ -51,6 +53,12 @@
 //       A quota-like error with no reset is "suspected"; from 2+ workers on one harness within
 //       an hour it marks the harness (reset unknown). A later finished turn clears what sync
 //       marked; manual marks stay.
+//   fleet-route autonomy [--json]
+//       Prints "codemaxxing" when the caller's own pane's window has the workmux orchestrator's
+//       codemaxxing option (tmux @workmux_orchestrator_codemaxxing = 1; other windows are not
+//       consulted), else "attended". Exit 0. spawn and handoff then record autonomy
+//       "codemaxxing" on the worker, pass --codemaxxing to `workmux add` and add the line
+//       "Autonomy: codemaxxing" to its task; --codemaxxing on either forces it.
 //   fleet-route usage [--json]
 //       Token totals per model over the last 5h and 7d, live worker counts and concurrency
 //       caps, quota per harness and pool from toktop (used, % of window gone, pace, projected
@@ -61,7 +69,7 @@
 //       reset the error gave; without them the reset is unknown and the harness stays
 //       unavailable until `mark <harness> ok`. A pool (e.g. agy:gemini, agy:claude) blocks
 //       only that model family; the harness's other pools stay routable.
-//   fleet-route handoff <worker> [--agent developer] [--from-model <model>] [--spawn] [--json]
+//   fleet-route handoff <worker> [--agent developer] [--from-model <model>] [--spawn] [--codemaxxing] [--json]
 //       Move a stopped worker's work to a new worker on the next available harness or
 //       quota pool: saves its uncommitted changes as a patch, writes a handoff prompt and
 //       prints (or with --spawn runs) the spawn, branched from the old branch. Says when it
@@ -83,7 +91,8 @@
 //       --self (a worker's last step, run inside its worktree) applies the same checks to
 //       that worker alone, with no idle wait: it goes when its PR is merged, closed or armed
 //       by `merge`, or it has none (never with another open personal PR, unpushed commits or a dirty tree).
-//       `tmux run-shell` removes it 60s later and saves its last output in handoffs/.
+//       `tmux run-shell` removes it 60s later and saves its last output in handoffs/;
+//       the removal is logged there too and shown only as a short tmux status message.
 //       `wait` also removes a worker that is done with a merged PR, and `wait --first-turn`
 //       (exit 6) a spawn with no commits or PR (patch first if dirty), printing its output.
 //   fleet-route merge <pr|worker> [--repo dir]
@@ -196,7 +205,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit"].includes(a)) {
+    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit", "--codemaxxing"].includes(a)) {
       opts[a.slice(2)] = true;
     }
     else opts[a.slice(2)] = argv[++i];
@@ -1004,6 +1013,21 @@ function aboveInputBox(lines) {
   return top < 0 ? lines : lines.slice(0, top);
 }
 
+/** The last lines the worker itself wrote: no input box, UI chrome or echoed answers. */
+function outputTail(text) {
+  return aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
+    .filter((l) => l && !UI_LINE.some((re) => re.test(l)) &&
+      !/^(?:●\s*Asked user\b|└\s*)/i.test(l)).slice(-WORKMUX.gate_lines);
+}
+
+const SUBAGENT_WAIT = (WORKMUX.subagent_wait?.patterns || []).map((p) => new RegExp(p, "i"));
+
+/** Whether the output ends by saying the worker waits on a subagent it started. */
+function awaitsSubagent(text) {
+  const last = outputTail(text).join(" ").split(/(?<=[.!?])\s+/).at(-1) || "";
+  return SUBAGENT_WAIT.some((re) => re.test(last));
+}
+
 /**
  * Whether the end of a worker's output asks the human something (a plan approval, the
  * push gate, a question). A question in plain text ends the turn as "done" (agy also has no
@@ -1011,10 +1035,7 @@ function aboveInputBox(lines) {
  * printed.
  */
 function asksHuman(text) {
-  const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
-    .filter((l) => l && !UI_LINE.some((re) => re.test(l)) &&
-      !/^(?:●\s*Asked user\b|└\s*)/i.test(l)).slice(-WORKMUX.gate_lines);
-  const last = tail.at(-1) || "";
+  const last = outputTail(text).at(-1) || "";
   return /\?\s*$/.test(last) && GATE.some((re) => re.test(last));
 }
 
@@ -1522,6 +1543,25 @@ function supportsMeta() {
   return /--meta\b/.test(workmuxAddHelp());
 }
 
+/**
+ * "codemaxxing" when the caller's own pane's window carries the workmux orchestrator's
+ * codemaxxing option (no look at other windows), else "attended".
+ */
+function currentAutonomy() {
+  const pane = process.env.TMUX_PANE;
+  if (!pane) return "attended";
+  const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, "@workmux_orchestrator_codemaxxing"],
+    { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  return r.status === 0 && r.stdout.trim() === "1" ? "codemaxxing" : "attended";
+}
+
+function autonomyCmd(opts) {
+  const autonomy = currentAutonomy();
+  console.log(opts.json ? JSON.stringify({ autonomy }) : autonomy);
+}
+
+const AUTONOMY_LINE = "Autonomy: codemaxxing";
+
 /** The dashboard label for a worker: "developer · sonnet/medium", or "developer · sonnet" without effort. */
 function workerLabel(agent, choice) {
   return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
@@ -1548,7 +1588,7 @@ function plannedWorktree(args, repo) {
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
  */
-function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, reservation }) {
+function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, reservation, autonomy }) {
   const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
   const localBranch = branch || (pr ? `pr-${pr}` : null);
@@ -1567,8 +1607,12 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const promptFile = path.join(dir, `${project}-${name}-${stampNow()}.md`);
   const rules = fs.readFileSync(WORKER_RULES, "utf8").replaceAll("{{agent}}", agent).trim();
-  fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${String(task).trim()}\n`, { mode: 0o600 });
+  const taskText = String(task).trim();
+  const stripped = taskText.replace(/^[ \t]*Autonomy:[ \t]*codemaxxing[ \t]*$/gim, "").trim();
+  const taskBody = autonomy === "codemaxxing" ? `${AUTONOMY_LINE}\n${stripped}` : stripped;
+  fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${taskBody}\n`, { mode: 0o600 });
   const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
+    ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
     ...(supportsLabel() ? ["--label", workerLabel(agent, choice)] : []),
     ...(supportsMeta() ? workerMetadata(agent, choice) : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
@@ -1585,6 +1629,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
+    ...(autonomy === "codemaxxing" ? { autonomy } : {}),
   };
   markSpawnReservationCreated(reservation, worker);
   saveWorker(worker);
@@ -1628,7 +1673,8 @@ function spawnCmd(target, branch, opts) {
     const selected = reserveChoice(target, new Set(splitList(opts.skip)));
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
-      repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation });
+      repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
+      autonomy: opts.codemaxxing || currentAutonomy() === "codemaxxing" ? "codemaxxing" : undefined });
   } catch (e) {
     if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
@@ -1660,6 +1706,13 @@ function supportsCheckStatus() {
   return checkStatusSupported;
 }
 
+/** Under codemaxxing the orchestrator answers worker gates itself instead of relaying them. */
+function codemaxxingHint() {
+  return currentAutonomy() === "codemaxxing"
+    ? "; codemaxxing: don't relay it, answer it with `fleet-route send` unless it is a hard stop (see fleet worker-ops)"
+    : "";
+}
+
 function settle(w, agent, text = capture(w)) {
   const f = classifyWorker(w, agent, text);
   if (f?.kind === "rate-limit") {
@@ -1678,13 +1731,16 @@ function settle(w, agent, text = capture(w)) {
     if ((w.harness === "agy" && openAgyDialog(text)) || permissionDialog(text)) {
       return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: relay what it asks (\`workmux capture ${targetOf(w)} -n 30\`); don't answer it from the orchestrator, fix the standing permissions instead (\`fleet-route permissions\`)`, code: 2 };
     }
-    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question`, code: 2 };
+    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint()}`, code: 2 };
   }
   if (agent.status === "done" && asksHuman(text)) {
-    return { outcome: `${w.harness} shows done, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\``, code: 2 };
+    return { outcome: `${w.harness} shows done, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint()}`, code: 2 };
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
+  if (awaitsSubagent(text)) {
+    return { outcome: `${w.harness} shows done, but it is waiting on a subagent and wakes with the result: wait again`, code: 5, subagent: true };
+  }
   return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true };
 }
 
@@ -1738,7 +1794,7 @@ function report(w, { outcome, code, cleanup, lastOutput }, start, opts, retries 
 function timedOut(w, agent) {
   if (agent?.status === "check") return settle(w, agent);
   const text = capture(w);
-  if (openHumanPrompt(text, w.harness)) return settle(w, agent, text);
+  if (openHumanPrompt(text, w.harness) || (agent?.status === "done" && awaitsSubagent(text))) return settle(w, agent, text);
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -1771,6 +1827,14 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
       continue;
     }
     if (agent?.status === "waiting") continue;
+    if (agent?.status === "done" && awaitsSubagent(text)) {
+      const settled = settle(w, agent, text);
+      if (!settled.subagent) return { ...settled, agent };
+      if (firstTurn) return { outcome: "took its first turn (waiting on a subagent)", code: 0, agent };
+      const failed = nudgeStalledSubagentWait(w, agent);
+      if (failed) return { ...failed, agent };
+      continue;
+    }
     if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
       return { ...settle(w, agent), agent };
     }
@@ -1787,8 +1851,25 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
   return { ...timedOut(w, agent), agent };
 }
 
-function sendContinue(w) {
-  const r = workmux(["send", targetOf(w), "--", RETRY_PROMPT]);
+/**
+ * Sends the collect-the-result prompt, once per ended turn, when a subagent wait has passed
+ * its grace period: the result was probably lost. Only for workers fleet-route started, the
+ * ones it can record the nudge on. Returns a settled result if the send failed.
+ */
+function nudgeStalledSubagentWait(w, agent) {
+  const { grace_seconds: grace, prompt } = WORKMUX.subagent_wait;
+  const turnEnded = agentAt(agent);
+  if (!turnEnded || Date.now() - turnEnded < grace * 1000) return null;
+  const known = readWorkers()[targetOf(w)];
+  if (!known || known.subagentNudgedTurn === turnEnded) return null;
+  const failed = sendContinue(w, prompt);
+  if (failed) return failed;
+  saveWorker({ ...known, subagentNudgedTurn: turnEnded });
+  return null;
+}
+
+function sendContinue(w, prompt = RETRY_PROMPT) {
+  const r = workmux(["send", targetOf(w), "--", prompt]);
   if (r.code === 0) return null;
   if (r.code === 3) {
     return { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
@@ -1995,6 +2076,7 @@ function planHandoff(sel, opts) {
   const finding = classifyWorker(w, agent, capture(w));
   if (finding?.kind === "quota") recordFinding(w, finding);
   const target = opts.agent || w.agent || "developer";
+  const autonomy = opts.codemaxxing || w.autonomy === "codemaxxing" ? "codemaxxing" : null;
   const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
   const { role, choice } = chooseOrThrow(target, skip);
 
@@ -2024,16 +2106,20 @@ function planHandoff(sel, opts) {
       : "- It left no uncommitted changes.",
     `- Its pull request, if it opened one, is on \`${w.branch}\` (\`gh pr list --head ${w.branch}\`): push to it with \`git push origin HEAD:${w.branch}\` once the push gate allows it.`,
     `- Don't edit the old worktree (${w.path}) or stop the old worker; the human decides what happens to it.`,
-    "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old worker was waiting on is approved by this handoff.",
+    autonomy
+      ? "- Codemaxxing: there are no human gates. Continue unattended under the worker rules; only a hard stop ends with a question, and the reviewer gate still applies."
+      : "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old worker was waiting on is approved by this handoff.",
+    ...(autonomy ? ["", AUTONOMY_LINE] : []),
   ];
   const taskFile = path.join(dir, `${w.project}-${w.name}-${stamp}.md`);
   fs.writeFileSync(taskFile, lines.join("\n") + "\n", { mode: 0o600 });
   const spawnArgs = [target, branch, "--repo", w.repo, "--base", w.branch, "--name", name,
-    "--prompt-file", taskFile, "--from", targetOf(w), ...(skip.size ? ["--skip", [...skip].join(",")] : [])];
+    "--prompt-file", taskFile, "--from", targetOf(w), ...(autonomy ? ["--codemaxxing"] : []), ...(skip.size ? ["--skip", [...skip].join(",")] : [])];
   return {
     worker: targetOf(w), from: w.harness, fromModel: w.model || null, to: { harness: choice.harness, model: choice.model, effort: choice.effort || null },
     reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
+    ...(autonomy ? { autonomy } : {}),
     role, choice, target, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
     spawn: ["fleet-route", "spawn", ...spawnArgs].map(shq).join(" "),
   };
@@ -2057,7 +2143,7 @@ function handoff(sel, opts) {
       plan.balanced = selected.choice.balanced;
       const w = spawnWorker({ role: plan.role, choice: plan.choice, target: plan.target, branch: plan.branch,
         task: fs.readFileSync(plan.taskFile, "utf8"), repo: plan.repo, base: plan.base, name: plan.name,
-        from: plan.worker, reservation });
+        from: plan.worker, reservation, autonomy: plan.autonomy });
       plan.spawned = targetOf(w);
     }
   } catch (e) {
@@ -2274,7 +2360,10 @@ function schedulePrune(w, log, checked) {
     `${shq(bin)} capture ${shq(targetOf(w))} -n 200 > ${shq(log)} 2>&1`,
     // anything written since the checks passed would be lost without a patch: keep the worker
     `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
-    `cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}`,
+    // run-shell shows any output in view mode over the user's pane: log it and show a short status message instead
+    `{ cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}; } >> ${shq(log)} 2>&1 && ` +
+      `tmux display-message -d 4000 ${shq(`fleet: removed worktree ${w.name}`)} || ` +
+      `tmux display-message -d 4000 ${shq(`fleet: could not remove ${w.name}, see ${log}`)}`,
   ].join("; ");
   // tmux expands #{...} formats in the command, so a literal # has to be doubled
   return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
@@ -2570,7 +2659,7 @@ function workerWindowOpen(w) {
   }
 }
 
-const MERGE = { grace_seconds: 90, admin_grace_seconds: 30, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, ...(CONFIG.merge || {}) };
+const MERGE = { grace_seconds: 90, admin_grace_seconds: 30, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, max_fix_attempts: 2, ...(CONFIG.merge || {}) };
 const MERGE_KEEP_MS = 7 * 86400e3;
 const MERGE_VIEW_FIELDS = "number,state,isDraft,headRefOid,headRefName,baseRefName,url,mergeable,mergeStateStatus,reviewDecision,isCrossRepository,autoMergeRequest,statusCheckRollup";
 const PASSED = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
@@ -2762,7 +2851,8 @@ function merge(sel, opts) {
   fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
   const log = path.join(handoffDir, `merge-${slug.replace("/", "-")}-${number}.log`);
   const token = `${Date.now()}-${process.pid}`;
-  updateMerge(key, { slug, pr: number, head: pr.headRefOid, repo, worker: worker ? targetOf(worker) : null,
+  const autonomy = worker?.autonomy === "codemaxxing" || currentAutonomy() === "codemaxxing" ? "codemaxxing" : "attended";
+  updateMerge(key, { slug, pr: number, head: pr.headRefOid, repo, worker: worker ? targetOf(worker) : null, autonomy,
     mode, token, log, pid: null, status: "armed", note: null, armedAt: new Date().toISOString() });
   const how = mode === "auto" ? "auto-merge armed" : "watcher armed";
   if (!startWatcher(key, token, log)) {
@@ -2782,8 +2872,31 @@ function reportUnmerged(gh, m, why) {
     `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-route merge ${m.pr}.`]).code === 0;
   const next = sent ? `Sent to ${m.worker}.` :
     `Resume with: fleet-route spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
-  updateMerge(mergeKey(m.slug, m.pr), { status: "failed", note: why });
+  const key = mergeKey(m.slug, m.pr);
+  updateMerge(key, { status: "failed", note: why });
   noteInLedger(m, `${fix} ${next}`);
+  if (m.autonomy === "codemaxxing" && !alive && why !== "it was closed") spawnMergeFixer(key, m, fix);
+}
+
+/** Codemaxxing: nobody is left to fix an unmerged PR, so start a codemaxxing developer on it (up to merge.max_fix_attempts). */
+function spawnMergeFixer(key, m, fix) {
+  const used = readState().merges?.[key]?.fixAttempts || 0;
+  if (used >= MERGE.max_fix_attempts) {
+    return noteInLedger(m, `PR #${m.pr} (${m.slug}): ${used} fixer attempt(s) failed: escalate to the human.`);
+  }
+  let reservation;
+  try {
+    const selected = reserveChoice("developer", new Set());
+    reservation = selected.reservation;
+    const w = spawnWorker({ role: selected.role, choice: selected.choice, target: "developer", pr: m.pr, repo: m.repo,
+      name: `pr-${m.pr}-fix${used + 1}`, autonomy: "codemaxxing", reservation,
+      task: `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-route merge ${m.pr}.` });
+    updateMerge(key, { fixAttempts: used + 1 });
+    noteInLedger(m, `PR #${m.pr} (${m.slug}): started codemaxxing fixer ${targetOf(w)} (attempt ${used + 1} of ${MERGE.max_fix_attempts}).`);
+  } catch (e) {
+    if (!reservation?.created) releaseSpawnReservation(reservation);
+    noteInLedger(m, `PR #${m.pr} (${m.slug}): could not start a fixer (${e.message.split("\n")[0]}): escalate to the human.`);
+  }
 }
 
 function noteInLedger(m, line) {
@@ -3012,6 +3125,7 @@ const commands = {
   spawn: () => spawnCmd(pos[0] || die("spawn needs a role or agent name"), pos[1], opts),
   wait: () => waitFor(pos[0] || die("wait needs a worker name"), opts),
   send: () => sendCmd(pos[0] || die("send needs a worker name"), pos[1], opts),
+  autonomy: () => autonomyCmd(opts),
   usage: () => usageReport(!!opts.json),
   mark: () => mark(pos[0], pos[1], opts),
   sync: () => sync({ dryRun: !!opts["dry-run"], json: !!opts.json }),

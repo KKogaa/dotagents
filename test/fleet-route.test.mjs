@@ -150,7 +150,12 @@ process.stdout.write(fs.readFileSync(process.env.FAKE_TOKTOP_FIXTURE, "utf8"));
 `;
 
 const FAKE_TMUX = `#!/usr/bin/env node
-require("fs").appendFileSync(process.env.FAKE_TMUX_LOG, JSON.stringify(process.argv.slice(2)) + "\\n");
+const a = process.argv.slice(2);
+require("fs").appendFileSync(process.env.FAKE_TMUX_LOG, JSON.stringify(a) + "\\n");
+if (a[0] === "show-options") {
+  const panes = JSON.parse(process.env.FAKE_TMUX_OPTS || "{}");
+  process.stdout.write((panes[a[a.indexOf("-t") + 1]] || "") + "\\n");
+}
 `;
 
 // A fake harness CLI on PATH, so every harness counts as installed.
@@ -254,6 +259,11 @@ function repoAt(dir, { branch = "main", origin = "https://github.com/KKogaa/proj
   if (branch !== base) git(dir, "checkout", "-q", "-b", branch);
   return dir;
 }
+
+/** Test env as run inside a pane whose window has (or lacks) the codemaxxing option. */
+const inPane = (t, pane, opts) => {
+  Object.assign(t.env, { TMUX_PANE: pane, FAKE_TMUX_OPTS: JSON.stringify(opts) });
+};
 
 const worker = (name, harness, model, extra = {}) => ({
   name, project: "proj", repo: `/nowhere/proj`, path: `/nowhere/proj__worktrees/${name}`, branch: `feat/${name}`,
@@ -905,6 +915,75 @@ test("a finished Claude Code worker stays done, whatever its input box suggests"
 test("Claude Code's chrome doesn't push the question out of the lines that are checked", () => {
   const chrome = Array(12).fill("✻ Worked for 1h 2m 3s · done 10:18 AM").join("\n");
   assert.equal(claudeWait(`${PUSH_GATE}\n${chrome}`, "wait", "c1", "--any").code, 2);
+});
+
+const agyWait = (screen, { agoMs = 60e3, harness = "agy", fx = {}, cmd = ["wait", "a1", "--any", "--timeout", "3s", "--interval", "1s"] } = {}) => {
+  const kind = harness === "agy" ? "agy" : "claude";
+  const t = setup({ agents: [agent("a1", kind, "done", { updated_ts: ts(-agoMs) })], captures: { "proj:a1": screen }, ...fx },
+    { workers: { "proj:a1": worker("a1", harness, "any") } });
+  const r = t.run(...cmd);
+  const sends = () => t.wmCalls().filter((c) => c.args[0] === "send" && !c.args.includes("--help"));
+  return { ...r, sends: sends(), again: () => ({ ...t.run(...cmd), sends: sends() }) };
+};
+const agyScreen = (message) => [message, "", "─".repeat(100), ">", "─".repeat(100), "? for shortcuts    auto · Gemini · medium"].join("\n");
+
+test("wait keeps waiting, silently, on an agy worker that shows done while its subagent runs", () => {
+  const messages = [
+    "Pushed, opened PR #27 and invoked the\nreviewer subagent. Waiting for the review verdict.",
+    "PR #28 is open. Running the `reviewer` gate now — waiting for its\nreview result.",
+    "Waiting for `review-verifier` to verify the candidate findings.",
+    "The `reviewer` is still running.\nWaiting for its completion message so I can resolve the threads and report the result.",
+    "Waiting for the `reviewer` subagent.",
+    "Re-review requested. Waiting for the re-review verdict.",
+  ];
+  for (const message of messages) {
+    const r = agyWait(agyScreen(message));
+    assert.equal(r.code, 5, `${message}: ${r.out}`);
+    assert.match(r.out, /waiting on a subagent/);
+    assert.equal(r.sends.length, 0, message);
+  }
+});
+
+test("wait still settles an agy worker whose output isn't waiting on a subagent, or that asks the human", () => {
+  const done = [
+    "Done: PR #8. Review verdict: Ready to merge.",
+    "Done. The PR is waiting on a human reviewer to approve.",
+    "PR #8 is open, waiting on the reviewer.",
+    "PR #8 is open, waiting for the reviewer's approval.",
+    "PR #8 is open, waiting on the review result from your team.",
+    "Waiting for the review verdict.\nThe verdict is in: Ready to merge. All checks pass. Nothing left for you.",
+  ];
+  for (const message of done) assert.equal(agyWait(agyScreen(message)).code, 0, message);
+  const asks = agyWait(agyScreen("Waiting for the reviewer subagent. Should I also proceed with the rename?"));
+  assert.equal(asks.code, 2, asks.out);
+  assert.equal(agyWait("Waiting for the review verdict.", { harness: "claude-code" }).code, 5);
+  const quota = agyWait(agyScreen("You've hit your limit · resets in 2h\nWaiting for the review verdict."));
+  assert.equal(quota.code, 4, quota.out);
+});
+
+test("wait nudges a subagent wait that passed the grace period once, then keeps waiting", () => {
+  const screen = agyScreen("Waiting for the review verdict.");
+  const stalled = agyWait(screen, { agoMs: 20 * 60e3 });
+  assert.equal(stalled.code, 5, stalled.out);
+  assert.deepEqual(stalled.sends.map((c) => c.args.at(-1)), ["Collect the pending subagent result in the foreground and continue."]);
+
+  assert.equal(stalled.again().sends.length, 1, "the same stall is nudged once, however often it is waited on");
+
+  const woke = agyWait(screen, { agoMs: 20 * 60e3, fx: { afterSend: { captures: { "proj:a1": agyScreen("Done: Ready to merge.") } } } });
+  assert.equal(woke.code, 0, woke.out);
+  assert.equal(woke.sends.length, 1);
+});
+
+test("wait never nudges a worker fleet-route didn't start, since it can't record that it did", () => {
+  const t = setup({ agents: [agent("a1", "agy", "done", { updated_ts: ts(-20 * 60e3) })], captures: { "proj:a1": agyScreen("Waiting for the review verdict.") } });
+  const r = t.run("wait", "a1", "--any", "--timeout", "3s", "--interval", "1s");
+  assert.equal(r.code, 5, r.out);
+  assert.deepEqual(t.wmCalls().filter((c) => c.args[0] === "send" && !c.args.includes("--help")), []);
+});
+
+test("send doesn't report done for an agy worker that is waiting on its subagent", () => {
+  const r = agyWait(agyScreen("Waiting for the reviewer subagent."), { cmd: ["send", "a1", "go on"] });
+  assert.equal(r.code, 5, r.out);
 });
 
 test("handoff saves uncommitted work as a patch, leaves the old worktree alone, and spawns on another harness", () => {
@@ -1705,7 +1784,8 @@ test("cleanup --self schedules removal through tmux for a merged or PR-less work
     assert.deepEqual([cmd, flag], ["run-shell", "-b"]);
     assert.match(script, /^sleep 60; /);
     assert.match(script, new RegExp(`capture '?proj:${name}'? -n 200 > '?${c.log}'?`));
-    assert.match(script, new RegExp(`remove --force --keep-branch '?${name}'?$`));
+    // its output goes to the log, not to tmux, which would show it full-screen over the user's pane
+    assert.match(script, new RegExp(`remove --force --keep-branch '?${name}'?; \\} >> '?${c.log}'? 2>&1 && tmux display-message -d 4000 `));
     assert.equal(t.state().workers[`proj:${name}`].pruned.log, c.log);
   }
   assert.deepEqual(removed(t), [], "removal is left to tmux, outside the worker's process");
@@ -2204,4 +2284,123 @@ test("merge warns once per repo when pull_request workflows exist but zero push 
   const third = active.merge();
   assert.equal(third.code, 0, third.out + third.err);
   assert.doesNotMatch(third.err, /no push or pull_request Actions runs/);
+});
+
+test("autonomy reads only the caller's own pane's window option", () => {
+  const t = setup();
+  assert.equal(t.run("autonomy").out.trim(), "attended");
+  inPane(t, "%3", { "%3": "1", "%4": "" });
+  let r = t.run("autonomy");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.trim(), "codemaxxing");
+  assert.deepEqual(JSON.parse(t.run("autonomy", "--json").out), { autonomy: "codemaxxing" });
+  assert.deepEqual(t.tmuxCalls().at(-1), ["show-options", "-wqv", "-t", "%3", "@workmux_orchestrator_codemaxxing"]);
+  inPane(t, "%4", { "%3": "1" });
+  assert.equal(t.run("autonomy").out.trim(), "attended");
+  assert.deepEqual(JSON.parse(t.run("autonomy", "--json").out), { autonomy: "attended" });
+});
+
+test("spawn under codemaxxing records it, passes --codemaxxing and adds the Autonomy line; attended does not", () => {
+  const t = setup();
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const add = () => t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help")).at(-1);
+  const promptOf = (w) => fs.readFileSync(w.prompt, "utf8");
+  assert.equal(t.runIn(repo, "spawn", "developer", "feat/a", "--prompt", "do a", "--no-sync").code, 0);
+  assert.ok(!add().args.includes("--codemaxxing"));
+  assert.equal(t.state().workers["proj:feat-a"].autonomy, undefined);
+  assert.doesNotMatch(promptOf(t.state().workers["proj:feat-a"]).split("## Task")[1], /Autonomy: codemaxxing/);
+
+  t.runIn(repo, "spawn", "developer", "feat/q", "--prompt", "quote:\nAutonomy: codemaxxing\nend", "--no-sync");
+  assert.doesNotMatch(promptOf(t.state().workers["proj:feat-q"]).split("## Task")[1], /Autonomy: codemaxxing/);
+
+  inPane(t, "%3", { "%3": "1" });
+  assert.equal(t.runIn(repo, "spawn", "developer", "feat/b", "--prompt", "do b", "--no-sync").code, 0);
+  assert.ok(add().args.includes("--codemaxxing"));
+  const b = t.state().workers["proj:feat-b"];
+  assert.equal(b.autonomy, "codemaxxing");
+  assert.match(promptOf(b), /## Task\n\nAutonomy: codemaxxing\ndo b\n/);
+
+  inPane(t, "%9", {});
+  assert.equal(t.runIn(repo, "spawn", "developer", "feat/c", "--prompt", "do c", "--no-sync", "--codemaxxing").code, 0);
+  assert.ok(add().args.includes("--codemaxxing"));
+  assert.equal(t.state().workers["proj:feat-c"].autonomy, "codemaxxing");
+});
+
+test("handoff inherits codemaxxing from the old worker", () => {
+  for (const autonomy of ["codemaxxing", undefined]) {
+    const t = setup({
+      agents: [agent("c1", "claude", "done")],
+      captures: { "proj:c1": "You've hit your limit · resets 3pm" },
+    }, { copilotUsers: [{ host: "h", login: "l" }] });
+    const wt = repoAt(path.join(t.dir, "proj"), { branch: "feat/c1" });
+    fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+    fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+      marks: {}, workers: { "proj:c1": worker("c1", "claude-code", "sonnet", {
+        repo: fs.realpathSync(wt), path: fs.realpathSync(wt), branch: "feat/c1", autonomy,
+      }) },
+    }));
+    const r = t.run("handoff", "c1", "--json", "--spawn");
+    assert.equal(r.code, 0, r.err);
+    const plan = JSON.parse(r.out);
+    const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+    assert.equal(add.args.includes("--codemaxxing"), Boolean(autonomy));
+    assert.equal(/--codemaxxing/.test(plan.spawn), Boolean(autonomy));
+    const spawned = Object.values(t.state().workers).find((x) => x.name !== "c1");
+    assert.equal(spawned.autonomy, autonomy);
+    const task = fs.readFileSync(plan.taskFile, "utf8");
+    assert.equal(/^Autonomy: codemaxxing$/m.test(task), Boolean(autonomy));
+    assert.equal(/Every gate still applies/.test(task), !autonomy);
+  }
+});
+
+test("wait's exit-2 text points to answering the gate under codemaxxing only", () => {
+  const t = setup({ agents: [agent("a1", "agy", "done")],
+    captures: { "proj:a1": "PR is ready.\nShall I push the branch now?\n\n? for shortcuts\n" } });
+  const plain = t.run("wait", "proj:a1", "--any");
+  assert.equal(plain.code, 2, plain.out + plain.err);
+  assert.doesNotMatch(plain.out + plain.err, /codemaxxing/);
+  inPane(t, "%3", { "%3": "1" });
+  const auto = t.run("wait", "proj:a1", "--any");
+  assert.equal(auto.code, 2, auto.out + auto.err);
+  assert.match(auto.out + auto.err, /codemaxxing: don't relay it, answer it with `fleet-route send`/);
+});
+
+test("codemaxxing merge: a gone worker gets a developer --pr fixer, at most merge.max_fix_attempts times", () => {
+  const m = mergeSetup({
+    ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED },
+    config: (models) => { fastMerge()(models); models.merge.max_fix_attempts = 2; },
+  });
+  inPane(m.t, "%3", { "%3": "1" });
+  m.merge();
+  assert.equal(m.entry().autonomy, "codemaxxing");
+  const adds = () => m.t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+  for (const attempt of [1, 2, 3]) {
+    m.setGh({ prs: [{ ...m.prView, statusCheckRollup: [{ ...green, conclusion: "FAILURE" }] }] });
+    const r = m.watch();
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.equal(adds().length, Math.min(attempt, 2), `adds after failure ${attempt}: ${m.ledger()}${r.out}${r.err}`);
+    m.setGh({ prs: [m.prView] });
+    m.merge();
+  }
+  const add = adds()[0];
+  assert.ok(add.args.includes("--codemaxxing") && add.args.includes("--pr") && add.args[add.args.indexOf("--pr") + 1] === "7");
+  assert.equal(m.entry().fixAttempts, 2);
+  assert.match(m.ledger(), /started codemaxxing fixer .* \(attempt 1 of 2\)/);
+  assert.match(m.ledger(), /2 fixer attempt\(s\) failed: escalate to the human/);
+});
+
+test("attended merge never starts a fixer, and a closed PR gets none under codemaxxing", () => {
+  const attended = mergeSetup({ ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED } });
+  attended.merge();
+  assert.equal(attended.entry().autonomy, "attended");
+  attended.setGh({ prs: [{ ...attended.prView, statusCheckRollup: [{ ...green, conclusion: "FAILURE" }] }] });
+  attended.watch();
+  assert.equal(attended.t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--help")).length, 0);
+
+  const closed = mergeSetup({ ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED } });
+  inPane(closed.t, "%3", { "%3": "1" });
+  closed.merge();
+  closed.setGh({ prs: [{ ...closed.prView, state: "CLOSED" }] });
+  closed.watch();
+  assert.equal(closed.t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--help")).length, 0);
 });
