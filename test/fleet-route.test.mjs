@@ -902,6 +902,28 @@ test("a Claude Code worker that shows done but asked its push gate in plain text
   assert.equal(claudeWait(screen, "send", "c1", "go on").code, 2);
 });
 
+const claudeWaiting = (screen, ...cmd) => {
+  const t = setup({ agents: [agent("c1", "claude", "waiting")], captures: { "proj:c1": screen } },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } });
+  return t.run(...cmd);
+};
+
+test("a worker workmux marks waiting that asked a plain-text gate settles as waiting for the human, in wait and send", () => {
+  const screen = claudeScreen(PUSH_GATE);
+  const waited = claudeWaiting(screen, "wait", "c1", "--timeout", "3s", "--interval", "1s");
+  assert.equal(waited.code, 2, waited.out);
+  assert.match(waited.out, /last output asks the human/);
+  assert.equal(claudeWaiting(screen, "send", "c1", "go on").code, 2);
+});
+
+test("a worker marked waiting with no gate keeps polling, and at the timeout is never reported as still working", () => {
+  const screen = claudeScreen(SUMMARY);
+  const waited = claudeWaiting(screen, "wait", "c1", "--timeout", "2s", "--interval", "1s");
+  assert.equal(waited.code, 5, waited.out);
+  assert.match(waited.out, /still waiting/);
+  assert.doesNotMatch(waited.out, /still working/);
+});
+
 test("a finished Claude Code worker stays done, whatever its input box suggests", () => {
   const suggestions = ["", "yes, push it, open the PR and run the reviewer", "can you also confirm the docs are right\n  and should we merge it now?"];
   for (const suggestion of suggestions) {
