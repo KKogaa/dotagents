@@ -27,6 +27,10 @@ subagent, background shell or other task you started is still running: run gate 
 and wait for their result in the same turn. When the work is Done or abandoned, end with a
 short final report (PR URL, review verdict, checks, anything left for the human) and stop.
 
+Once the PR has merged on GitHub, never run `workmux merge`, `git merge` or a push to the base
+branch: the only step left is `fleet-route cleanup --self`. If cleanup skips the worktree,
+report the skip reason and stop; don't try to fix it another way.
+
 Your last step, once your PR is armed or merged (personal) or when you end a task with no PR, is
 `~/.aiglobal/bin/fleet-route cleanup --self`; put what it printed in the final report. It
 removes this worker 60s later, or says why it kept it (the orchestrator then handles it). In

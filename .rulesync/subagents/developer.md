@@ -408,6 +408,10 @@ changes small, root-cause focused, and backed by behavioral tests.
     to Done, run `fleet-route cleanup --self` and end with the short final report
     (resume later with `fleet-route spawn developer --pr <n>` if review
     comments arrive).
+  - **After the merge:** once the PR has merged on GitHub, never run `workmux merge`,
+    `git merge` or a push to the base branch; the only step left is
+    `~/.aiglobal/bin/fleet-route cleanup --self`. If cleanup skips the worktree, report the
+    skip reason and stop; don't try to fix it another way.
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read
   the unresolved review threads (GraphQL query in the user's global instructions;

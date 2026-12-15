@@ -2055,6 +2055,26 @@ function makeGhHelper() {
   return { envFor, json, failed: () => failed };
 }
 
+/**
+ * Whether the worktree holds work a removal would lose. An untracked symlink named
+ * node_modules (made to reuse dependencies) doesn't: a `node_modules/` ignore pattern
+ * only matches real directories.
+ */
+function hasUncommittedChanges(worktree) {
+  let out;
+  try {
+    // "all", or a symlink inside an otherwise untracked folder is reported as just the folder
+    out = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], {}, { throwOnError: true });
+  } catch {
+    return true;
+  }
+  return out.split("\0").filter(Boolean).some((entry) => {
+    const file = entry.slice(3);
+    return !(entry.startsWith("?? ") && path.basename(file) === "node_modules"
+      && fs.lstatSync(path.join(worktree, file)).isSymbolicLink());
+  });
+}
+
 function inspectWorktree(worktree, baseBranch) {
   if (!worktree || !fs.existsSync(path.join(worktree, ".git"))) {
     return { exists: false, branch: null, headOid: null, dirty: false, commitsAhead: null, baseRef: null };
@@ -2062,7 +2082,7 @@ function inspectWorktree(worktree, baseBranch) {
   const rawBranch = gitTry(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim();
   const branch = rawBranch && rawBranch !== "HEAD" ? rawBranch : null;
   const headOid = gitTry(worktree, ["rev-parse", "HEAD"])?.trim() || null;
-  const dirty = (gitTry(worktree, ["status", "--porcelain=v1", "--untracked-files=normal"]) || "").trim().length > 0;
+  const dirty = hasUncommittedChanges(worktree);
   let commitsAhead = null;
   let baseRef = null;
   for (const ref of [`origin/${baseBranch}`, baseBranch, "origin/HEAD"]) {
