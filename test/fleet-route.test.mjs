@@ -929,6 +929,9 @@ test("wait still settles an agy worker whose output isn't waiting on a subagent,
   const done = [
     "Done: PR #8. Review verdict: Ready to merge.",
     "Done. The PR is waiting on a human reviewer to approve.",
+    "PR #8 is open, waiting on the reviewer.",
+    "PR #8 is open, waiting for the reviewer's approval.",
+    "PR #8 is open, waiting on the review result from your team.",
     "Waiting for the review verdict.\nThe verdict is in: Ready to merge. All checks pass. Nothing left for you.",
   ];
   for (const message of done) assert.equal(agyWait(agyScreen(message)).code, 0, message);
@@ -950,6 +953,13 @@ test("wait nudges a subagent wait that passed the grace period once, then keeps 
   const woke = agyWait(screen, { agoMs: 20 * 60e3, fx: { afterSend: { captures: { "proj:a1": agyScreen("Done: Ready to merge.") } } } });
   assert.equal(woke.code, 0, woke.out);
   assert.equal(woke.sends.length, 1);
+});
+
+test("wait never nudges a worker fleet-route didn't start, since it can't record that it did", () => {
+  const t = setup({ agents: [agent("a1", "agy", "done", { updated_ts: ts(-20 * 60e3) })], captures: { "proj:a1": agyScreen("Waiting for the review verdict.") } });
+  const r = t.run("wait", "a1", "--any", "--timeout", "3s", "--interval", "1s");
+  assert.equal(r.code, 5, r.out);
+  assert.deepEqual(t.wmCalls().filter((c) => c.args[0] === "send" && !c.args.includes("--help")), []);
 });
 
 test("send doesn't report done for an agy worker that is waiting on its subagent", () => {
