@@ -98,6 +98,14 @@ safely independent:
 - The watcher (`tmux run-shell -b`, log in `handoffs/merge-*.log`) starts `pull_request`
   workflows that have no run after `merge.grace_seconds` when they also have
   `workflow_dispatch` with no required inputs, so deploys and releases are never started.
+- It reads required check results from both `statusCheckRollup` and commit `check-runs` on
+  the reviewed head. When a `KKogaa` fork only runs CI via `workflow_dispatch` (so GitHub
+  never links the check suite to the PR), `merge` prints a one-time warning to enable fork
+  workflows in the repo's Actions tab, and once every required check is `SUCCESS` on the
+  reviewed head with no conflicts or blocking review/branch rules, the watcher falls back
+  to `gh pr merge --squash --admin --delete-branch --match-head-commit <head>` after
+  `merge.admin_grace_seconds` (auto mode) or normal-merge refusal (watch mode), logging
+  the fallback in the ledger.
 - It gives up on red CI, conflicts, a commit pushed after arming, a closed PR or
   `merge.timeout_minutes`: auto-merge is turned off, the worker is told if it is still
   there, and the ledger `orchestrators/<repo>.md` gets the reason and respawn command.

@@ -112,16 +112,25 @@ if (a[0] === "auth" && a[1] === "token") {
   if (!kind) out(fx.repo || { allow_auto_merge: false });
   else if (kind === "git") out({ object: { sha: fx.refSha || "" } });
   else if (kind === "branches") out(fx.branch || { protected: false });
-  else if (kind === "actions") out({ workflow_runs: fx.runs || [] });
-  else if (rest.join("/") === ".github/workflows") {
+  else if (kind === "commits") out({ check_runs: fx.checkRuns || [] });
+  else if (kind === "actions") {
+    const qs = new URLSearchParams(a[1].split("?")[1] || "");
+    const ev = qs.get("event");
+    const runs = (fx.runs || []).filter((r) => !ev || r.event === ev);
+    out({ total_count: runs.length, workflow_runs: runs });
+  } else if (rest.join("/") === ".github/workflows") {
     if (!Object.keys(flows).length) { process.stderr.write("gh: Not Found (HTTP 404)\\n"); process.exit(1); }
     out(Object.keys(flows).map((f) => ({ name: f, path: ".github/workflows/" + f })));
   } else out({ content: Buffer.from(flows[rest.at(-1)]).toString("base64") });
 } else if (a[0] === "workflow" && a[1] === "run") {
-  const run = { name: a[2], path: ".github/workflows/" + a[2], status: "completed", conclusion: fx.dispatched || "success" };
+  const run = { name: a[2], path: ".github/workflows/" + a[2], status: "completed", conclusion: fx.dispatched || "success", event: "workflow_dispatch" };
   fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify({ ...fx, runs: [...(fx.runs || []), run] }));
 } else if (a[0] === "pr" && a[1] === "merge") {
   if (a.includes("--squash") && !a.includes("--auto")) {
+    if (fx.mergeRefuse && !a.includes("--admin")) {
+      process.stderr.write(fx.mergeRefuse + "\\n");
+      process.exit(1);
+    }
     const prs = fx.prs.map((p) => (p.number === Number(a[2]) ? { ...p, state: "MERGED" } : p));
     fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify({ ...fx, prs }));
   }
@@ -1838,7 +1847,7 @@ const green = { name: "Full checks", status: "COMPLETED", conclusion: "SUCCESS" 
 const CLOSED_YML = "on:\n  pull_request:\n    types: [closed]\n  workflow_dispatch:\n";
 const PROTECTED = { protection: { required_status_checks: { contexts: ["Full checks"] } } };
 const fastMerge = (extra = {}) => (models) => {
-  models.merge = { grace_seconds: 0, timeout_minutes: 0.02, poll_seconds: 0.01, max_poll_seconds: 0.01, ...extra };
+  models.merge = { grace_seconds: 0, admin_grace_seconds: 0, timeout_minutes: 0.02, poll_seconds: 0.01, max_poll_seconds: 0.01, ...extra };
 };
 
 function mergeSetup({ ghFx = {}, prFx = {}, fx = {}, config = fastMerge() } = {}) {
@@ -2004,4 +2013,110 @@ test("cleanup --self removes a worker whose PR is armed to merge, but not once t
   const kept = failed.t.runIn(failed.w.path, "cleanup", "--self");
   assert.equal(kept.code, 1);
   assert.match(kept.out, /PR #7 is open/);
+});
+
+test("dispatch-only green required checks on head check-runs trigger admin fallback in auto and watch modes", () => {
+  const headGreen = [{ name: "Full checks", status: "completed", conclusion: "success" }];
+  const auto = mergeSetup({
+    ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED, checkRuns: headGreen },
+    prFx: { mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", statusCheckRollup: [] },
+  });
+  auto.merge();
+  const ra = auto.watch();
+  assert.equal(ra.code, 0, ra.out + ra.err);
+  assert.deepEqual(auto.calls("pr", "merge").at(-1), [
+    "pr", "merge", "7", "-R", "KKogaa/proj", "--squash", "--admin", "--delete-branch", "--match-head-commit", auto.headOid,
+  ]);
+  assert.equal(auto.entry().status, "merged");
+  assert.match(auto.ledger(), /merged with --admin .*Full checks.*dispatch-only CI/);
+
+  const watch = mergeSetup({
+    ghFx: { branch: PROTECTED, checkRuns: headGreen, mergeRefuse: "the base branch policy prohibits the merge" },
+    prFx: { mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", statusCheckRollup: [] },
+  });
+  watch.merge();
+  const rw = watch.watch();
+  assert.equal(rw.code, 0, rw.out + rw.err);
+  assert.deepEqual(watch.calls("pr", "merge"), [
+    ["pr", "merge", "7", "-R", "KKogaa/proj", "--squash", "--delete-branch", "--match-head-commit", watch.headOid],
+    ["pr", "merge", "7", "-R", "KKogaa/proj", "--squash", "--admin", "--delete-branch", "--match-head-commit", watch.headOid],
+  ]);
+  assert.equal(watch.entry().status, "merged");
+  assert.match(watch.ledger(), /merged with --admin .*normal merge was refused/);
+});
+
+test("dispatch-only red check-run is reported unmerged and never admin-merged", () => {
+  const m = mergeSetup({
+    ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED },
+    prFx: { mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", statusCheckRollup: [] },
+  });
+  m.merge();
+  m.setGh({ checkRuns: [{ name: "Full checks", status: "completed", conclusion: "failure" }] });
+  const r = m.watch();
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(m.entry().status, "failed");
+  assert.match(m.ledger(), /CI is red \(Full checks\)/);
+  assert.equal(m.calls("pr", "merge").some((a) => a.includes("--admin")), false);
+  assert.deepEqual(m.calls("pr", "merge").at(-1), ["pr", "merge", "7", "-R", "KKogaa/proj", "--disable-auto"]);
+});
+
+test("admin fallback never runs when head changed, another rule blocks, or repo is non-KKogaa", () => {
+  const headGreen = [{ name: "Full checks", status: "completed", conclusion: "success" }];
+  const moved = mergeSetup({
+    ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED, checkRuns: headGreen },
+    prFx: { mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", statusCheckRollup: [] },
+  });
+  moved.merge();
+  moved.setGh({ prs: [{ ...moved.prView, headRefOid: "f".repeat(40) }] });
+  assert.match(moved.watch().out, /a commit was pushed after the merge was armed/);
+  assert.equal(moved.calls("pr", "merge").some((a) => a.includes("--admin")), false);
+
+  for (const prFx of [
+    { mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", statusCheckRollup: [] },
+    { mergeable: "MERGEABLE", mergeStateStatus: "BEHIND", statusCheckRollup: [] },
+  ]) {
+    const blocked = mergeSetup({ ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED, checkRuns: headGreen }, prFx });
+    blocked.merge();
+    blocked.watch();
+    assert.equal(blocked.entry().status, "failed");
+    assert.equal(blocked.calls("pr", "merge").some((a) => a.includes("--admin")), false);
+  }
+
+  const org = mergeSetup({
+    ghFx: { repo: { allow_auto_merge: true }, branch: PROTECTED, checkRuns: headGreen },
+    prFx: { mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", statusCheckRollup: [] },
+  });
+  const stateFile = path.join(org.t.dir, "state", "dotagents", "fleet-route.json");
+  const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  st.merges = {
+    "acme-org/svc#7": {
+      slug: "acme-org/svc", pr: 7, head: org.headOid, repo: org.w.repo, worker: null,
+      mode: "auto", token: "tok-1", log: "/tmp/m.log", pid: null, status: "armed", note: null,
+      armedAt: new Date(Date.now() - 60e3).toISOString(), updatedAt: new Date().toISOString(),
+    },
+  };
+  fs.writeFileSync(stateFile, JSON.stringify(st));
+  org.t.runIn(org.w.path, "merge-watch", "acme-org/svc#7", "tok-1");
+  assert.equal(org.calls("pr", "merge").some((a) => a.includes("--admin")), false);
+});
+
+test("merge warns once per repo when pull_request workflows exist but zero push or pull_request runs exist", () => {
+  const m = mergeSetup({
+    ghFx: { workflows: { "ci.yml": CI_YML }, runs: [{ name: "CI", path: ".github/workflows/ci.yml", event: "workflow_dispatch", status: "completed", conclusion: "success" }] },
+  });
+  const first = m.merge();
+  assert.equal(first.code, 0, first.out + first.err);
+  assert.match(first.err, /no push or pull_request Actions runs.*Actions tab/);
+
+  m.setGh({ prs: [{ ...m.prView, number: 8 }] });
+  const second = m.t.runIn(m.w.path, "merge", "8");
+  assert.equal(second.code, 0, second.out + second.err);
+  assert.doesNotMatch(second.err, /no push or pull_request Actions runs/);
+
+  const active = mergeSetup({
+    ghFx: { workflows: { "ci.yml": CI_YML }, runs: [{ name: "CI", path: ".github/workflows/ci.yml", event: "pull_request", status: "completed", conclusion: "success" }] },
+  });
+  const third = active.merge();
+  assert.equal(third.code, 0, third.out + third.err);
+  assert.doesNotMatch(third.err, /no push or pull_request Actions runs/);
 });
