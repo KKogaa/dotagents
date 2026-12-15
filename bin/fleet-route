@@ -1872,19 +1872,44 @@ function git(cwd, args, env = {}, { throwOnError = false } = {}) {
 }
 
 /**
+ * Changed and untracked paths a removal would lose, plus the untracked symlinks named
+ * node_modules (made to reuse dependencies) that it wouldn't: a `node_modules/` ignore
+ * pattern only matches real directories.
+ */
+function uncommittedPaths(worktree, opts = {}) {
+  // "all", or a symlink inside an otherwise untracked folder is reported as just the folder
+  const entries = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], {}, opts)
+    .split("\0").filter(Boolean);
+  const isDependencyLink = (entry) => entry.startsWith("?? ") && path.basename(entry.slice(3)) === "node_modules"
+    && fs.lstatSync(path.join(worktree, entry.slice(3))).isSymbolicLink();
+  return {
+    files: entries.filter((e) => !isDependencyLink(e)).map((e) => e.slice(3)),
+    links: entries.filter(isDependencyLink).map((e) => e.slice(3)),
+  };
+}
+
+function hasUncommittedChanges(worktree) {
+  try {
+    return uncommittedPaths(worktree, { throwOnError: true }).files.length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Save the worktree's uncommitted changes (tracked and untracked, .gitignore respected)
  * as a binary patch, through a throwaway index so the worktree and its index stay as
  * they are. Returns the changed paths and the patch file, or null when it's clean.
  */
 function exportChanges(worktree, patchFile, opts = {}) {
-  const files = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], {}, opts)
-    .split("\0").filter(Boolean).map((l) => l.slice(3));
+  const { files, links } = uncommittedPaths(worktree, opts);
   if (!files.length) return null;
   const tmpIndex = path.join(os.tmpdir(), `fleet-route-index-${process.pid}-${Date.now()}`);
   try {
     const env = { GIT_INDEX_FILE: tmpIndex };
     git(worktree, ["read-tree", "HEAD"], env, opts);
     git(worktree, ["add", "-A"], env, opts);
+    if (links.length) git(worktree, ["--literal-pathspecs", "rm", "--cached", "-q", "--", ...links], env, opts);
     const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env, opts);
     fs.writeFileSync(patchFile, patch, { mode: 0o600 });
   } finally {
@@ -2053,26 +2078,6 @@ function makeGhHelper() {
     return null;
   };
   return { envFor, json, failed: () => failed };
-}
-
-/**
- * Whether the worktree holds work a removal would lose. An untracked symlink named
- * node_modules (made to reuse dependencies) doesn't: a `node_modules/` ignore pattern
- * only matches real directories.
- */
-function hasUncommittedChanges(worktree) {
-  let out;
-  try {
-    // "all", or a symlink inside an otherwise untracked folder is reported as just the folder
-    out = git(worktree, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], {}, { throwOnError: true });
-  } catch {
-    return true;
-  }
-  return out.split("\0").filter(Boolean).some((entry) => {
-    const file = entry.slice(3);
-    return !(entry.startsWith("?? ") && path.basename(file) === "node_modules"
-      && fs.lstatSync(path.join(worktree, file)).isSymbolicLink());
-  });
 }
 
 function inspectWorktree(worktree, baseBranch) {

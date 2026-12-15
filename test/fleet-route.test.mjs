@@ -1771,6 +1771,19 @@ test("cleanup ignores an untracked node_modules symlink, but not other untracked
   assert.deepEqual(res.skipped.map((s) => [s.worker, s.reasons]).sort(),
     [["proj:mixed", ["has uncommitted changes"]], ["proj:plain", ["has uncommitted changes"]]]);
   assert.deepEqual(removed(t), ["linked"]);
+  const patch = fs.readFileSync(res.skipped.find((s) => s.worker === "proj:mixed").patchFile, "utf8");
+  assert.match(patch, /notes\.txt/);
+  assert.doesNotMatch(patch, /docs\/node_modules/);
+});
+
+test("cleanup keeps a worker when git status fails", () => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] }, { broken: {} },
+    (r) => [pr(1, "MERGED", "broken", r.broken.headOid)]);
+  fs.writeFileSync(path.join(repos.broken.w.path, ".git", "index"), "not an index");
+
+  const res = JSON.parse(t.run("cleanup", "--kill", "--json").out);
+  assert.deepEqual(res.killed, []);
+  assert.ok(res.skipped[0].reasons.includes("has uncommitted changes"));
 });
 
 test("cleanup --self keeps a worker when the PR lookup fails", () => {
