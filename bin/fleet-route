@@ -1534,6 +1534,14 @@ function workerMetadata(agent, choice) {
   ].flatMap((value) => ["--meta", value]);
 }
 
+/** Whether workmux codemaxxing is on for this repo (`workmux codemaxxing status`); false when unreadable. */
+function codemaxxingOn(repo) {
+  const r = workmux(["codemaxxing", "status"], { cwd: repo });
+  return r.code === 0 && /\bcodemaxxing is on\b/i.test(r.out);
+}
+
+const PUSH_PREAPPROVED = "Push: pre-approved (codemaxxing)";
+
 /** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
 function plannedWorktree(args, repo) {
   const r = workmux([...args, "--dry-run"], { cwd: repo, timeout: WORKMUX.dry_run_timeout_seconds * 1000 });
@@ -1565,7 +1573,8 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const promptFile = path.join(dir, `${project}-${name}-${stampNow()}.md`);
   const rules = fs.readFileSync(WORKER_RULES, "utf8").replaceAll("{{agent}}", agent).trim();
-  fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${String(task).trim()}\n`, { mode: 0o600 });
+  const taskText = codemaxxingOn(repo) ? `${PUSH_PREAPPROVED}\n\n${String(task).trim()}` : String(task).trim();
+  fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${taskText}\n`, { mode: 0o600 });
   const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(supportsLabel() ? ["--label", workerLabel(agent, choice)] : []),
     ...(supportsMeta() ? workerMetadata(agent, choice) : []),

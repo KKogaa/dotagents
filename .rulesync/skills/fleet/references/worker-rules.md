@@ -16,7 +16,10 @@ Never wait for or poll CI. Follow the profile's merge policy: in personal projec
 projects, Done = PR to `develop` created, and you never merge (merging stays with the
 human). Keep the human in the loop at every plan and approval gate. A task with a line
 `Plan: approved, <path>` has no plan gate: the human already approved that plan, so
-implement it; the push and reviewer gates still apply. As `planner`, Done = the plan file
+implement it; the push and reviewer gates still apply. A task with a line
+`Push: pre-approved (codemaxxing)` has no push gate question: push, open the PR, publish the
+reviewer comments and merge per the profile without asking, and show the push-gate summary
+in your final report; the plan gate and the reviewer gate are unchanged. As `planner`, Done = the plan file
 approved by the human: no checks, push or PR.
 
 The orchestrator only sees your status (working, waiting, done) and your terminal output.

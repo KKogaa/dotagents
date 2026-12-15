@@ -292,7 +292,12 @@ changes small, root-cause focused, and backed by behavioral tests.
   tests, docs, and lockfiles). If it exceeds ~400 lines, call it out at the push gate
   and offer to split standalone scaffolding (such as a new `AGENTS.md` or unrelated
   refactors) into its own PR so review stays fast and focused.
-- **Push gate.** Pushing writes to GitHub and may deploy, so ask first. Show the
+- **Push gate.** Pushing writes to GitHub and may deploy, so ask first, unless your task
+  has a line `Push: pre-approved (codemaxxing)`: the human turned codemaxxing on for this
+  project, so don't ask. Build the same summary below, push, run e2e, open the PR, publish
+  the reviewer comments, resolve fixed threads and run `fleet-route merge` per the profile,
+  and put the summary in your final report. Checks and the reviewer gate still apply,
+  non-personal profiles still never merge, and the plan gate is unchanged. Otherwise, show the
   human the branch, `git diff --stat <base>...HEAD`, the check results, each
   acceptance criterion's status, what the push deploys (from `.claude/fleet.md`, e.g.
   "a push to `feature/**` deploys to the shared d01"), and any e2e scenarios with

@@ -28,7 +28,7 @@ don't substitute another workflow for it.
 | A rough idea, "explore this", a new epic, "create the backlog" | `product-owner` | Runs `product-explorer` subagents for discovery, then writes epics and stories on a GitHub Project after the human approves. |
 | A new project: stack, ADRs, repo setup, walking skeleton, CI, AGENTS.md; or one technical decision that needs an ADR | `tech-lead` | Run after `product-owner` for a new product. |
 | Plan before any code (see "Plan first") | `planner` | Read-only on code; writes a plan file the human approves. |
-| Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
+| Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing (not in codemaxxing projects), opens the PR, and runs the single reviewer gate. |
 | Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Runs the fleet's own review workflow in every project, verified by `review-verifier`. Posts to the PR only after the human confirms; read-only (never approves or merges itself). Passing unlocks auto-merge in personal projects; in non-personal projects, Done = PR to `develop` created and merging stays with the human. |
 
 The order for a new product is product-owner → tech-lead → developer (running ready
@@ -116,6 +116,9 @@ deliberation or pasted logs:
   environment facts (scrub real PII/phone numbers from incident traces or flag them as
   never-commit), and the decisions the human has made;
 - open decisions, with your recommendation, for the agent to confirm with the human;
+- in a codemaxxing project (`workmux codemaxxing status`), `fleet-route spawn` adds
+  `Push: pre-approved (codemaxxing)` to the task: never add "ask the human before pushing"
+  to the handoff. The plan gate stays as it is;
 - the repo(s), base branch, ticket id, and paths to project config the agent might not
   find on its own (see workmux below);
 - safety limits: what must not run locally, which environments are off limits, and
