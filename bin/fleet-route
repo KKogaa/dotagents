@@ -85,7 +85,8 @@
 //       --self (a worker's last step, run inside its worktree) applies the same checks to
 //       that worker alone, with no idle wait: it goes when its PR is merged, closed or armed
 //       by `merge`, or it has none (never with another open personal PR, unpushed commits or a dirty tree).
-//       `tmux run-shell` removes it 60s later and saves its last output in handoffs/.
+//       `tmux run-shell` removes it 60s later and saves its last output in handoffs/;
+//       the removal is logged there too and shown only as a short tmux status message.
 //       `wait` also removes a worker that is done with a merged PR, and `wait --first-turn`
 //       (exit 6) a spawn with no commits or PR (patch first if dirty), printing its output.
 //   fleet-route merge <pr|worker> [--repo dir]
@@ -2316,7 +2317,10 @@ function schedulePrune(w, log, checked) {
     `${shq(bin)} capture ${shq(targetOf(w))} -n 200 > ${shq(log)} 2>&1`,
     // anything written since the checks passed would be lost without a patch: keep the worker
     `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
-    `cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}`,
+    // run-shell shows any output in view mode over the user's pane: log it and show a short status message instead
+    `{ cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}; } >> ${shq(log)} 2>&1 && ` +
+      `tmux display-message -d 4000 ${shq(`fleet: removed worktree ${w.name}`)} || ` +
+      `tmux display-message -d 4000 ${shq(`fleet: could not remove ${w.name}, see ${log}`)}`,
   ].join("; ");
   // tmux expands #{...} formats in the command, so a literal # has to be doubled
   return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;

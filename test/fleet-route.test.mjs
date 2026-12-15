@@ -1774,7 +1774,8 @@ test("cleanup --self schedules removal through tmux for a merged or PR-less work
     assert.deepEqual([cmd, flag], ["run-shell", "-b"]);
     assert.match(script, /^sleep 60; /);
     assert.match(script, new RegExp(`capture '?proj:${name}'? -n 200 > '?${c.log}'?`));
-    assert.match(script, new RegExp(`remove --force --keep-branch '?${name}'?$`));
+    // its output goes to the log, not to tmux, which would show it full-screen over the user's pane
+    assert.match(script, new RegExp(`remove --force --keep-branch '?${name}'?; \\} >> '?${c.log}'? 2>&1 && tmux display-message -d 4000 `));
     assert.equal(t.state().workers[`proj:${name}`].pruned.log, c.log);
   }
   assert.deepEqual(removed(t), [], "removal is left to tmux, outside the worker's process");
