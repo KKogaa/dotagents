@@ -186,6 +186,23 @@ Apply these throughout planning, coding, and verification:
 
 ## 2. Choose the playbook and plan
 
+**Approved plan.** When your task has a line `Plan: approved, <path>`, the **planner**
+already planned it with the human. Read that file (it must say `Status: approved`;
+otherwise stop and ask), then implement it:
+
+- Don't restate the goal, write a scope map, or run the playbook's planning, root-cause
+  search or `architect` steps, and don't ask for plan approval. Read only the code you
+  are about to change.
+- The plan's scope map is your reference for the reverse scope check, and its tests and
+  slice order drive the work. A bug fix still starts with the failing test.
+- Stop and ask only when the code contradicts the plan; say what the plan assumes, what
+  the code shows and what you recommend.
+
+Start the E2E design below and pick the playbook as usual; every verification, push and
+reviewer gate still applies.
+
+Without that line, plan as follows.
+
 Restate the goal and the smallest change that meets it. Write a **scope map**: one
 line per planned change (file, new function/class/endpoint/field) and the acceptance
 criterion it serves. Anything without a criterion is cut before coding starts. Read

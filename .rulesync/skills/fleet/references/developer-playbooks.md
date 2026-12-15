@@ -5,6 +5,10 @@ touching backend/async/persistence/frontend boundaries.
 
 ## Playbooks
 
+With an approved plan from the **planner** (`Plan: approved, <path>` in your task), skip
+the planning steps below (Feature 2-3, Bug fix 2 and 4, Refactoring 2) and follow the
+plan.
+
 ### Playbook: Feature (new or changed behavior)
 1. Trace the affected subsystem and 2–3 nearby modules to learn the codebase's
    package/module names, contracts, and test setup; apply fleet code standards

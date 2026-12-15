@@ -129,8 +129,8 @@
   },
   "roles": {
     "plan": {
-      "description": "Planning, architecture and discovery: product-owner, tech-lead.",
-      "agents": ["product-owner", "tech-lead"],
+      "description": "Planning, architecture and discovery: product-owner, tech-lead, planner.",
+      "agents": ["product-owner", "tech-lead", "planner"],
       "candidates": [
         { "harness": "agy", "model": "gemini-4-neon-high" },
         { "harness": "claude-code", "model": "opus", "effort": "high" },

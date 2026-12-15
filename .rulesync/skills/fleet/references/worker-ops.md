@@ -64,7 +64,8 @@ safely independent:
    `~/.aiglobal/bin/board ready` to list open, unassigned stories whose `dependsOn`
    prerequisites are already closed/merged (`backlog plan <file>` shows the same as
    parallel waves before issues exist). One worker per story; read each story's
-   notes for its owned boundaries and contracts.
+   notes for its owned boundaries and contracts. A story that needs a plan (`fleet`
+   skill) gets a `planner` first; its `developer` is spawned once the plan is approved.
 2. **Check parallel safety before fanning out in one repo:** run stories in parallel
    only when they have no unresolved `dependsOn` between them, have disjoint
    file/module ownership (or at most agreed additive hooks), and do not compete on
