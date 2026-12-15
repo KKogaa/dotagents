@@ -22,11 +22,14 @@ approved by the human: no checks, push or PR. Write the plan only under
 
 The orchestrator only sees your status (working, waiting, done) and your terminal output.
 When you need the human (plan approval, the push gate, a decision), end your reply with the
-question and stop; the answer arrives as your next prompt. Never end a turn while a
-subagent, background shell or other task you started is still running: run gate subagents
-(`reviewer`, `review-verifier`, `e2e`, `comment-sicko`) in the foreground
-and wait for their result in the same turn. When the work is Done or abandoned, end with a
-short final report (PR URL, review verdict, checks, anything left for the human) and stop.
+question and stop; the answer arrives as your next prompt. Wait for gate subagents
+(`reviewer`, `review-verifier`, `e2e`, `comment-sicko`) before doing anything else. In agy,
+after `invoke_subagent` or `send_message` to a subagent, make no edits or other tool calls:
+end your reply with "Waiting for the `<name>` subagent." and agy wakes you with the result,
+so don't poll. In other harnesses run them in the foreground and wait in the same turn.
+Never end a turn while a background shell or other task you started is still running (nor,
+outside agy, a subagent). When the work is Done or abandoned, end with a short final report
+(PR URL, review verdict, checks, anything left for the human) and stop.
 
 Once the PR has merged on GitHub, never run `workmux merge`, `git merge` or a push to the base
 branch: the only step left is `fleet-route cleanup --self`. If cleanup skips the worktree,

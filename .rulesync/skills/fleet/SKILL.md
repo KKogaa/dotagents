@@ -204,8 +204,8 @@ session and no push event from workers. You learn what a worker did by blocking 
   pane or click its permission or trust dialogs (tell the human), capture only the final
   report, and run one feature per orchestrator session. Details:
   `references/worker-ops.md`.
-- A worker done with a pending background subagent is stalled: `fleet-route send` it to
-  collect the result in the foreground.
+- A `done` worker waiting on its subagent isn't stalled: it wakes with the result. `wait`
+  keeps waiting (exit 5) and nudges it once after 15 minutes.
 - **Merge policy (by profile).** Workers end at Done (local checks, evidence in the PR,
   reviewer gate); nobody polls CI, including you.
   - **Personal projects (`origin` owner `KKogaa`):** once a PR passes the reviewer gate

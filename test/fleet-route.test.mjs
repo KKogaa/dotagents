@@ -907,6 +907,65 @@ test("Claude Code's chrome doesn't push the question out of the lines that are c
   assert.equal(claudeWait(`${PUSH_GATE}\n${chrome}`, "wait", "c1", "--any").code, 2);
 });
 
+const agyWait = (screen, { agoMs = 60e3, harness = "agy", fx = {}, cmd = ["wait", "a1", "--any", "--timeout", "3s", "--interval", "1s"] } = {}) => {
+  const kind = harness === "agy" ? "agy" : "claude";
+  const t = setup({ agents: [agent("a1", kind, "done", { updated_ts: ts(-agoMs) })], captures: { "proj:a1": screen }, ...fx },
+    { workers: { "proj:a1": worker("a1", harness, "any") } });
+  const r = t.run(...cmd);
+  const sends = () => t.wmCalls().filter((c) => c.args[0] === "send" && !c.args.includes("--help"));
+  return { ...r, sends: sends(), again: () => ({ ...t.run(...cmd), sends: sends() }) };
+};
+const agyScreen = (message) => [message, "", "─".repeat(100), ">", "─".repeat(100), "? for shortcuts    auto · Gemini · medium"].join("\n");
+
+test("wait keeps waiting, silently, on an agy worker that shows done while its subagent runs", () => {
+  const messages = [
+    "Pushed, opened PR #27 and invoked the\nreviewer subagent. Waiting for the review verdict.",
+    "PR #28 is open. Running the `reviewer` gate now — waiting for its\nreview result.",
+    "Waiting for `review-verifier` to verify the candidate findings.",
+    "The `reviewer` is still running.\nWaiting for its completion message so I can resolve the threads and report the result.",
+    "Waiting for the `reviewer` subagent.",
+    "Re-review requested. Waiting for the re-review verdict.",
+  ];
+  for (const message of messages) {
+    const r = agyWait(agyScreen(message));
+    assert.equal(r.code, 5, `${message}: ${r.out}`);
+    assert.match(r.out, /waiting on a subagent/);
+    assert.equal(r.sends.length, 0, message);
+  }
+});
+
+test("wait still settles an agy worker whose output isn't waiting on a subagent, or that asks the human", () => {
+  const done = [
+    "Done: PR #8. Review verdict: Ready to merge.",
+    "Done. The PR is waiting on a human reviewer to approve.",
+    "Waiting for the review verdict.\nThe verdict is in: Ready to merge. All checks pass. Nothing left for you.",
+  ];
+  for (const message of done) assert.equal(agyWait(agyScreen(message)).code, 0, message);
+  const asks = agyWait(agyScreen("Waiting for the reviewer subagent. Should I also proceed with the rename?"));
+  assert.equal(asks.code, 2, asks.out);
+  assert.equal(agyWait("Waiting for the review verdict.", { harness: "claude-code" }).code, 5);
+  const quota = agyWait(agyScreen("You've hit your limit · resets in 2h\nWaiting for the review verdict."));
+  assert.equal(quota.code, 4, quota.out);
+});
+
+test("wait nudges a subagent wait that passed the grace period once, then keeps waiting", () => {
+  const screen = agyScreen("Waiting for the review verdict.");
+  const stalled = agyWait(screen, { agoMs: 20 * 60e3 });
+  assert.equal(stalled.code, 5, stalled.out);
+  assert.deepEqual(stalled.sends.map((c) => c.args.at(-1)), ["Collect the pending subagent result in the foreground and continue."]);
+
+  assert.equal(stalled.again().sends.length, 1, "the same stall is nudged once, however often it is waited on");
+
+  const woke = agyWait(screen, { agoMs: 20 * 60e3, fx: { afterSend: { captures: { "proj:a1": agyScreen("Done: Ready to merge.") } } } });
+  assert.equal(woke.code, 0, woke.out);
+  assert.equal(woke.sends.length, 1);
+});
+
+test("send doesn't report done for an agy worker that is waiting on its subagent", () => {
+  const r = agyWait(agyScreen("Waiting for the reviewer subagent."), { cmd: ["send", "a1", "go on"] });
+  assert.equal(r.code, 5, r.out);
+});
+
 test("handoff saves uncommitted work as a patch, leaves the old worktree alone, and spawns on another harness", () => {
   const t = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": "You've hit your limit · resets 3pm" } },
     { copilotUsers: [{ host: "h", login: "l" }] });
