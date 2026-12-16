@@ -46,9 +46,11 @@
 //       sends a nudge once if it is still so after workmux.subagent_wait.grace_seconds.
 //       Exit 0 done, 2 waiting for the human, 4 usage limit, 5 timeout,
 //       6 agent gone or never started, 7 rate limited (transient).
-//   fleet-route send <worker> (<text> | --file f) [--timeout 10m] [--interval 5s] [--json]
+//   fleet-route send <worker> (<text> | --file f) [--force] [--timeout 10m] [--interval 5s] [--json]
 //       `workmux send --wait`, then the same checks and exit codes as wait. Sends nothing while a
-//       Claude Code permission dialog is open.
+//       Claude Code permission dialog is open, or (exit 2) when the plain-text question that
+//       wait or send last reported has since been answered in the worker's window: the worker
+//       took a new turn, is working, or asks something else. --force sends anyway.
 //   fleet-route approve <worker> [--human <dialog id>] [--timeout 10m] [--interval 5s] [--json]
 //   fleet-route deny <worker> [--timeout 10m] [--interval 5s] [--json]
 //       Answer the Claude Code permission dialog open in the worker's pane right now (Yes or No,
@@ -133,7 +135,7 @@
 // handoff files in prompts/ and handoffs/ next to it.
 
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -219,7 +221,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit", "--codemaxxing"].includes(a)) {
+    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit", "--codemaxxing", "--force"].includes(a)) {
       opts[a.slice(2)] = true;
     }
     else opts[a.slice(2)] = argv[++i];
@@ -1740,19 +1742,55 @@ const oneLine = (s, max) => {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
 
-/** What the orchestrator needs to answer a Claude Code permission dialog, or relay it. */
+/** The line a worker's plain-text gate asks, to tell it apart from a later one. */
+function questionHash(text) {
+  const tail = outputTail(text);
+  const question = tail.findLast((l) => /\?\s*$/.test(l) && GATE.some((re) => re.test(l))) ?? tail.at(-1) ?? "";
+  return createHash("sha256").update(question).digest("hex");
+}
+
+const gateOf = (agent, text) => ({ turn: agentAt(agent), question: questionHash(text) });
+
+/** The open plain-text gate of a worker fleet-route started; null clears it. */
+function recordGate(w, gate) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const state = readState();
+    const known = state.workers?.[targetOf(w)];
+    if (!known) return;
+    if (gate) known.gate = gate;
+    else delete known.gate;
+    writeState(state);
+  } finally {
+    releaseLock();
+  }
+}
+
+/** Whether the question recorded for this worker has been answered some other way. */
+function gateAnswered(w, text) {
+  const gate = readWorkers()[targetOf(w)]?.gate;
+  const agent = gate && agentFor(w, liveAgents());
+  if (!agent) return false;
+  return agentAt(agent) !== gate.turn || questionHash(text) !== gate.question || isRunningFooter(text) ||
+    (agent.status === "working" && !openHumanPrompt(text, w.harness));
+}
+
+/** A permission dialog is answered where it shows, so the human is asked only once. */
+function windowOwned(w) {
+  return `tell the human that ${targetOf(w)} (${w.harness}) is at a permission dialog, to answer in that worker's window (\`workmux dashboard\`); don't ask them its question yourself or offer to answer it, and fix the standing permissions instead (\`fleet-route permissions\`)`;
+}
+
+/** What the orchestrator needs to answer a Claude Code permission dialog, or point the human at it. */
 function dialogResult(w, dialog) {
   const { safe, reason } = classifyDialog(dialog, w.path);
   const sel = targetOf(w);
   const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
   const deny = `\`fleet-route deny ${sel}\``;
-  let next = `relay it to the human (${reason}); if they approve: \`fleet-route approve ${sel} --human ${dialog.id}\`, else ${deny}`;
-  if (dialog.unreadable) {
-    next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
-  } else if (safe) {
-    next = currentAutonomy() === "codemaxxing"
-      ? `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`
-      : `relay it to the human; if they approve: \`fleet-route approve ${sel}\`, else ${deny}`;
+  let next = windowOwned(w);
+  if (currentAutonomy() === "codemaxxing") {
+    if (dialog.unreadable) next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
+    else if (safe) next = `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`;
+    else next = `relay it to the human (${reason}); if they approve: \`fleet-route approve ${sel} --human ${dialog.id}\`, else ${deny}`;
   }
   return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`, code: 2 };
 }
@@ -1761,7 +1799,7 @@ function settle(w, agent, text = capture(w)) {
   const dialog = agent ? openClaudeDialog(text, w.harness) : null;
   if (dialog) return dialogResult(w, dialog);
   if (agent && interrupted(text, w.harness)) {
-    return { outcome: `its turn was interrupted: tell it what to do with \`fleet-route send ${targetOf(w)}\``, code: 2 };
+    return { outcome: `its turn was interrupted: tell it what to do with \`fleet-route send ${targetOf(w)}\``, code: 2, gate: null };
   }
   const f = classifyWorker(w, agent, text);
   if (f?.kind === "rate-limit") {
@@ -1778,19 +1816,19 @@ function settle(w, agent, text = capture(w)) {
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
   if (openHumanPrompt(text, w.harness)) {
     if ((w.harness === "agy" && openAgyDialog(text)) || permissionDialog(text)) {
-      return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: relay what it asks (\`workmux capture ${targetOf(w)} -n 30\`); don't answer it from the orchestrator, fix the standing permissions instead (\`fleet-route permissions\`)`, code: 2 };
+      return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: ${windowOwned(w)}`, code: 2 };
     }
-    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint()}`, code: 2 };
+    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint()}`, code: 2, gate: gateOf(agent, text) };
   }
   if ((agent.status === "done" || agent.status === "waiting") && asksHuman(text)) {
-    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint()}`, code: 2 };
+    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint()}`, code: 2, gate: gateOf(agent, text) };
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting (its output asks nothing)", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
   if (awaitsSubagent(text)) {
     return { outcome: `${w.harness} shows done, but it is waiting on a subagent and wakes with the result: wait again`, code: 5, subagent: true };
   }
-  return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true };
+  return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true, gate: null };
 }
 
 function prunedResult(w) {
@@ -1823,7 +1861,8 @@ function pruneAfterWait(w, res, firstTurn) {
   };
 }
 
-function report(w, { outcome, code, cleanup, lastOutput }, start, opts, retries = 0) {
+function report(w, { outcome, code, cleanup, lastOutput, gate }, start, opts, retries = 0) {
+  if (gate !== undefined) recordGate(w, gate);
   const agent = agentFor(w, liveAgents());
   const r = {
     worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
@@ -2004,15 +2043,20 @@ function sendCmd(sel, text, opts) {
   const w = resolveWorker(sel);
   if (!text && !opts.file) die("send needs text or --file");
   const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
-  const dialog = openClaudeDialog(capture(w), w.harness);
+  const screen = capture(w);
+  const dialog = openClaudeDialog(screen, w.harness);
   if (dialog) {
     const res = dialogResult(w, dialog);
     report(w, { ...res, outcome: `not sent: ${res.outcome}` }, window.start, opts);
+  }
+  if (!opts.force && gateAnswered(w, screen)) {
+    report(w, { outcome: `not sent: the question you are answering was already answered in its window; read \`workmux capture ${targetOf(w)}\`, and if it asks something now run \`fleet-route wait ${targetOf(w)}\` (--force sends anyway)`, code: 2 }, window.start, opts);
   }
   const secs = Math.round(window.timeout / 1000);
   const until = supportsCheckStatus() ? "working,done,waiting,check" : "working,done,waiting";
   const r = workmux(["send", targetOf(w), "--wait", "--until", until, "--timeout", String(secs),
     ...(opts.file ? ["--file", opts.file] : ["--", text])], { timeout: (secs + 60) * 1000 });
+  if (r.code === 0 || r.code === 124) recordGate(w, null);
   const handle = SEND_EXITS[r.code];
   report(w, handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, window.start, opts);
 }
