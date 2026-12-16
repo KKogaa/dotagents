@@ -63,3 +63,12 @@ when present); run the full suite, lint and format once before the push gate, an
 only after a rebase or a later file change. Don't re-download tools with `npx -y`: use the
 installed or lockfile-pinned one, else install the pinned version once into the session
 scratchpad. Run doc checks only when docs changed.
+
+## Tmux safety
+
+- Tests or scripts that start tmux must use a private server: pass `-L <unique-name>` or
+  `-S <socket-in-temp-dir>` on **every** `tmux` command with `TMUX` unset (`env -u TMUX`).
+  `TMUX_TMPDIR` alone is not enough because `$TMUX` overrides it.
+- Never run `kill-server`, `kill-session`, or `kill-window`, and never change options on the
+  default server or any window you did not create. Clean up only your own private server with
+  `-L`/`-S`.
