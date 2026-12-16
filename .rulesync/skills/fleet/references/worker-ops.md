@@ -136,13 +136,12 @@ command, who raised it, and the command to run next; `send` types nothing into a
   dialog is open right now, press `Yes` or `No` (never "don't ask again"), add a ledger line
   and then wait like `send`. After a deny the worker may sit interrupted: `wait` says so;
   tell it what to do with `send`.
-- `approve` alone works only for a dialog the classifier (`bin/lib/claude-dialog.mjs`) can
-  prove stays inside the worker's worktree or `/tmp`: create or edit a file there, or a
-  command made only of basic file and read tools or `git status/diff/log/show`. Secrets,
-  `.git`, Claude settings, variables, substitutions, redirects, interpreters, network,
-  `git push`, `sudo` and anything it can't read go to the human.
-- **Codemaxxing:** when `wait` says the dialog is within the worktree or `/tmp`, approve it
-  yourself. **Attended:** always relay it, and run `approve` once the human says yes.
+- `approve` alone works only for creating or editing a file inside the worker's worktree or
+  `/tmp` (`bin/lib/claude-dialog.mjs`). Every command goes to the human, as do secrets,
+  `.git`, `.claude/`, `.mcp.json`, hook files and a pane showing more than one dialog header.
+  A dialog whose top is out of the capture is never approved: the human opens the window.
+- **Codemaxxing:** when `wait` says it writes a file inside the worktree or `/tmp`, approve
+  it yourself. **Attended:** always relay it, and run `approve` once the human says yes.
 - A dialog the classifier rejects needs `--human <id>` with the id `wait` printed. Use it
   only after the human has seen that command and said yes; a new dialog gets a new id.
 

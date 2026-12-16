@@ -53,9 +53,10 @@
 //   fleet-route deny <worker> [--timeout 10m] [--interval 5s] [--json]
 //       Answer the Claude Code permission dialog open in the worker's pane right now (Yes or No,
 //       never "don't ask again"), note it in the orchestrator ledger, then wait like send. With no
-//       dialog open they send nothing and exit 1. approve on its own only works for a dialog that
-//       stays inside the worktree or /tmp (bin/lib/claude-dialog.mjs); any other one needs
-//       --human with the id wait printed, after the human said yes (exit 2 without it).
+//       dialog open they send nothing and exit 1. approve on its own only works for creating or
+//       editing a file inside the worktree or /tmp (bin/lib/claude-dialog.mjs); any other one,
+//       every command included, needs --human with the id wait printed, after the human said
+//       yes (exit 2 without it). A dialog whose top is out of the capture is never approved.
 //   fleet-route sync [--json] [--dry-run]
 //       Mark or clear harnesses from usage limits: quota errors in live workers' terminal
 //       output (`workmux capture`) or workmux check `detail` whose reset the error pins down
@@ -1746,12 +1747,14 @@ function dialogResult(w, dialog) {
   const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
   const deny = `\`fleet-route deny ${sel}\``;
   let next = `relay it to the human (${reason}); if they approve: \`fleet-route approve ${sel} --human ${dialog.id}\`, else ${deny}`;
-  if (safe) {
+  if (dialog.unreadable) {
+    next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
+  } else if (safe) {
     next = currentAutonomy() === "codemaxxing"
       ? `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`
       : `relay it to the human; if they approve: \`fleet-route approve ${sel}\`, else ${deny}`;
   }
-  return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, 600)} | next: ${next}`, code: 2 };
+  return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`, code: 2 };
 }
 
 function settle(w, agent, text = capture(w)) {
@@ -2031,6 +2034,9 @@ function answerCmd(verb, sel, opts) {
   const agent = agentFor(w, liveAgents());
   const dialog = agent ? openClaudeDialog(capture(w), w.harness) : null;
   if (!dialog) die(`${targetOf(w)}: no Claude Code permission dialog is open; nothing sent`);
+  if (verb === "approve" && dialog.unreadable) {
+    die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
+  }
   if (opts.human && opts.human !== dialog.id) {
     die(`${targetOf(w)}: the open dialog is ${dialog.id}, not ${opts.human}; nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
   }

@@ -1026,7 +1026,20 @@ const permissionPane = (command) => [
   " tab to amend · esc to cancel",
 ].join("\n");
 
-const SAFE_PANE = permissionPane('sh -c "rm -f ./nothing.txt"');
+const BASH_PANE = permissionPane('sh -c "rm -f ./nothing.txt"');
+const SAFE_PANE = [
+  "─".repeat(100),
+  " Create file",
+  " src/new.txt",
+  "╌".repeat(100),
+  "  1 hi",
+  "╌".repeat(100),
+  " Do you want to create new.txt?",
+  " ❯ 1. Yes",
+  "   2. Yes, and switch to accept edits for this session (shift+tab)",
+  "   3. No",
+  " tab to amend · esc to cancel",
+].join("\n");
 const RISKY_PANE = permissionPane("rm -rf /etc/x");
 const WORKING = "✻ Running… (esc to interrupt)";
 
@@ -1039,12 +1052,27 @@ const keys = (t) => t.tmuxCalls().filter((a) => a[0] === "send-keys");
 
 test("wait reports a Claude Code permission dialog while the worker shows working, also at the timeout", () => {
   for (const timeout of ["3s", "0s"]) {
-    const r = dialogSetup(SAFE_PANE).run("wait", "c1", "--timeout", timeout, "--interval", "1s");
+    const r = dialogSetup(BASH_PANE).run("wait", "c1", "--timeout", timeout, "--interval", "1s");
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, /raised by its reviewer subagent: Bash command: sh -c "rm -f \.\/nothing\.txt"/);
-    assert.match(r.out, /relay it to the human; if they approve: `fleet-route approve proj:c1`/);
+    assert.match(r.out, /approve proj:c1 --human [0-9a-f]{8}`/);
   }
-  assert.match(dialogSetup(RISKY_PANE).run("wait", "c1").out, /approve proj:c1 --human [0-9a-f]{8}`/);
+  assert.match(dialogSetup(SAFE_PANE).run("wait", "c1").out, /relay it to the human; if they approve: `fleet-route approve proj:c1`/);
+});
+
+test("a command is relayed uncut, and one whose top is out of the capture is never approved", () => {
+  const long = `echo ${"a".repeat(900)} && git push --force`;
+  assert.ok(dialogSetup(permissionPane(long)).run("wait", "c1").out.includes(long));
+
+  const t = dialogSetup(RISKY_PANE.split("\n").slice(3).join("\n"));
+  const id = /approve refuses/;
+  assert.match(t.run("wait", "c1").out, id);
+  for (const args of [[], ["--human", "00000000"]]) {
+    const r = t.run("approve", "c1", ...args);
+    assert.equal(r.code, 2);
+    assert.match(r.err, id);
+  }
+  assert.equal(keys(t).length, 0);
 });
 
 test("wait under codemaxxing tells the orchestrator to approve a safe dialog itself", () => {
@@ -1102,14 +1130,14 @@ if (a[0] === "send-keys") {
 }
 
 test("approve presses Yes and deny presses No, note it in the ledger, then wait", () => {
-  for (const [verb, key, pane, args] of [["approve", "1", SAFE_PANE, []], ["deny", "3", RISKY_PANE, []]]) {
+  for (const [verb, key, pane, args] of [["approve", "1", SAFE_PANE, []], ["deny", "3", BASH_PANE, []]]) {
     const t = answerable(dialogSetup(pane));
     const r = t.run(verb, "c1", ...args);
     assert.equal(r.code, 0, r.out + r.err);
     assert.match(r.out, /done; read its final report/);
     assert.deepEqual(keys(t), [["send-keys", "-t", "%1", "-l", key]]);
     const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
-    assert.match(ledger, new RegExp(`${verb}: proj:c1 Bash command \\(reviewer agent\\): `));
+    assert.match(ledger, verb === "approve" ? /approve: proj:c1 Create file: src\/new\.txt/ : /deny: proj:c1 Bash command \(reviewer agent\): /);
   }
 });
 
