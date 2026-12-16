@@ -1066,6 +1066,7 @@ test("attended, every permission dialog is left to the worker's window and never
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, ANSWER_IN_WINDOW);
     assert.doesNotMatch(r.out, /relay|fleet-route (approve|deny)/);
+    assert.match(r.out, /\(dialog id [0-9a-f]{8}\)/);
   }
   const agy = agyWait("Run this command?\n> 1. Yes\n  2. No");
   assert.equal(agy.code, 2, agy.out);

@@ -1786,7 +1786,7 @@ function dialogResult(w, dialog) {
   const sel = targetOf(w);
   const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
   const deny = `\`fleet-route deny ${sel}\``;
-  let next = windowOwned(w);
+  let next = `${windowOwned(w)} (dialog id ${dialog.id})`;
   if (currentAutonomy() === "codemaxxing") {
     if (dialog.unreadable) next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
     else if (safe) next = `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`;

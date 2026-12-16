@@ -142,7 +142,8 @@ permissions skipped, while workmux still says working. `wait` and `send` exit `2
 command, who raised it, and what to do next; `send` types nothing into an open dialog.
 **Attended,** the dialog is answered in the worker's window (`workmux dashboard`), agy and
 Copilot ones included: tell the human where, and don't ask its question or offer to answer.
-`approve` / `deny` below are for codemaxxing, or when the human asks you to answer one.
+`approve` / `deny` below are for codemaxxing, or when the human asks you to answer one (with
+`--human` and the dialog id `wait` printed, where the classifier rejects it).
 
 - `fleet-route approve <worker>` / `deny <worker>` re-read the pane, send nothing unless a
   dialog is open right now, press `Yes` or `No` (never "don't ask again"), add a ledger line
