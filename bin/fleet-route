@@ -34,7 +34,9 @@
 //       same way (bare waiting is not trusted: no gate keeps wait polling, and at the timeout
 //       it is reported as waiting, never as still working). agy reports no waiting status at all, so an
 //       agy worker is also read while working and at the timeout: an open permission dialog
-//       (such as "Allow access to this file?") is waiting. Workmux status check
+//       (such as "Allow access to this file?") is waiting.
+//       A Claude Code permission dialog, a subagent's included, exits 2 even while the status says
+//       working, and prints the command, who raised it and what to run next. Workmux status check
 //       is never treated as finished work: its detail (or capture) is classified as a transient
 //       rate limit (exit 7) or usage limit (exit 4). With --retry-rate-limit, wait backs off
 //       (--backoff, default 90s), sends "Continue where you left off.", and keeps waiting up
@@ -44,8 +46,17 @@
 //       sends a nudge once if it is still so after workmux.subagent_wait.grace_seconds.
 //       Exit 0 done, 2 waiting for the human, 4 usage limit, 5 timeout,
 //       6 agent gone or never started, 7 rate limited (transient).
-//   fleet-route send <worker> (<text> | --file f) [--timeout 10m] [--json]
-//       `workmux send --wait`, then the same checks and exit codes as wait.
+//   fleet-route send <worker> (<text> | --file f) [--timeout 10m] [--interval 5s] [--json]
+//       `workmux send --wait`, then the same checks and exit codes as wait. Sends nothing while a
+//       Claude Code permission dialog is open.
+//   fleet-route approve <worker> [--human <dialog id>] [--timeout 10m] [--interval 5s] [--json]
+//   fleet-route deny <worker> [--timeout 10m] [--interval 5s] [--json]
+//       Answer the Claude Code permission dialog open in the worker's pane right now (Yes or No,
+//       never "don't ask again"), note it in the orchestrator ledger, then wait like send. With no
+//       dialog open they send nothing and exit 1. approve on its own only works for creating or
+//       editing a file inside the worktree or /tmp (bin/lib/claude-dialog.mjs); any other one,
+//       every command included, needs --human with the id wait printed, after the human said
+//       yes (exit 2 without it). A dialog whose top is out of the capture is never approved.
 //   fleet-route sync [--json] [--dry-run]
 //       Mark or clear harnesses from usage limits: quota errors in live workers' terminal
 //       output (`workmux capture`) or workmux check `detail` whose reset the error pins down
@@ -127,6 +138,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { INTERRUPTED, classifyDialog, claudeDialog } from "./lib/claude-dialog.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, "fleet-models.json"), "utf8"));
@@ -1073,7 +1085,15 @@ function permissionDialog(text) {
   return tail.some((l) => PERMISSION_DIALOG.test(l));
 }
 
+const openClaudeDialog = (text, harness) => (harness === "claude-code" ? claudeDialog(text) : null);
+
+/** A denied dialog ends the turn without a status report, so it still shows working. */
+function interrupted(text, harness) {
+  return harness === "claude-code" && outputTail(text).slice(-3).some((l) => INTERRUPTED.test(l));
+}
+
 function openHumanPrompt(text, harness) {
+  if (openClaudeDialog(text, harness) || interrupted(text, harness)) return true;
   if (isRunningFooter(text)) return false;
   if (harness === "agy" && openAgyDialog(text)) return true;
   const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
@@ -1715,7 +1735,34 @@ function codemaxxingHint() {
     : "";
 }
 
+const oneLine = (s, max) => {
+  const flat = s.replaceAll("\n", " ⏎ ");
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+};
+
+/** What the orchestrator needs to answer a Claude Code permission dialog, or relay it. */
+function dialogResult(w, dialog) {
+  const { safe, reason } = classifyDialog(dialog, w.path);
+  const sel = targetOf(w);
+  const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
+  const deny = `\`fleet-route deny ${sel}\``;
+  let next = `relay it to the human (${reason}); if they approve: \`fleet-route approve ${sel} --human ${dialog.id}\`, else ${deny}`;
+  if (dialog.unreadable) {
+    next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
+  } else if (safe) {
+    next = currentAutonomy() === "codemaxxing"
+      ? `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`
+      : `relay it to the human; if they approve: \`fleet-route approve ${sel}\`, else ${deny}`;
+  }
+  return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`, code: 2 };
+}
+
 function settle(w, agent, text = capture(w)) {
+  const dialog = agent ? openClaudeDialog(text, w.harness) : null;
+  if (dialog) return dialogResult(w, dialog);
+  if (agent && interrupted(text, w.harness)) {
+    return { outcome: `its turn was interrupted: tell it what to do with \`fleet-route send ${targetOf(w)}\``, code: 2 };
+  }
   const f = classifyWorker(w, agent, text);
   if (f?.kind === "rate-limit") {
     return { outcome: "rate limited (transient); retry after backoff or re-run with --retry-rate-limit", code: 7 };
@@ -1874,6 +1921,8 @@ function nudgeStalledSubagentWait(w, agent) {
 }
 
 function sendContinue(w, prompt = RETRY_PROMPT) {
+  const dialog = openClaudeDialog(capture(w), w.harness);
+  if (dialog) return dialogResult(w, dialog);
   const r = workmux(["send", targetOf(w), "--", prompt]);
   if (r.code === 0) return null;
   if (r.code === 3) {
@@ -1925,9 +1974,27 @@ function waitFor(sel, opts) {
   }
 }
 
+const pollInterval = (opts) => Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
+const turnTimeout = (opts) => Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3);
+
+/** Polls a turn that is under way, so an open dialog is seen while it still shows working. */
+function followTurn(w, { start, timeout, interval }) {
+  const left = Math.max(0, timeout - (Date.now() - start));
+  return pollTurn(w, { start, prevAt: null, timeout: left, interval, firstTurn: false, any: true });
+}
+
+function sent(w, window) {
+  const agent = agentFor(w, liveAgents());
+  return agent?.status === "working" ? followTurn(w, window) : settle(w, agent);
+}
+
 const SEND_EXITS = {
-  0: (w) => settle(w, agentFor(w, liveAgents())),
-  3: (w) => ({ outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 }),
+  0: sent,
+  3: (w) => {
+    const dialog = openClaudeDialog(capture(w), w.harness);
+    return dialog ? dialogResult(w, dialog)
+      : { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
+  },
   5: (w) => settle(w, null),
   7: (w) => settle(w, null),
   124: (w) => timedOut(w, agentFor(w, liveAgents())),
@@ -1936,13 +2003,54 @@ const SEND_EXITS = {
 function sendCmd(sel, text, opts) {
   const w = resolveWorker(sel);
   if (!text && !opts.file) die("send needs text or --file");
-  const secs = Math.round(Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3) / 1000);
-  const start = Date.now();
-  const until = supportsCheckStatus() ? "done,waiting,check" : "done,waiting";
+  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
+  const dialog = openClaudeDialog(capture(w), w.harness);
+  if (dialog) {
+    const res = dialogResult(w, dialog);
+    report(w, { ...res, outcome: `not sent: ${res.outcome}` }, window.start, opts);
+  }
+  const secs = Math.round(window.timeout / 1000);
+  const until = supportsCheckStatus() ? "working,done,waiting,check" : "working,done,waiting";
   const r = workmux(["send", targetOf(w), "--wait", "--until", until, "--timeout", String(secs),
     ...(opts.file ? ["--file", opts.file] : ["--", text])], { timeout: (secs + 60) * 1000 });
   const handle = SEND_EXITS[r.code];
-  report(w, handle ? handle(w) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, start, opts);
+  report(w, handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, window.start, opts);
+}
+
+// ---------- approve / deny ----------
+
+/** Waits for the answered dialog to leave the pane; false when it is still the open one. */
+function dialogClosed(w, id) {
+  for (let i = 0; i < 10; i++) {
+    sleep(500);
+    if (openClaudeDialog(capture(w), w.harness)?.id !== id) return true;
+  }
+  return false;
+}
+
+function answerCmd(verb, sel, opts) {
+  const w = resolveWorker(sel);
+  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
+  const agent = agentFor(w, liveAgents());
+  const dialog = agent ? openClaudeDialog(capture(w), w.harness) : null;
+  if (!dialog) die(`${targetOf(w)}: no Claude Code permission dialog is open; nothing sent`);
+  if (verb === "approve" && dialog.unreadable) {
+    die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
+  }
+  if (opts.human && opts.human !== dialog.id) {
+    die(`${targetOf(w)}: the open dialog is ${dialog.id}, not ${opts.human}; nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
+  }
+  if (verb === "approve" && !opts.human && !classifyDialog(dialog, w.path).safe) {
+    die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
+  }
+  if (!agent.pane_id) die(`${targetOf(w)}: workmux reports no pane id; nothing sent`);
+  const key = verb === "approve" ? dialog.yes : dialog.no;
+  const r = spawnSync("tmux", ["send-keys", "-t", agent.pane_id, "-l", key], { encoding: "utf8" });
+  if (r.status !== 0) die(`${targetOf(w)}: tmux send-keys failed: ${(r.stderr || "").trim()}`);
+  if (!dialogClosed(w, dialog.id)) die(`${targetOf(w)}: sent ${key} but the dialog is still open; read \`workmux capture ${targetOf(w)}\``);
+  appendLedger(w.repo, `${verb}: ${targetOf(w)} ${dialog.tool}${dialog.agent ? ` (${dialog.agent} agent)` : ""}` +
+    `${opts.human ? ", approved by the human" : ""}: ${oneLine(dialog.detail, 200)}`);
+  report(w, followTurn(w, window), window.start, opts);
 }
 
 // ---------- handoff ----------
@@ -2904,10 +3012,14 @@ function spawnMergeFixer(key, m, fix) {
   }
 }
 
-function noteInLedger(m, line) {
-  const ledger = path.join(path.dirname(STATE), "orchestrators", `${path.basename(m.repo)}.md`);
+function appendLedger(repo, line) {
+  const ledger = path.join(path.dirname(STATE), "orchestrators", `${path.basename(repo)}.md`);
   fs.mkdirSync(path.dirname(ledger), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(ledger, `- ${new Date().toISOString()} merge: ${line}\n`);
+  fs.appendFileSync(ledger, `- ${new Date().toISOString()} ${line}\n`);
+}
+
+function noteInLedger(m, line) {
+  appendLedger(m.repo, `merge: ${line}`);
   console.log(line);
 }
 
@@ -3130,6 +3242,8 @@ const commands = {
   spawn: () => spawnCmd(pos[0] || die("spawn needs a role or agent name"), pos[1], opts),
   wait: () => waitFor(pos[0] || die("wait needs a worker name"), opts),
   send: () => sendCmd(pos[0] || die("send needs a worker name"), pos[1], opts),
+  approve: () => answerCmd("approve", pos[0] || die("approve needs a worker name"), opts),
+  deny: () => answerCmd("deny", pos[0] || die("deny needs a worker name"), opts),
   autonomy: () => autonomyCmd(opts),
   usage: () => usageReport(!!opts.json),
   mark: () => mark(pos[0], pos[1], opts),

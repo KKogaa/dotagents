@@ -218,6 +218,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
       path.join(rules, "worker-rules.md"));
     script = path.join(dir, "repo", "bin", "fleet-route.mjs");
     fs.copyFileSync(SCRIPT, script);
+    fs.cpSync(path.join(path.dirname(SCRIPT), "lib"), path.join(dir, "repo", "bin", "lib"), { recursive: true });
   }
   const run = (...args) => {
     const r = spawnSync(process.execPath, [script, ...args], { env, encoding: "utf8", cwd: dir });
@@ -850,7 +851,7 @@ test("send maps workmux send's outcome and applies the agy gate check", () => {
   const r = asks.run("send", "a1", "yes, push");
   assert.equal(r.code, 2);
   const send = asks.wmCalls().find((c) => c.args[0] === "send" && !c.args.includes("--help"));
-  assert.deepEqual(send.args.slice(0, 6), ["send", "proj:a1", "--wait", "--until", "done,waiting", "--timeout"]);
+  assert.deepEqual(send.args.slice(0, 6), ["send", "proj:a1", "--wait", "--until", "working,done,waiting", "--timeout"]);
   assert.deepEqual(send.args.slice(-2), ["--", "yes, push"]);
 
   const dialog = setup({ agents: [agent("a1", "agy", "waiting")], sendExit: 3 }, { workers });
@@ -1006,6 +1007,144 @@ test("wait never nudges a worker fleet-route didn't start, since it can't record
 test("send doesn't report done for an agy worker that is waiting on its subagent", () => {
   const r = agyWait(agyScreen("Waiting for the reviewer subagent."), { cmd: ["send", "a1", "go on"] });
   assert.equal(r.code, 5, r.out);
+});
+
+// A Claude Code permission dialog raised by a subagent, captured from Claude Code 2.1.348.
+const permissionPane = (command) => [
+  "✻ Waiting for 1 background agent to finish",
+  "─".repeat(100),
+  " Bash command · from the reviewer agent",
+  " Remove nothing.txt if present",
+  "╌".repeat(100),
+  ` ${command}`,
+  "╌".repeat(100),
+  " This shell -c script runs rm and could not be checked",
+  " Do you want to proceed?",
+  " ❯ 1. Yes",
+  "   2. Yes, and don’t ask again for: sh",
+  "   3. No",
+  " tab to amend · esc to cancel",
+].join("\n");
+
+const BASH_PANE = permissionPane('sh -c "rm -f ./nothing.txt"');
+const SAFE_PANE = [
+  "─".repeat(100),
+  " Create file",
+  " src/new.txt",
+  "╌".repeat(100),
+  "  1 hi",
+  "╌".repeat(100),
+  " Do you want to create new.txt?",
+  " ❯ 1. Yes",
+  "   2. Yes, and switch to accept edits for this session (shift+tab)",
+  "   3. No",
+  " tab to amend · esc to cancel",
+].join("\n");
+const RISKY_PANE = permissionPane("rm -rf /etc/x");
+const WORKING = "✻ Running… (esc to interrupt)";
+
+function dialogSetup(pane, extra = {}) {
+  return setup({ agents: [agent("c1", "claude", "working")], captures: { "proj:c1": pane }, ...extra },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } });
+}
+const sentText = (t) => t.wmCalls().filter((c) => c.args[0] === "send" && !c.args.includes("--help"));
+const keys = (t) => t.tmuxCalls().filter((a) => a[0] === "send-keys");
+
+test("wait reports a Claude Code permission dialog while the worker shows working, also at the timeout", () => {
+  for (const timeout of ["3s", "0s"]) {
+    const r = dialogSetup(BASH_PANE).run("wait", "c1", "--timeout", timeout, "--interval", "1s");
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /raised by its reviewer subagent: Bash command: sh -c "rm -f \.\/nothing\.txt"/);
+    assert.match(r.out, /approve proj:c1 --human [0-9a-f]{8}`/);
+  }
+  assert.match(dialogSetup(SAFE_PANE).run("wait", "c1").out, /relay it to the human; if they approve: `fleet-route approve proj:c1`/);
+});
+
+test("a command is relayed uncut, and one whose top is out of the capture is never approved", () => {
+  const long = `echo ${"a".repeat(900)} && git push --force`;
+  assert.ok(dialogSetup(permissionPane(long)).run("wait", "c1").out.includes(long));
+
+  const t = dialogSetup(RISKY_PANE.split("\n").slice(3).join("\n"));
+  const id = /approve refuses/;
+  assert.match(t.run("wait", "c1").out, id);
+  for (const args of [[], ["--human", "00000000"]]) {
+    const r = t.run("approve", "c1", ...args);
+    assert.equal(r.code, 2);
+    assert.match(r.err, id);
+  }
+  assert.equal(keys(t).length, 0);
+});
+
+test("wait under codemaxxing tells the orchestrator to approve a safe dialog itself", () => {
+  const t = dialogSetup(SAFE_PANE);
+  inPane(t, "%9", { "%9": "1" });
+  assert.match(t.run("wait", "c1").out, /run `fleet-route approve proj:c1`/);
+});
+
+test("send types nothing into an open dialog, and sees one that opens while the worker works", () => {
+  const open = dialogSetup(SAFE_PANE);
+  const r = open.run("send", "c1", "hi");
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /not sent: permission dialog open/);
+  assert.equal(sentText(open).length, 0);
+
+  const later = dialogSetup(WORKING, { afterSend: { captures: { "proj:c1": SAFE_PANE } } });
+  const s = later.run("send", "c1", "hi", "--interval", "1s", "--timeout", "3s");
+  assert.equal(s.code, 2, s.out);
+  assert.match(s.out, /permission dialog open/);
+});
+
+test("approve and deny send nothing without an open dialog", () => {
+  for (const verb of ["approve", "deny"]) {
+    const t = dialogSetup(WORKING);
+    const r = t.run(verb, "c1");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.err, /no Claude Code permission dialog is open; nothing sent/);
+    assert.equal(keys(t).length, 0);
+  }
+});
+
+test("approve needs the human's dialog id outside the worktree, and refuses a stale one", () => {
+  const t = dialogSetup(RISKY_PANE);
+  const refused = t.run("approve", "c1");
+  assert.equal(refused.code, 2);
+  assert.match(refused.err, /not approved, nothing sent/);
+  assert.equal(t.run("approve", "c1", "--human", "00000000").code, 2);
+  assert.equal(keys(t).length, 0);
+});
+
+/** A fake tmux whose keypress closes the dialog and ends the worker's turn. */
+function answerable(t) {
+  fs.writeFileSync(path.join(t.dir, "bin", "tmux"), `#!/usr/bin/env node
+const fs = require("fs");
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_TMUX_LOG, JSON.stringify(a) + "\\n");
+if (a[0] === "send-keys") {
+  const fx = JSON.parse(fs.readFileSync(process.env.FAKE_WM_FIXTURE, "utf8"));
+  fx.agents[0].status = "done";
+  fx.captures["proj:c1"] = "Removed it.";
+  fs.writeFileSync(process.env.FAKE_WM_FIXTURE, JSON.stringify(fx));
+}
+`);
+  return t;
+}
+
+test("approve presses Yes and deny presses No, note it in the ledger, then wait", () => {
+  for (const [verb, key, pane, args] of [["approve", "1", SAFE_PANE, []], ["deny", "3", BASH_PANE, []]]) {
+    const t = answerable(dialogSetup(pane));
+    const r = t.run(verb, "c1", ...args);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /done; read its final report/);
+    assert.deepEqual(keys(t), [["send-keys", "-t", "%1", "-l", key]]);
+    const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+    assert.match(ledger, verb === "approve" ? /approve: proj:c1 Create file: src\/new\.txt/ : /deny: proj:c1 Bash command \(reviewer agent\): /);
+  }
+});
+
+test("a turn a denial interrupted is reported instead of polled as working", () => {
+  const r = dialogSetup("  ⎿  Interrupted · What should Claude do instead?").run("wait", "c1", "--timeout", "3s", "--interval", "1s");
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /turn was interrupted/);
 });
 
 test("handoff saves uncommitted work as a patch, leaves the old worktree alone, and spawns on another harness", () => {
@@ -1748,7 +1887,7 @@ test("workmux check status classifies detail vs capture across wait, send, sync,
   }, { workers });
   assert.equal(sendWithCheck.run("send", "o1", "continue").code, 7);
   const sendCall = sendWithCheck.wmCalls().find((c) => c.args[0] === "send" && !c.args.includes("--help"));
-  assert.equal(sendCall.args[sendCall.args.indexOf("--until") + 1], "done,waiting,check");
+  assert.equal(sendCall.args[sendCall.args.indexOf("--until") + 1], "working,done,waiting,check");
 
   const ho = setup({
     agents: [agent("o1", "opencode", "check", { detail: "Rate limit reached for requests" })],

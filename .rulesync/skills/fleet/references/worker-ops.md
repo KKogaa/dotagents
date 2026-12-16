@@ -25,7 +25,8 @@ Permissions: fleet agy workers start with `--dangerously-skip-permissions` (the 
 nobody is watching; your own agy settings are untouched. Fleet Copilot workers run the
 `copilot-fleet` wrapper (not in this repo; it passes `--allow-all`), so it must be on `PATH` or
 Copilot counts as not installed. If a permission dialog still opens,
-`fleet-route wait` reads it from the pane and exits `2`: relay it, don't answer it.
+`fleet-route wait` reads it from the pane and exits `2`: for Claude Code see [Permission
+dialogs](#permission-dialogs); relay an agy or Copilot one to the human.
 
 These settings do not edit global harness configs, so `dotagents setup` has no global
 compaction setting to offer. `dotagents doctor` reports each configured worker strategy.
@@ -36,11 +37,12 @@ Every orchestrator turn re-reads the whole session, so turns are the cost, not o
 session that polls workers costs far more than the workers themselves.
 
 - Never drive a worker's pane: no `tmux send-keys`, `tmux capture-pane` or keypress-and-look
-  loops, and never click through a worker's permission or trust dialog. When `wait` exits `2`
-  on a permission prompt, tell the human which harness asked for what and fix the standing
-  permissions once (`fleet-route permissions`; Claude Code workers run in auto mode,
-  `copilot-fleet` passes `--allow-all`, OpenCode uses its `external_directory` allow list)
-  instead of answering each prompt.
+  loops, and never click through a trust dialog. A Claude Code permission dialog is answered
+  only with `fleet-route approve` / `deny` ([Permission dialogs](#permission-dialogs)). For
+  other harnesses, or when the same prompt keeps coming back, tell the human which harness
+  asked for what and suggest fixing the standing permissions once (`fleet-route permissions`).
+- When a gate waits on the human (plan, push, a dialog you can't approve), say so in your
+  reply and end the turn. A ledger line alone reaches nobody.
 - One blocking call per check-in: `fleet-route wait <worker> --timeout <T>` with `T` as long
   as your shell tool lets a command run (10m for Claude Code's Bash; up to 30m in Code Mode,
   giving the shell command a matching timeout), or `workmux wait ... --any` for several
@@ -119,10 +121,29 @@ safely independent:
 A worker that asks in plain text still shows done (and agy reports no waiting status), so
 `fleet-route` checks completed output for a final question and reports waiting (2) only for an
 active prompt at the bottom of the pane; a running footer overrides older question text. An
-open permission dialog (agy's "Allow access to this file?", Copilot's "Do you want to allow
-this?") is also waiting (2), even while the status says working. Workmux `check` status is
+open permission dialog (Claude Code's "Do you want to proceed?", a subagent's included, agy's
+"Allow access to this file?", Copilot's "Do you want to allow this?") is also waiting (2), even while the status says working. Workmux `check` status is
 never treated as finished work: its `detail` (or capture) splits transient rate limits (7)
 from quota limits (4).
+
+## Permission dialogs
+
+Claude Code can stop a worker or one of its subagents on a permission dialog even with
+permissions skipped, while workmux still says working. `wait` and `send` exit `2` with the
+command, who raised it, and the command to run next; `send` types nothing into an open dialog.
+
+- `fleet-route approve <worker>` / `deny <worker>` re-read the pane, send nothing unless a
+  dialog is open right now, press `Yes` or `No` (never "don't ask again"), add a ledger line
+  and then wait like `send`. After a deny the worker may sit interrupted: `wait` says so;
+  tell it what to do with `send`.
+- `approve` alone works only for creating or editing a file inside the worker's worktree or
+  `/tmp` (`bin/lib/claude-dialog.mjs`). Every command goes to the human, as do secrets,
+  `.git`, `.claude/`, `.mcp.json`, hook files and a pane showing more than one dialog header.
+  A dialog whose top is out of the capture is never approved: the human opens the window.
+- **Codemaxxing:** when `wait` says it writes a file inside the worktree or `/tmp`, approve
+  it yourself. **Attended:** always relay it, and run `approve` once the human says yes.
+- A dialog the classifier rejects needs `--human <id>` with the id `wait` printed. Use it
+  only after the human has seen that command and said yes; a new dialog gets a new id.
 
 ## Codemaxxing (unattended runs)
 
@@ -136,7 +157,7 @@ Under codemaxxing:
   `workmux add` and add the line `Autonomy: codemaxxing` to its task; the worker then has no
   human gates (`worker-rules.md`).
 - Answer worker gates (plan, push, decisions) with `fleet-route send`, using the worker's
-  recommended option. **Hard stops** go to the human: production data or deploys, real
+  recommended option (permission dialogs: [Permission dialogs](#permission-dialogs)). **Hard stops** go to the human: production data or deploys, real
   messages to real people, secrets, irreversible destructive actions, money, scope beyond the
   approved goal, a denied permission. Non-personal repos never merge.
 - Merge personal PRs yourself, in order (`fleet-route merge`), unless a handoff said otherwise.
