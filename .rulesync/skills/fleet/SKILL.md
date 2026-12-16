@@ -193,9 +193,12 @@ session and no push event from workers. You learn what a worker did by blocking 
   questions, permission dialogs and `check` status: `references/worker-ops.md`. For several workers at once,
   `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.
   Watch all of them with `workmux dashboard` or `workmux sidebar`.
+- **Permission dialogs:** answer a Claude Code one with `fleet-route approve`/`deny <worker>`
+  as `wait` says (`--human <id>` only after the human's yes).
+- **Human gates:** tell the human in your reply and end the turn, not only in the ledger.
 - **Orchestrator token budget:** turns are the cost. One blocking `wait` per check-in, never
-  drive a worker's pane or click its dialogs (tell the human), capture only the final
-  report, one feature per session. Details: `references/worker-ops.md`.
+  drive a worker's pane, capture only the final report, one feature per session. Details:
+  `references/worker-ops.md`.
 - **Autonomy:** run `fleet-route autonomy` at start and before every gate. `codemaxxing`
   means unattended: the human's goal approval covers the whole run, workers get `Autonomy:
   codemaxxing` (spawn/handoff do it), and you answer their gates, merge, fix and escalate
