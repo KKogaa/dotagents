@@ -295,11 +295,11 @@ changes small, root-cause focused, and backed by behavioral tests.
   missing tests. Never copy real phone numbers, document numbers, emails, or real
   lead/user IDs from prompts, tickets, or incident logs into tests, comments, commit
   messages, or PR descriptions — always substitute synthetic fixtures.
-- **Pre-check before `no-comments`:** run
-  `git diff <base>...HEAD -- ':(exclude)*.md' | grep -E '^\+[[:space:]]*(//|/\*|\*|#|<!--)' || true`.
-  Only invoke the `no-comments` skill (`comment-sicko`) when the diff adds non-trivial
-  comments outside Markdown; if 0 comments were added, skip it, and if only 1–2
-  trivial comments were added, delete them yourself before the final checks.
+- **Pre-check before `no-comments`:** `git add -N` any new files, then run
+  `git diff --merge-base <base> -- ':(exclude)*.md' | grep -E '^\+[[:space:]]*(//|/\*|\*|#([^![]|$)|<!--|--([[:space:]]|\[|$)|;+[[:space:]])' || true`.
+  If it finds 1 or more added comment lines outside Markdown, always invoke the
+  `no-comments` skill (`comment-sicko`), however few or minor they look; skip it only
+  at 0.
 - Keep fixes tight: if checks still fail after one focused fix round, stop and ask
   the human (or apply **Attack the premise** rather than guessing). Nits never get a
   round: list them in the PR body.
