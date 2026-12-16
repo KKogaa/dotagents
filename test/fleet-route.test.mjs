@@ -1055,9 +1055,71 @@ test("wait reports a Claude Code permission dialog while the worker shows workin
     const r = dialogSetup(BASH_PANE).run("wait", "c1", "--timeout", timeout, "--interval", "1s");
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, /raised by its reviewer subagent: Bash command: sh -c "rm -f \.\/nothing\.txt"/);
-    assert.match(r.out, /approve proj:c1 --human [0-9a-f]{8}`/);
   }
-  assert.match(dialogSetup(SAFE_PANE).run("wait", "c1").out, /relay it to the human; if they approve: `fleet-route approve proj:c1`/);
+});
+
+const ANSWER_IN_WINDOW = /tell the human that proj:\w+ \([\w-]+\) is at a permission dialog, to answer in that worker's window .*don't ask them its question yourself or offer to answer it/;
+
+test("attended, every permission dialog is left to the worker's window and never asked again", () => {
+  for (const pane of [BASH_PANE, SAFE_PANE]) {
+    const r = dialogSetup(pane).run("wait", "c1");
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, ANSWER_IN_WINDOW);
+    assert.doesNotMatch(r.out, /relay|fleet-route (approve|deny)/);
+    assert.match(r.out, /\(dialog id [0-9a-f]{8}\)/);
+  }
+  const agy = agyWait("Run this command?\n> 1. Yes\n  2. No");
+  assert.equal(agy.code, 2, agy.out);
+  assert.match(agy.out, ANSWER_IN_WINDOW);
+});
+
+test("under codemaxxing a rejected dialog still prints the id to approve it with", () => {
+  const t = dialogSetup(BASH_PANE);
+  inPane(t, "%9", { "%9": "1" });
+  assert.match(t.run("wait", "c1").out, /approve proj:c1 --human [0-9a-f]{8}`/);
+});
+
+/** A worker that asked its push gate, then whatever `answer` did to it in its window. */
+function gated(answer) {
+  const asking = { agents: [agent("c1", "claude", "done")], captures: { "proj:c1": claudeScreen(PUSH_GATE) },
+    afterSend: { captures: { "proj:c1": claudeScreen(SUMMARY) } } };
+  const t = setup(asking, { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } });
+  assert.equal(t.run("wait", "c1", "--any").code, 2);
+  if (answer) t.write({ ...asking, ...answer });
+  return t;
+}
+
+test("send refuses an answer to a question already answered in the worker's window", () => {
+  const moved = {
+    "new turn": { agents: [agent("c1", "claude", "done", { updated_ts: ts(-1e3) })] },
+    "working": { agents: [agent("c1", "claude", "working")], captures: { "proj:c1": WORKING } },
+    "different question": { captures: { "proj:c1": claudeScreen("Do you approve this plan?") } },
+  };
+  for (const [name, answer] of Object.entries(moved)) {
+    const t = gated(answer);
+    const r = t.run("send", "c1", "yes, push");
+    assert.equal(r.code, 2, `${name}: ${r.out}`);
+    assert.match(r.out, /not sent: .*already answered in its window; read `workmux capture proj:c1`/);
+    assert.equal(sentText(t).length, 0, name);
+    assert.equal(t.run("send", "c1", "yes, push").code, 2, "asking again doesn't get through");
+    t.run("send", "c1", "yes, push", "--force", "--timeout", "1s");
+    assert.equal(sentText(t).length, 1, name);
+  }
+});
+
+test("send answers a gate that is still open, then forgets it", () => {
+  const t = gated();
+  assert.ok(t.state().workers["proj:c1"].gate);
+  const r = t.run("send", "c1", "yes, push");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(sentText(t).length, 1);
+  assert.equal(t.state().workers["proj:c1"].gate, undefined);
+});
+
+test("a wait that finds the worker done forgets its gate, so a new instruction goes through", () => {
+  const t = gated({ agents: [agent("c1", "claude", "done", { updated_ts: ts(-1e3) })], captures: { "proj:c1": claudeScreen(SUMMARY) } });
+  assert.equal(t.run("wait", "c1", "--any").code, 0);
+  assert.equal(t.run("send", "c1", "one more thing").code, 0);
 });
 
 test("a command is relayed uncut, and one whose top is out of the capture is never approved", () => {
@@ -1065,6 +1127,7 @@ test("a command is relayed uncut, and one whose top is out of the capture is nev
   assert.ok(dialogSetup(permissionPane(long)).run("wait", "c1").out.includes(long));
 
   const t = dialogSetup(RISKY_PANE.split("\n").slice(3).join("\n"));
+  inPane(t, "%9", { "%9": "1" });
   const id = /approve refuses/;
   assert.match(t.run("wait", "c1").out, id);
   for (const args of [[], ["--human", "00000000"]]) {

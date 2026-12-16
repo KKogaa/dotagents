@@ -25,8 +25,8 @@ Permissions: fleet agy workers start with `--dangerously-skip-permissions` (the 
 nobody is watching; your own agy settings are untouched. Fleet Copilot workers run the
 `copilot-fleet` wrapper (not in this repo; it passes `--allow-all`), so it must be on `PATH` or
 Copilot counts as not installed. If a permission dialog still opens,
-`fleet-route wait` reads it from the pane and exits `2`: for Claude Code see [Permission
-dialogs](#permission-dialogs); relay an agy or Copilot one to the human.
+`fleet-route wait` reads it from the pane and exits `2`: see [Permission
+dialogs](#permission-dialogs).
 
 These settings do not edit global harness configs, so `dotagents setup` has no global
 compaction setting to offer. `dotagents doctor` reports each configured worker strategy.
@@ -37,12 +37,15 @@ Every orchestrator turn re-reads the whole session, so turns are the cost, not o
 session that polls workers costs far more than the workers themselves.
 
 - Never drive a worker's pane: no `tmux send-keys`, `tmux capture-pane` or keypress-and-look
-  loops, and never click through a trust dialog. A Claude Code permission dialog is answered
-  only with `fleet-route approve` / `deny` ([Permission dialogs](#permission-dialogs)). For
-  other harnesses, or when the same prompt keeps coming back, tell the human which harness
-  asked for what and suggest fixing the standing permissions once (`fleet-route permissions`).
-- When a gate waits on the human (plan, push, a dialog you can't approve), say so in your
-  reply and end the turn. A ledger line alone reaches nobody.
+  loops, and never click through a trust dialog.
+- One owner per gate, so the human is asked once and two answers can't conflict. A permission
+  or trust dialog belongs to the worker's window: tell the human which worker and harness is at
+  one and to answer it there, without asking its question yourself
+  ([Permission dialogs](#permission-dialogs)); when the same prompt keeps coming back, suggest
+  fixing the standing permissions once (`fleet-route permissions`). A plain-text gate (plan,
+  push, a decision) belongs to you: ask it, then `fleet-route send` the answer.
+- When a gate waits on the human, say so in your reply and end the turn. A ledger line alone
+  reaches nobody.
 - One blocking call per check-in: `fleet-route wait <worker> --timeout <T>` with `T` as long
   as your shell tool lets a command run (10m for Claude Code's Bash; up to 30m in Code Mode,
   giving the shell command a matching timeout), or `workmux wait ... --any` for several
@@ -126,11 +129,21 @@ open permission dialog (Claude Code's "Do you want to proceed?", a subagent's in
 never treated as finished work: its `detail` (or capture) splits transient rate limits (7)
 from quota limits (4).
 
+`wait` and `send` record a plain-text question they report on the worker (turn time and a hash
+of the question line). `send` then exits `2` and sends nothing if the worker took a new turn,
+is working or asks something else: the human answered in its window. Read
+`workmux capture <worker>`, and run `wait` if it asks something new; `--force` sends anyway.
+Workers `fleet-route` didn't start have no record, so no such check.
+
 ## Permission dialogs
 
 Claude Code can stop a worker or one of its subagents on a permission dialog even with
 permissions skipped, while workmux still says working. `wait` and `send` exit `2` with the
-command, who raised it, and the command to run next; `send` types nothing into an open dialog.
+command, who raised it, and what to do next; `send` types nothing into an open dialog.
+**Attended,** the dialog is answered in the worker's window (`workmux dashboard`), agy and
+Copilot ones included: tell the human where, and don't ask its question or offer to answer.
+`approve` / `deny` below are for codemaxxing, or when the human asks you to answer one (with
+`--human` and the dialog id `wait` printed, where the classifier rejects it).
 
 - `fleet-route approve <worker>` / `deny <worker>` re-read the pane, send nothing unless a
   dialog is open right now, press `Yes` or `No` (never "don't ask again"), add a ledger line
@@ -141,7 +154,7 @@ command, who raised it, and the command to run next; `send` types nothing into a
   `.git`, `.claude/`, `.mcp.json`, hook files and a pane showing more than one dialog header.
   A dialog whose top is out of the capture is never approved: the human opens the window.
 - **Codemaxxing:** when `wait` says it writes a file inside the worktree or `/tmp`, approve
-  it yourself. **Attended:** always relay it, and run `approve` once the human says yes.
+  it yourself.
 - A dialog the classifier rejects needs `--human <id>` with the id `wait` printed. Use it
   only after the human has seen that command and said yes; a new dialog gets a new id.
 

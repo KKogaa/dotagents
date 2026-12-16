@@ -186,15 +186,16 @@ session and no push event from workers. You learn what a worker did by blocking 
 - **Waiting and talking to a worker:** `fleet-route wait <worker> [--timeout 10m]` blocks
   until its turn ends; `fleet-route send <worker> "<text>"` (or `--file`) sends the human's
   answer and waits for the next turn. Exit codes: 0 done (read its output with
-  `workmux capture <worker> -n 60` before acting; raise `-n` only when the report is cut), 2 waiting for the human (relay the question;
-  never answer a plan or approval gate on their behalf; under codemaxxing answer it yourself, see Autonomy), 4 usage limit, 5 timeout,
+  `workmux capture <worker> -n 60` before acting; raise `-n` only when the report is cut), 2 waiting for the human (relay a plain-text
+  question, never answer it for them; for a permission dialog see below; under codemaxxing answer
+  it yourself, see Autonomy), 4 usage limit, 5 timeout,
   6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s] [--max-retries 5]`
-  backs off, sends `"Continue where you left off."`, and keeps waiting). How `wait` detects
+  backs off, resends, keeps waiting). How `wait` detects
   questions, permission dialogs and `check` status: `references/worker-ops.md`. For several workers at once,
   `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.
   Watch all of them with `workmux dashboard` or `workmux sidebar`.
-- **Permission dialogs:** answer a Claude Code one with `fleet-route approve`/`deny <worker>`
-  as `wait` says (`--human <id>` only after the human's yes).
+- **Permission dialogs:** attended, say which worker is at one; the human answers in its window,
+  so don't ask or offer to. Codemaxxing: `approve`/`deny` as `wait` says.
 - **Human gates:** tell the human in your reply and end the turn, not only in the ledger.
 - **Orchestrator token budget:** turns are the cost. One blocking `wait` per check-in, never
   drive a worker's pane, capture only the final report, one feature per session. Details:
