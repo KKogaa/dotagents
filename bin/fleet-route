@@ -3269,7 +3269,6 @@ function foremanDecision(input, context) {
   return { action: "idle", reason: "backlog empty" };
 }
 
-/** One entry per dispatch, so a gate reported on every cycle stays one attempt. */
 function foremanAttemptLog(input, outcomes, dispatchedAt) {
   const log = { ...input.policy_state?.attempt_log };
   for (const { item, result, detail } of outcomes) {
@@ -3301,8 +3300,7 @@ function parkComment(item, { gh, attempts, log }) {
   ].join("\n");
 }
 
-/** Reflects one parked item on its issue. `spent` holds the comments of parks the owner already lifted. */
-function reflectParked(item, { spent, ...context }) {
+function reflectParked(item, { liftedParkComments, ...context }) {
   const [, slug, number] = item.match(ITEM_RE);
   if (!isPersonalSlug(slug)) return { error: `${item} not labelled: not a ${PERSONAL_OWNER} repo` };
   const call = (...args) => ghCall(context.gh, ["issue", ...args, "-R", slug], slug);
@@ -3311,7 +3309,7 @@ function reflectParked(item, { spent, ...context }) {
   if (!view.ok) return failed("read", view);
   const { labels, comments } = JSON.parse(view.out);
   const labelled = labels.some((l) => l.name.toLowerCase() === PARK_LABEL);
-  const mine = comments.filter((c) => c.viewerDidAuthor && c.body.startsWith(PARK_MARKER) && !spent.includes(c.url));
+  const mine = comments.filter((c) => c.viewerDidAuthor && c.body.startsWith(PARK_MARKER) && !liftedParkComments.includes(c.url));
   if (mine.length) return labelled ? {} : { unpark: mine.map((c) => c.url) };
   if (!labelled) {
     const added = call("edit", number, "--add-label", PARK_LABEL);
@@ -3333,7 +3331,7 @@ function foremanParked(input, { gh, outcomes, dispatchedAt }) {
   const unpark = [];
   const errors = [];
   for (const item of parked) {
-    const res = reflectParked(item, { gh, log, attempts: input.attempts || {}, spent: spent[item] || [] });
+    const res = reflectParked(item, { gh, log, attempts: input.attempts || {}, liftedParkComments: spent[item] || [] });
     if (res.error) errors.push(res.error);
     if (!res.unpark) continue;
     unpark.push(item);

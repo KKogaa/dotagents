@@ -2942,3 +2942,12 @@ test("foreman-cycle never writes to a parked item outside the owner's repos", ()
   assert.match(loop.first.answer.reason, /acme\/proj#6 not labelled/);
   assert.deepEqual(loop.writes(), []);
 });
+
+test("foreman-cycle logs one attempt per dispatch for a gate reported on every cycle", () => {
+  const first = foreman("outcomes", { gh: { prs: [loopPr(9, "OPEN")] } });
+  const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/foreman/outcomes.json", import.meta.url), "utf8"));
+  const stdin = { ...fixture, repo: first.repo, policy_state: first.answer.policy_state };
+  const second = JSON.parse(first.t.feed(JSON.stringify(stdin), "foreman-cycle").out);
+  assert.deepEqual(second.outcomes.map((o) => o.result), ["gated"]);
+  assert.equal(Object.keys(second.policy_state.attempt_log["KKogaa/proj#6"]).length, 1);
+});
