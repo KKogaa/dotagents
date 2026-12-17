@@ -147,7 +147,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { INTERRUPTED, classifyDialog, claudeDialog } from "./lib/claude-dialog.mjs";
+import {
+  GATE, UI_LINE, aboveInputBox, asksHuman, awaitsSubagent, classifyDialog, interrupted, isRunningFooter,
+  openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+} from "./lib/panes.mjs";
+import * as workmux from "./lib/workmux.mjs";
+import { shq } from "./lib/workmux.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, "fleet-models.json"), "utf8"));
@@ -521,7 +526,7 @@ function addWorkerKeys(counts, w) {
 
 function liveWorkerCounts(state) {
   const workers = Object.values(state.workers || {});
-  const agents = liveAgents();
+  const agents = workmux.status();
   const counts = {};
   if (agents) {
     for (const w of workers) {
@@ -844,27 +849,6 @@ function pick(target, opts) {
   die(`no harness available for ${role}`, 3);
 }
 
-// ---------- workmux ----------
-
-const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`);
-
-/** Runs workmux; { code, out, err }. */
-function workmux(args, { cwd, timeout = WORKMUX.command_timeout_seconds * 1000 } = {}) {
-  const r = spawnSync("workmux", args, { cwd, encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
-  return { code: r.error ? null : r.status, out: r.stdout || "", err: r.stderr || "", error: r.error };
-}
-
-/** Live agents in this tmux server (`workmux status --json --all`), or null when unreadable. */
-function liveAgents() {
-  const r = workmux(["status", "--json", "--all"]);
-  if (r.code !== 0) return null;
-  try {
-    return JSON.parse(r.out).agents || [];
-  } catch {
-    return null;
-  }
-}
-
 // The harness a workmux agent kind belongs to: its CLI command in fleet-models.json, or the
 // harness name, which workmux reports when the command is a wrapper (copilot-fleet).
 const KIND_HARNESS = Object.fromEntries(Object.entries(CONFIG.harnesses).flatMap(([h, c]) => [[h, h], [c.command, h]]));
@@ -1014,105 +998,7 @@ function reserveChoice(target, skip) {
   }
 }
 
-/** The last lines of a worker's terminal, or null when its pane is gone. */
-function capture(w, lines = WORKMUX.capture_lines) {
-  const r = workmux(["capture", targetOf(w), "-n", String(lines)]);
-  return r.code === 0 ? r.out : null;
-}
-
-const GATE = (WORKMUX.gate_patterns || []).map((p) => new RegExp(p, "i"));
-const UI_LINE = (WORKMUX.ignore_lines || []).map((p) => new RegExp(p, "i"));
-const INPUT_BOX = WORKMUX.input_box
-  ? { rule: new RegExp(WORKMUX.input_box.rule), prompt: new RegExp(WORKMUX.input_box.prompt) }
-  : null;
-
-/**
- * The lines above the harness's input box (a rule line followed by its prompt line). What
- * sits in the box and under it isn't the worker's: Claude Code shows suggested replies there.
- */
-function aboveInputBox(lines) {
-  if (!INPUT_BOX) return lines;
-  const top = lines.findLastIndex((l, i) => INPUT_BOX.rule.test(l) && INPUT_BOX.prompt.test(lines[i + 1] ?? ""));
-  return top < 0 ? lines : lines.slice(0, top);
-}
-
-/** The last lines the worker itself wrote: no input box, UI chrome or echoed answers. */
-function outputTail(text) {
-  return aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
-    .filter((l) => l && !UI_LINE.some((re) => re.test(l)) &&
-      !/^(?:●\s*Asked user\b|└\s*)/i.test(l)).slice(-WORKMUX.gate_lines);
-}
-
-const SUBAGENT_WAIT = (WORKMUX.subagent_wait?.patterns || []).map((p) => new RegExp(p, "i"));
-
-/** Whether the output ends by saying the worker waits on a subagent it started. */
-function awaitsSubagent(text) {
-  const last = outputTail(text).join(" ").split(/(?<=[.!?])\s+/).at(-1) || "";
-  return SUBAGENT_WAIT.some((re) => re.test(last));
-}
-
-/**
- * Whether the end of a worker's output asks the human something (a plan approval, the
- * push gate, a question). A question in plain text ends the turn as "done" (agy also has no
- * waiting status), so every "done" is checked with this. Text is matched, never stored or
- * printed.
- */
-function asksHuman(text) {
-  const last = outputTail(text).at(-1) || "";
-  return /\?\s*$/.test(last) && GATE.some((re) => re.test(last));
-}
-
-function isRunningFooter(text) {
-  const tail = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-5);
-  return tail.some((l) => /(?:[✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)\b.*(?:ctrl\+c interrupt|esc to interrupt)/i.test(l) ||
-    /^(?:[✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)$/i.test(l));
-}
-
-/**
- * agy's permission dialogs ("File access … Allow access to this file?" over numbered
- * options) have no "enter to select" hint. Open only while its options end the pane.
- */
-function openAgyDialog(text) {
-  const lines = String(text || "").split("\n").map((l) => l.replace(/^[\s│┃|]+|[\s│┃|]+$/g, ""))
-    .filter((l) => l && !/^[─━╭╰╮╯]+$/.test(l));
-  const question = lines.findLastIndex((l) =>
-    /^(?:allow access to this (?:file|url)|allow calling this tool|run this command)\?$/i.test(l));
-  if (question < 0) return false;
-  const options = lines.slice(question + 1);
-  const last = options.findLastIndex((l) => /^(?:[>❯]\s*)?\d+[.)]\s+\S/.test(l));
-  return options.some((l) => /^[>❯]\s*\d+[.)]\s+(?:yes|no|allow|deny)\b/i.test(l)) &&
-    options.length - 1 - last <= 3 && !options.some((l) => /for shortcuts/i.test(l));
-}
-
-// Copilot's ask_user form: an open prompt, but the question is the orchestrator's to relay.
-const QUESTION_FORM = /copilot needs information/i;
-const PERMISSION_DIALOG = /do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i;
-
-function permissionDialog(text) {
-  const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
-    .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
-  return tail.some((l) => PERMISSION_DIALOG.test(l));
-}
-
-const openClaudeDialog = (text, harness) => (harness === "claude-code" ? claudeDialog(text) : null);
-
-/** A denied dialog ends the turn without a status report, so it still shows working. */
-function interrupted(text, harness) {
-  return harness === "claude-code" && outputTail(text).slice(-3).some((l) => INTERRUPTED.test(l));
-}
-
-function openHumanPrompt(text, harness) {
-  if (openClaudeDialog(text, harness) || interrupted(text, harness)) return true;
-  if (isRunningFooter(text)) return false;
-  if (harness === "agy" && openAgyDialog(text)) return true;
-  const tail = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
-    .filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-WORKMUX.gate_lines);
-  const dialog = tail.some((l) => PERMISSION_DIALOG.test(l) || QUESTION_FORM.test(l));
-  const prompt = tail.some((l) => GATE.some((re) => re.test(l)));
-  const interactive = tail.some((l) => /\benter\b.*\b(?:accept|select|choose|confirm)\b|\b(?:y\/n|yes\/no)\b/i.test(l));
-  const choices = tail.some((l) => /^(?:[>❯●•*]\s*)?(?:\d+[.)]\s*)?(?:allow|deny|yes|no|once|always|approve|cancel|skip|continue)\b/i.test(l));
-  return interactive && (dialog || (prompt && choices));
-}
+const capture = (w, lines = WORKMUX.capture_lines) => workmux.capture(targetOf(w), lines);
 
 function readWorkers() {
   return readState().workers || {};
@@ -1127,7 +1013,7 @@ function resolveWorker(sel) {
   const known = Object.values(readWorkers()).filter((w) => w.name === name && (!project || w.project === project));
   if (known.length > 1) die(`worker "${sel}" is ambiguous; use one of: ${known.map(targetOf).join(", ")}`);
   if (known.length) return known[0];
-  const live = (liveAgents() || []).filter((a) => a.worktree === name && (!project || a.project === project));
+  const live = (workmux.status() || []).filter((a) => a.worktree === name && (!project || a.project === project));
   if (live.length > 1) die(`worker "${sel}" is ambiguous; use project:name`);
   if (!live.length) die(`no worker "${sel}" (not started by fleet-route and no live workmux agent)`);
   const a = live[0];
@@ -1370,7 +1256,7 @@ function recordFinding(w, f) {
 }
 
 function sync({ dryRun = false, quiet = false, json = false } = {}) {
-  const agents = liveAgents();
+  const agents = workmux.status();
   const result = { ok: !!agents, changes: [], suspected: [], scanned: 0 };
   if (!agents && !quiet) console.error("fleet-route: could not read workmux status; using agy logs only");
   const known = readWorkers();
@@ -1557,37 +1443,8 @@ function setTrust(harness, dir, trust) {
   return true;
 }
 
-let addHelp;
-
-function workmuxAddHelp() {
-  addHelp ??= workmux(["add", "--help"]).out;
-  return addHelp;
-}
-
-/** Whether this workmux's `add` takes --label (older ones don't); checked once per run. */
-function supportsLabel() {
-  return /--label\b/.test(workmuxAddHelp());
-}
-
-/** Whether this workmux's `add` takes --meta (older ones don't); checked once per run. */
-function supportsMeta() {
-  return /--meta\b/.test(workmuxAddHelp());
-}
-
-/**
- * "codemaxxing" when the caller's own pane's window carries the workmux orchestrator's
- * codemaxxing option (no look at other windows), else "attended".
- */
-function currentAutonomy() {
-  const pane = process.env.TMUX_PANE;
-  if (!pane) return "attended";
-  const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, "@workmux_orchestrator_codemaxxing"],
-    { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
-  return r.status === 0 && r.stdout.trim() === "1" ? "codemaxxing" : "attended";
-}
-
 function autonomyCmd(opts) {
-  const autonomy = currentAutonomy();
+  const autonomy = workmux.orchestratorAutonomy(process.env.TMUX_PANE);
   console.log(opts.json ? JSON.stringify({ autonomy }) : autonomy);
 }
 
@@ -1609,7 +1466,7 @@ function workerMetadata(agent, choice) {
 
 /** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
 function plannedWorktree(args, repo) {
-  const r = workmux([...args, "--dry-run"], { cwd: repo, timeout: WORKMUX.dry_run_timeout_seconds * 1000 });
+  const r = workmux.add(args, { cwd: repo, dryRun: true });
   const line = r.code === 0 ? r.out.split("\n").find((l) => l.startsWith("Worktree:")) : null;
   if (!line) throw new FleetError(`workmux add --dry-run failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no worktree in its plan"}`);
   return line.slice("Worktree:".length).trim();
@@ -1642,21 +1499,21 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const stripped = taskText.replace(/^[ \t]*Autonomy:[ \t]*codemaxxing[ \t]*$/gim, "").trim();
   const taskBody = autonomy === "codemaxxing" ? `${AUTONOMY_LINE}\n${stripped}` : stripped;
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${taskBody}\n`, { mode: 0o600 });
-  const args = ["add", localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
+  const args = [localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
-    ...(supportsLabel() ? ["--label", workerLabel(agent, choice)] : []),
-    ...(supportsMeta() ? workerMetadata(agent, choice) : []),
+    ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice)] : []),
+    ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice) : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
   const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
-  const r = workmux(args, { cwd: repo, timeout: WORKMUX.add_timeout_seconds * 1000 });
+  const r = workmux.add(args, { cwd: repo });
   if (r.code !== 0) {
     if (trusted) setTrust(choice.harness, trustDir, false);
     releaseSpawnReservation(reservation);
     throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
   }
   const worker = {
-    name, project, repo, path: workmux(["path", name], { cwd: repo }).out.trim() || null, branch: localBranch,
+    name, project, repo, path: workmux.path(name, { cwd: repo }), branch: localBranch,
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
@@ -1705,7 +1562,7 @@ function spawnCmd(target, branch, opts) {
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
-      autonomy: opts.codemaxxing || currentAutonomy() === "codemaxxing" ? "codemaxxing" : undefined });
+      autonomy: opts.codemaxxing || workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing" ? "codemaxxing" : undefined });
   } catch (e) {
     if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
@@ -1731,15 +1588,9 @@ function sleep(ms) {
 
 const handoffHint = (w) => `hand off with \`fleet-route handoff ${targetOf(w)}\``;
 
-let checkStatusSupported;
-function supportsCheckStatus() {
-  checkStatusSupported ??= /\bcheck\b/.test(workmux(["send", "--help"]).out);
-  return checkStatusSupported;
-}
-
 /** Under codemaxxing the orchestrator answers worker gates itself instead of relaying them. */
 function codemaxxingHint() {
-  return currentAutonomy() === "codemaxxing"
+  return workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing"
     ? "; codemaxxing: don't relay it, answer it with `fleet-route send` unless it is a hard stop (see fleet worker-ops)"
     : "";
 }
@@ -1776,7 +1627,7 @@ function recordGate(w, gate) {
 /** Whether the question recorded for this worker has been answered some other way. */
 function gateAnswered(w, text) {
   const gate = readWorkers()[targetOf(w)]?.gate;
-  const agent = gate && agentFor(w, liveAgents());
+  const agent = gate && agentFor(w, workmux.status());
   if (!agent) return false;
   return agentAt(agent) !== gate.turn || questionHash(text) !== gate.question || isRunningFooter(text) ||
     (agent.status === "working" && !openHumanPrompt(text, w.harness));
@@ -1794,7 +1645,7 @@ function dialogResult(w, dialog) {
   const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
   const deny = `\`fleet-route deny ${sel}\``;
   let next = `${windowOwned(w)} (dialog id ${dialog.id})`;
-  if (currentAutonomy() === "codemaxxing") {
+  if (workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing") {
     if (dialog.unreadable) next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
     else if (safe) next = `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`;
     else next = `relay it to the human (${reason}); if they approve: \`fleet-route approve ${sel} --human ${dialog.id}\`, else ${deny}`;
@@ -1870,7 +1721,7 @@ function pruneAfterWait(w, res, firstTurn) {
 
 function report(w, { outcome, code, cleanup, lastOutput, gate }, start, opts, retries = 0) {
   if (gate !== undefined) recordGate(w, gate);
-  const agent = agentFor(w, liveAgents());
+  const agent = agentFor(w, workmux.status());
   const r = {
     worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
     waitedSeconds: Math.round((Date.now() - start) / 1000),
@@ -1901,7 +1752,7 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
   let agent = null;
   for (let i = 0; i < polls; i++) {
     if (i) sleep(interval);
-    const agents = liveAgents();
+    const agents = workmux.status();
     if (!agents) {
       if (statusReadRetries++ >= WORKMUX.status_read_max_retries) {
         return { outcome: `could not read workmux status after ${WORKMUX.status_read_max_retries} retries`, code: 1, agent: null };
@@ -1969,7 +1820,7 @@ function nudgeStalledSubagentWait(w, agent) {
 function sendContinue(w, prompt = RETRY_PROMPT) {
   const dialog = openClaudeDialog(capture(w), w.harness);
   if (dialog) return dialogResult(w, dialog);
-  const r = workmux(["send", targetOf(w), "--", prompt]);
+  const r = workmux.send(targetOf(w), prompt);
   if (r.code === 0) return null;
   if (r.code === 3) {
     return { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
@@ -2030,7 +1881,7 @@ function followTurn(w, { start, timeout, interval }) {
 }
 
 function sent(w, window) {
-  const agent = agentFor(w, liveAgents());
+  const agent = agentFor(w, workmux.status());
   return agent?.status === "working" ? followTurn(w, window) : settle(w, agent);
 }
 
@@ -2043,7 +1894,7 @@ const SEND_EXITS = {
   },
   5: (w) => settle(w, null),
   7: (w) => settle(w, null),
-  124: (w) => timedOut(w, agentFor(w, liveAgents())),
+  124: (w) => timedOut(w, agentFor(w, workmux.status())),
 };
 
 function sendCmd(sel, text, opts) {
@@ -2060,9 +1911,8 @@ function sendCmd(sel, text, opts) {
     report(w, { outcome: `not sent: the question you are answering was already answered in its window; read \`workmux capture ${targetOf(w)}\`, and if it asks something now run \`fleet-route wait ${targetOf(w)}\` (--force sends anyway)`, code: 2 }, window.start, opts);
   }
   const secs = Math.round(window.timeout / 1000);
-  const until = supportsCheckStatus() ? "working,done,waiting,check" : "working,done,waiting";
-  const r = workmux(["send", targetOf(w), "--wait", "--until", until, "--timeout", String(secs),
-    ...(opts.file ? ["--file", opts.file] : ["--", text])], { timeout: (secs + 60) * 1000 });
+  const until = workmux.sendSupports("check") ? "working,done,waiting,check" : "working,done,waiting";
+  const r = workmux.send(targetOf(w), text, { wait: true, until, timeoutSeconds: secs, file: opts.file });
   if (r.code === 0 || r.code === 124) recordGate(w, null);
   const handle = SEND_EXITS[r.code];
   report(w, handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, window.start, opts);
@@ -2082,7 +1932,7 @@ function dialogClosed(w, id) {
 function answerCmd(verb, sel, opts) {
   const w = resolveWorker(sel);
   const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
-  const agent = agentFor(w, liveAgents());
+  const agent = agentFor(w, workmux.status());
   const dialog = agent ? openClaudeDialog(capture(w), w.harness) : null;
   if (!dialog) die(`${targetOf(w)}: no Claude Code permission dialog is open; nothing sent`);
   if (verb === "approve" && dialog.unreadable) {
@@ -2233,7 +2083,7 @@ function handoffSkip(harness, fromModel) {
 function planHandoff(sel, opts) {
   const w = resolveWorker(sel);
   if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
-  const agent = agentFor(w, liveAgents());
+  const agent = agentFor(w, workmux.status());
   if (agent?.status === "working") {
     throw new FleetError(`worker ${targetOf(w)} is still working; wait for its turn to end (\`fleet-route wait ${targetOf(w)}\`) before handing off`);
   }
@@ -2518,14 +2368,13 @@ const worktreeState = (worktree) =>
   spawnSync("sh", ["-c", worktreeStateCommand(worktree)], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
 
 function schedulePrune(w, log, checked) {
-  const bin = spawnSync("sh", ["-c", "command -v workmux"], { encoding: "utf8" }).stdout.trim() || "workmux";
   const script = [
     "sleep 60", `[ -d ${shq(w.path)} ] || exit 0`, "umask 077",
-    `${shq(bin)} capture ${shq(targetOf(w))} -n 200 > ${shq(log)} 2>&1`,
+    `${workmux.captureShell(targetOf(w), 200)} > ${shq(log)} 2>&1`,
     // anything written since the checks passed would be lost without a patch: keep the worker
     `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
     // run-shell shows any output in view mode over the user's pane: log it and show a short status message instead
-    `{ cd ${shq(w.repo)} && ${shq(bin)} remove --force --keep-branch ${shq(w.name)}; } >> ${shq(log)} 2>&1 && ` +
+    `{ cd ${shq(w.repo)} && ${workmux.removeShell(w.name)}; } >> ${shq(log)} 2>&1 && ` +
       `tmux display-message -d 4000 ${shq(`fleet: removed worktree ${w.name}`)} || ` +
       `tmux display-message -d 4000 ${shq(`fleet: could not remove ${w.name}, see ${log}`)}`,
   ].join("; ");
@@ -2559,7 +2408,7 @@ function runCleanup(opts, only = null) {
   const now = Date.now();
   const dateStamp = new Date(now).toISOString().slice(0, 10).replace(/-/g, "");
   const handoffDir = path.join(path.dirname(STATE), "handoffs");
-  const agents = liveAgents();
+  const agents = workmux.status();
   if (!agents) return null;
   const onlyRepo = opts.repo ? gitTry(opts.repo, ["rev-parse", "--show-toplevel"])?.trim() || die(`${opts.repo} is not a git repo`) : null;
   const workers = Object.values(readWorkers()).filter((w) => !onlyRepo || w.repo === onlyRepo);
@@ -2761,7 +2610,7 @@ function runCleanup(opts, only = null) {
           skipped.push({ worker: target, reasons: ["tmux run-shell failed"] });
         }
       } else {
-        const kr = workmux(["remove", w.name, "--force", "--keep-branch"], { cwd: w.repo });
+        const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
           item.action = "killed";
           killed.push(target);
@@ -2814,13 +2663,8 @@ function printCleanup(summary, opts) {
 
 /** Whether the worker's tmux window is still open (`workmux list --json` in its repo). */
 function workerWindowOpen(w) {
-  const r = workmux(["list", "--json", w.name], { cwd: w.repo });
-  if (r.code !== 0) return true;
-  try {
-    return JSON.parse(r.out).some((x) => x.handle === w.name && x.is_open);
-  } catch {
-    return true;
-  }
+  const listed = workmux.list({ cwd: w.repo, name: w.name });
+  return !Array.isArray(listed) || listed.some((x) => x.handle === w.name && x.is_open);
 }
 
 const MERGE = { grace_seconds: 90, admin_grace_seconds: 30, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, max_fix_attempts: 2, ...(CONFIG.merge || {}) };
@@ -3015,7 +2859,7 @@ function merge(sel, opts) {
   fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
   const log = path.join(handoffDir, `merge-${slug.replace("/", "-")}-${number}.log`);
   const token = `${Date.now()}-${process.pid}`;
-  const autonomy = worker?.autonomy === "codemaxxing" || currentAutonomy() === "codemaxxing" ? "codemaxxing" : "attended";
+  const autonomy = worker?.autonomy === "codemaxxing" || workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing" ? "codemaxxing" : "attended";
   updateMerge(key, { slug, pr: number, head: pr.headRefOid, repo, worker: worker ? targetOf(worker) : null, autonomy,
     mode, token, log, pid: null, status: "armed", note: null, armedAt: new Date().toISOString() });
   const how = mode === "auto" ? "auto-merge armed" : "watcher armed";
@@ -3031,9 +2875,9 @@ function reportUnmerged(gh, m, why) {
   if (m.mode === "auto") ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--disable-auto"], m.slug);
   const fix = `PR #${m.pr} (${m.slug}) was not merged: ${why}.`;
   const w = m.worker ? readWorkers()[m.worker] : null;
-  const alive = w && !w.pruned && fs.existsSync(w.path) && agentFor(w, liveAgents());
-  const sent = alive && workmux(["send", m.worker, "--",
-    `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-route merge ${m.pr}.`]).code === 0;
+  const alive = w && !w.pruned && fs.existsSync(w.path) && agentFor(w, workmux.status());
+  const sent = alive && workmux.send(m.worker,
+    `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-route merge ${m.pr}.`).code === 0;
   const next = sent ? `Sent to ${m.worker}.` :
     `Resume with: fleet-route spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
   const key = mergeKey(m.slug, m.pr);
@@ -3348,7 +3192,7 @@ function itemOutcome(item, { input, dispatchedAt, prsOf, agents }) {
 
 function foremanOutcomes(input, gh, dispatchedAt) {
   if (!input.in_flight.length) return [];
-  const agents = liveAgents() || die("could not read workmux status");
+  const agents = workmux.status() || die("could not read workmux status");
   const cache = new Map();
   const prsOf = (slug) => {
     if (!cache.has(slug)) {

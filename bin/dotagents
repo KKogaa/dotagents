@@ -15,6 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as workmux from "./lib/workmux.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MANIFEST = path.join(ROOT, "external-agents.json");
@@ -266,32 +267,7 @@ function onPath(cmd) {
   return spawnSync("sh", ["-c", 'command -v "$1"', "sh", cmd], { encoding: "utf8" }).stdout.trim();
 }
 
-/**
- * Whether workmux's status hooks are installed, per harness CLI: the files `workmux setup
- * --hooks` writes. Without them workmux reports no status for that harness's workers.
- */
-function workmuxHooks() {
-  const home = os.homedir();
-  const cfg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
-  const mentions = (file, text) => {
-    try {
-      return fs.readFileSync(file, "utf8").includes(text);
-    } catch {
-      return false;
-    }
-  };
-  return {
-    claude: mentions(path.join(home, ".claude", "settings.json"), "workmux")
-      || mentions(path.join(home, ".claude", "plugins", "installed_plugins.json"), "workmux-status"),
-    agy: mentions(path.join(home, ".gemini", "config", "hooks.json"), "workmux"),
-    copilot: fs.existsSync(path.join(process.env.COPILOT_HOME || path.join(home, ".copilot"), "hooks", "workmux-status.json")),
-    opencode: ["plugins/workmux-status.ts", "plugins/workmux-status", "plugin/workmux-status.ts"]
-      .some((p) => fs.existsSync(path.join(cfg, "opencode", p))),
-  };
-}
-
-function version(cmd) {
-  const r = spawnSync(cmd, ["--version"], { encoding: "utf8" });
+function version(cmd, r = spawnSync(cmd, ["--version"], { encoding: "utf8" })) {
   if (r.error || r.status !== 0) return null;
   const m = `${r.stdout}${r.stderr}`.match(/(\d+)\.(\d+)\.(\d+)/);
   return m ? m[0] : "unknown";
@@ -388,12 +364,12 @@ function doctor(json = false) {
   else satisfies(tkv, REQ.toktop) ? ok(`toktop ${tkv} (${REQ.toktop}): fleet-route reads quota left from it`) : warn(`toktop ${tkv}, want ${REQ.toktop}`);
 
   log("\nWorkers (workmux, optional)");
-  const wmv = onPath("workmux") ? version("workmux") : null;
+  const wmv = onPath("workmux") ? version("workmux", workmux.version()) : null;
   if (!wmv) say("skip", "workmux not installed (skipped): the fleet then runs agents in the current session (cargo install workmux)");
   else {
     satisfies(wmv, REQ.workmux) ? ok(`workmux ${wmv} (${REQ.workmux})`) : warn(`workmux ${wmv}, want ${REQ.workmux}`);
     onPath("tmux") ? ok("tmux on PATH") : fail("tmux not installed: workmux runs every worker in a tmux window");
-    const hooks = workmuxHooks();
+    const hooks = workmux.hooksInstalled();
     for (const [cli, installed] of Object.entries(hooks)) {
       if (!onPath(cli)) continue;
       installed
