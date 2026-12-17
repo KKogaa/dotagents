@@ -126,7 +126,7 @@ the single gate for both non-personal and personal projects.
 **Don't wait for CI.** Read the checks once with `gh pr checks` (never `--watch`).
 Pending or queued checks are not a failure: report `CI: pending` and judge the code.
 Only failed checks count against the verdict. Pending CI doesn't hold the gate: CI is
-checked by code at merge time (`fleet-route merge`, or the human's merge).
+checked at merge time, as the profile's merge policy says.
 
 - **Pass** — verdict is **Ready to merge**, no check has failed,
   and there are no unresolved `[Blocker]` or `[Important]`
@@ -135,12 +135,8 @@ checked by code at merge time (`fleet-route merge`, or the human's merge).
     `~/.aiglobal/bin/board move <issue> done` (prefix with `GH_TOKEN=$(gh auth token -u KKogaa)`
     in personal projects).
   - Return the report and clearly mark the gate as **VERIFIED — READY FOR DONE**.
-  - **Personal projects (`origin` owned by `KKogaa`):** passing this gate unlocks
-    `fleet-route merge`: the `developer` (or the orchestrator) arms it, and it
-    squash-merges once CI is green. The read-only `reviewer` never merges itself.
-  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
-    created and passing this gate. Passing this gate **never merges the PR into
-    `develop`** (or any base branch); leave the PR open for human review and merging.
+  - What passing unlocks is in the profile's merge policy. The read-only `reviewer` does
+    not merge.
 - **Fail** — verdict is **Ready once the blockers are fixed**, **Needs discussion**, or
   CI is red:
   - Do **not** move the card to Done. When a linked issue is on a GitHub Project,

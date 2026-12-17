@@ -29,7 +29,7 @@ don't substitute another workflow for it.
 | A new project: stack, ADRs, repo setup, walking skeleton, CI, AGENTS.md; or one technical decision that needs an ADR | `tech-lead` | Run after `product-owner` for a new product. |
 | Plan before any code (see "Plan first") | `planner` | Read-only on code; writes a plan file the human approves. |
 | Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
-| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Runs the fleet's own review workflow in every project, verified by `review-verifier`. Posts to the PR only after the human confirms; read-only (never approves or merges itself). Passing unlocks auto-merge in personal projects; in non-personal projects, Done = PR to `develop` created and merging stays with the human. |
+| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Runs the fleet's own review workflow in every project, verified by `review-verifier`. Posts to the PR only after the human confirms; read-only (never approves or merges itself). The profile's merge policy says what passing unlocks. |
 
 The order for a new product is product-owner → tech-lead → developer (running ready
 independent stories in parallel when safe, each verified by `reviewer` before Done). For greenfield design and architectural
@@ -213,23 +213,10 @@ session and no push event from workers. You learn what a worker did by blocking 
   worker handoff prompt.
 - A `done` worker waiting on its subagent isn't stalled: it wakes with the result. `wait`
   keeps waiting (exit 5) and nudges it once after 15 minutes.
-- **Merge policy (by profile).** Workers end at Done (local checks, evidence in the PR,
-  reviewer gate); nobody polls CI, including you.
-  - **Personal projects (`origin` owner `KKogaa`):** once a PR passes the reviewer gate
-    (`Ready to merge`, 0 unresolved Blocker/Important), `fleet-route merge <pr|worker>`
-    merges it when CI is green (never `gh pr merge` or a CI wait; if a fork only runs
-    dispatched CI and GitHub doesn't link check-runs to the PR, the watcher falls back to
-    `--admin` once every required check succeeds on the reviewed head and notes it in the
-    ledger). Workers run it
-    themselves; to control merge order across parallel PRs, say so in each handoff and run
-    it yourself one at a time, confirming a merge (`gh pr view <n> --json state`) before the
-    next dependent one. Red CI, conflicts or a timeout go to the worker, or to your ledger
-    with the respawn command.
-  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`):** Done = PR into `develop`
-    created and reviewer gate passed; CI shows on the PR. **Never merge** (human merges).
-    The worker moves the story to Done and ends with a short final report; you run
-    `fleet-route cleanup --kill` right away (no idle wait). Resume later for teammate
-    comments with `fleet-route spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
+- **Merge policy:** who merges and how is in the profile's "Merge policy" section; follow it
+  for your own merges too. Workers end at Done as `developer` defines it; nobody polls CI,
+  including you. Resume a finished worker for review comments with
+  `fleet-worker spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
 - **Worker cleanup:** workers prune themselves (`cleanup --self`) and `wait` removes merged
   and never-started ones. For the rest, run `fleet-route cleanup --kill` when a story is
   Done or abandoned (`cleanup --json` is the dry run); it never removes working workers or

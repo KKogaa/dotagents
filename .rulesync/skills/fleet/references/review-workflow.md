@@ -369,7 +369,7 @@ On a re-review, also reply on each previous finding's thread with its classifica
 (**Fixed**, **Open** or **Answered**) and one line of reason:
 `gh api -X POST repos/<owner>/<repo>/pulls/<n>/comments/<id>/replies -F body=@-`.
 
-Never `APPROVE` or `REQUEST_CHANGES` (the verdict in the body says it), never merge,
+Never `APPROVE` or `REQUEST_CHANGES` (the verdict in the body says it), don't merge,
 close or edit the PR, never resolve threads, and no other `gh` writes.
 
 ### Re-review

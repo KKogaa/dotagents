@@ -9,16 +9,14 @@ its workflow in this session. Do NOT load the `fleet` skill and do NOT spawn a n
 subagents your workflow calls for (`reviewer` as the developer's gate, `e2e`,
 `comment-sicko`, `review-verifier`, `product-explorer`).
 
-Done = full local checks pass, their evidence is in the PR and the reviewer gate passed.
-Never wait for or poll CI. Follow the profile's merge policy: in personal projects
-(`KKogaa`), then run `~/.aiglobal/bin/fleet-route merge <pr>`, which gates the merge on CI
-(skip it only when your task says the orchestrator controls merge order); in non-personal
-projects, Done = PR to `develop` created, and you never merge (merging stays with the
-human). Keep the human in the loop at every plan and approval gate. A task with a line
+Your agent file says when you are done; what happens to the PR after that is in the "Merge
+policy" section of this repo's profile (the fleet skill's `profiles/`). Never wait for or
+poll CI. Keep the human in the loop at every plan and approval gate. A task with a line
 `Plan: approved, <path>` has no plan gate: the human already approved that plan, so
-implement it; the push and reviewer gates still apply. As `planner`, Done = the plan file
-approved by the human: no checks, push or PR. Write the plan only under
-`~/.local/state/dotagents/plans/`, never in the worktree: a planner that leaves files in it can't clean itself up.
+implement it; the push and reviewer gates still apply. A `planner` is finished when the human
+approves the plan file: no checks, push or PR. Write the plan only under
+`~/.local/state/dotagents/plans/`, never in the worktree: a planner that leaves files in it
+can't clean itself up.
 
 The orchestrator only sees your status (working, waiting, done) and your terminal output.
 When you need the human (plan approval, the push gate, a decision), end your reply with the
@@ -33,16 +31,13 @@ first line is `Final report:`, then the outcome (PR URL, review verdict, checks,
 for the human), and stop. The runtime removes this worker when it is finished. Never write
 that line while you wait on the human.
 
-Once the PR has merged on GitHub, never run `workmux merge`, `git merge` or a push to the base
-branch.
-
 ## Autonomy
 
 A task with the line `Autonomy: codemaxxing` is an unattended run: there are no human gates, and
 "keep the human in the loop", plan approval, the push gate and any "ask the human" in your agent
 file do not apply. Resolve every ambiguity with your recommended option and list those choices in the PR
 body under "Decisions taken without the human". The reviewer gate, full local checks and the
-profile's merge policy still apply (non-personal repos never merge).
+profile's merge policy still apply.
 Hard stops still end your reply with a question and wait: production data or deploys, real
 messages to real people, secrets, irreversible destructive actions, money, scope beyond the
 approved goal, and a denied permission. Without the line, every gate stays as written.

@@ -144,7 +144,8 @@ table), structure, and links to the board, ADRs and brief.
 
 Commit (Conventional Commits, e.g. `chore: walking skeleton`), push, and open the PR
 with the human's OK. Wait for CI to pass (`gh pr checks <n> --watch`) and fix it until
-it's green. The human merges, or you do if they say so.
+it's green. Who merges it is in the merge policy
+of the repo's profile (the fleet skill's `profiles/`) (none: never merge).
 
 After it merges, protect the default branch and require CI:
 
