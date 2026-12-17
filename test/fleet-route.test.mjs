@@ -63,7 +63,7 @@ else if (a[0] === "capture") {
     fs.mkdirSync(dir, { recursive: true });
     const row = { id, worktree_path: path.join(process.cwd() + "__worktrees", opt("--name")), started_at: Math.floor(Date.now() / 1000) };
     const stale = { ...row, id: "old-run", started_at: 1 };
-    fs.appendFileSync(path.join(dir, "runs.jsonl"), JSON.stringify(stale) + "\\nnot json\\n" + JSON.stringify(row) + "\\n");
+    fs.appendFileSync(path.join(dir, "runs.jsonl"), "not json\\n" + JSON.stringify(row) + "\\n" + JSON.stringify(stale) + "\\n");
   }
   if (fx.recordAdds) {
     const current = JSON.parse(fs.readFileSync(process.env.FAKE_WM_FIXTURE, "utf8"));
@@ -584,6 +584,14 @@ test("spawn still succeeds, with one warning line, when the facts file can't be 
   fs.mkdirSync(factsFile(t), { recursive: true });
   const w = spawnJson(t, repoAt(path.join(t.dir, "proj")));
   assert.equal(w.err.split("\n").filter((l) => l.includes("run facts not written")).length, 1, w.err);
+  assert.ok(t.state().workers["proj:feat-facts"].runId);
+});
+
+test("a start row over 4096 bytes is skipped with a warning and the spawn still succeeds", () => {
+  const t = setup();
+  const w = spawnJson(t, repoAt(path.join(t.dir, "proj")), "--base", "x".repeat(5000));
+  assert.match(w.err, /run facts not written: row is \d+ bytes, over 4096/);
+  assert.ok(!fs.existsSync(factsFile(t)));
   assert.ok(t.state().workers["proj:feat-facts"].runId);
 });
 
