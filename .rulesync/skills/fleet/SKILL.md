@@ -143,6 +143,21 @@ parallel waves, the orchestrator ledger and the credential and permission rules.
 - **Reviews:** `developer` runs the `reviewer` gate itself; spawn a reviewer worker only for
   an external PR or an on-demand review.
 
+## Rules for every session and handoff
+
+- **Search output caps (you and every worker):** search output stays in context and is re-read
+  on every later turn, so cap it where it's produced. Find files with `rg -l` before reading
+  matches; cap matches with `rg -n -m 5 -C 2 --max-columns 200`; scope by path, `-g` or `-t`;
+  pipe open-ended `rg`, `find` or `git grep` through `| head -50`; read line ranges, not whole
+  files. Widen a search only when the capped result is cut. Put this rule in every worker
+  handoff prompt.
+- **Credentials:** never print, echo or pass token values in prompts, handoffs, reports or
+  command arguments. Inspect config by key names, counts or `jq 'keys'`;
+  `GH_TOKEN=$(gh auth token -u <login>) <cmd>` is fine because the value only reaches the
+  child's environment. Don't revoke, rotate or edit tokens; tell the human what needs rotating.
+- **Denied calls:** a denied tool call stays denied: ask the human; never retry it another way
+  or loosen a permission to get around it.
+
 ## Choosing the model
 
 The fleet runs primarily on **Claude Code** and **agy** (Antigravity CLI). GitHub

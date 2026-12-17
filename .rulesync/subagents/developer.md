@@ -404,7 +404,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   1. Move the GitHub Project board card to Done (`~/.aiglobal/bin/board move <issue>
      done`, when the repo has a Project and it hasn't been moved already).
   2. When running as a fleet worker (your prompt starts with the fleet worker rules), end
-     your turn with the final report those rules describe (or `Abandoned: <why>`), and do
+     your turn with the final report those rules describe (when abandoning, its outcome is
+     `Abandoned: <why>`), and do
      not keep waiting for teammates to merge: the orchestrator resumes the PR if review
      comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and

@@ -79,21 +79,10 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   worker report, in a few lines, never with secrets. If this session runs out of quota, the
   human continues in another harness from that ledger; nothing it was waiting on counts as
   approved.
-- **Search output caps (you and every worker):** search output stays in context and is re-read
-  on every later turn, so cap it where it's produced. Find files with `rg -l` before reading
-  matches; cap matches with `rg -n -m 5 -C 2 --max-columns 200`; scope by path, `-g` or `-t`;
-  pipe open-ended `rg`, `find` or `git grep` through `| head -50`; read line ranges, not whole
-  files. Widen a search only when the capped result is cut. Put this rule in every worker
-  handoff prompt.
 - **Permissions:** `fleet-route permissions` shows each harness's own rule counts (never rule
   contents or env values). workmux starts each harness with its own settings, so behavior can
   differ between harnesses; fleet agy workers also get `--dangerously-skip-permissions` (from
-  `fleet-models.json`; the human's agy settings are untouched). A denied tool call stays
-  denied: ask the human; never retry it another way or loosen a permission to get around it.
-- **Credentials:** never print, echo or pass token values in prompts, handoffs, reports or
-  command arguments. Inspect config by key names, counts or `jq 'keys'`;
-  `GH_TOKEN=$(gh auth token -u <login>) <cmd>` is fine because the value only reaches the
-  child's environment. Don't revoke, rotate or edit tokens; tell the human what needs rotating.
+  `fleet-models.json`; the human's agy settings are untouched).
 
 ## Moving a stopped worker
 
@@ -271,8 +260,8 @@ Workers are pruned automatically in three layers, all with the safety checks bel
 `fleet-worker cleanup --kill` for whatever is left when a story is Done (personal: merged or
 armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned.
 
-- **Self:** a finished worker runs `fleet-worker cleanup --self` inside its worktree. It
-  removes itself when its PR is merged, closed or armed by `merge`, it has no PR, or a
+- **Self:** the rules for a finished worker (the runtime applies them after its final report;
+  `fleet-worker cleanup --self`, run inside its worktree, is the manual form). It is removed when its PR is merged, closed or armed by `merge`, it has no PR, or a
   non-personal PR passed review with no failed check. Another open PR, unpushed commits, a failed PR lookup or a dirty worktree
   (`--kill-dirty` overrides) keep it. Changes workmux itself makes never count as dirty: paths under
   `files.symlink`/`files.copy` in the committed `.workmux.yaml`, a `.workmux.yaml` whose only diff is the
