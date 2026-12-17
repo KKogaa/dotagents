@@ -293,7 +293,7 @@ fleet-route usage                          # quota left (toktop) and tokens per 
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors
 fleet-worker handoff <worker> [--spawn]    # move a stopped worker to the next harness or pool
-fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story within its quota slice, labels parked items needs-decision, contract JSON on stdin
+fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story, else a red default branch or code-scanning alert, within its quota slice; labels parked stories needs-decision; contract JSON on stdin
 fleet-worker cleanup [--kill]              # list (or safely remove) finished workers
 ```
 

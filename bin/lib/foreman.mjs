@@ -10,6 +10,7 @@ import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs"
 import {
   QUOTA, WINDOW_SECONDS, liveWorkerCounts, quotaFor, toktopQuota, windowName,
 } from "./router.mjs";
+import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
 
 const FOREMAN_CONTRACT = 1;
 
@@ -66,8 +67,6 @@ function foremanPreCheck(input, outcomes) {
   return { windows, pause: pause(Math.max(...over.map((o) => o.until)), over.map((o) => o.reason).join("; ")) };
 }
 
-const FOREMAN_SOURCES = [boardItems];
-
 function readForemanInput() {
   let input;
   try {
@@ -80,8 +79,8 @@ function readForemanInput() {
   if (typeof input.repo !== "string" || lists.some((k) => !Array.isArray(input[k]))) {
     die(`bad input: "repo" must be a path and ${lists.join(", ")} must be arrays`);
   }
-  const bad = [...input.in_flight, ...input.parked].find((i) => !ITEM_RE.test(i));
-  if (bad !== undefined) die(`bad in_flight or parked item ${JSON.stringify(bad)}: expected owner/repo#n`);
+  const bad = [...input.in_flight, ...input.parked].find((i) => !ITEM_RE.test(i) && !SIGNAL_ITEM_RE.test(i));
+  if (bad !== undefined) die(`bad in_flight or parked item ${JSON.stringify(bad)}: expected owner/repo#n, ci:<workflow> or alert:<n>`);
   return input;
 }
 
@@ -95,6 +94,15 @@ function boardItems({ slug, gh, project }) {
   }));
 }
 
+const FOREMAN_SOURCES = { board: boardItems, ...SIGNAL_SOURCES };
+
+function enabledSources() {
+  if (!Array.isArray(FOREMAN.sources) || !FOREMAN.signals) die("config error: foreman needs a sources list and a signals block");
+  const unknown = FOREMAN.sources.filter((s) => !Object.hasOwn(FOREMAN_SOURCES, s));
+  if (unknown.length) die(`config error: unknown foreman.sources ${unknown.join(", ")}`);
+  return Object.entries(FOREMAN_SOURCES).filter(([name]) => FOREMAN.sources.includes(name)).map(([, source]) => source);
+}
+
 function assertDependenciesReadable(next, slug, gh) {
   for (const n of next.dependsOn || []) {
     const r = ghCall(gh, ["issue", "view", String(n), "-R", slug, "--json", "state"], slug);
@@ -103,15 +111,26 @@ function assertDependenciesReadable(next, slug, gh) {
   }
 }
 
+function workLines(next) {
+  if (!next.task) {
+    const number = next.item.split("#")[1];
+    return [`Have the developer agent implement this one item and nothing else, in one worker (\`fleet-worker spawn developer <type>/${number}-<slug> --codemaxxing\`). Keep the issue number in the branch name.`];
+  }
+  return [
+    next.task,
+    `Have the developer agent fix this one item and nothing else, in one worker (\`fleet-worker spawn developer ${newSignalBranch(next.item)} --codemaxxing\`). Use exactly that branch name.`,
+    "Only fix what is red: never create issues or add features.",
+  ];
+}
+
 function foremanPrompt(input, next) {
-  const number = next.item.split("#")[1];
   return [
     AUTONOMY_LINE,
     `Item: ${next.item} "${next.title}" (${next.url})`,
     `Repo: ${input.repo}`,
     `Loop objective: ${input.objective ?? ""}`,
     "",
-    `Have the developer agent implement this one item and nothing else, in one worker (\`fleet-worker spawn developer <type>/${number}-<slug> --codemaxxing\`). Keep the issue number in the branch name.`,
+    ...workLines(next),
     `Hard stops, where you stop and ask the human: ${FOREMAN_HARD_STOPS}.`,
     'Merge policy: follow the "Merge policy" section of the repo\'s profile (fleet skill profiles/; none: never merge).',
   ].join("\n");
@@ -125,10 +144,21 @@ function prClosesItem(pr, slug, number) {
   return closes || branchHasIssue(pr.headRefName, number);
 }
 
-function workersForItem(slug, number, prs, since) {
+function itemRef(item, repoSlug) {
+  const board = item.match(ITEM_RE);
+  if (!board) {
+    const onBranch = (b) => isSignalBranch(item, b);
+    return { slug: repoSlug, onBranch, claims: (pr) => onBranch(pr.headRefName) };
+  }
+  const [, slug, digits] = board;
+  const number = Number(digits);
+  return { slug, onBranch: (b) => branchHasIssue(b, number), claims: (pr) => prClosesItem(pr, slug, number) };
+}
+
+function workersForItem({ slug, onBranch }, prs, since) {
   return Object.values(readWorkers()).filter((w) => w.role !== "review" &&
     Date.parse(w.spawnedAt) >= since &&
-    (branchHasIssue(w.branch, number) || prs.some((p) => p.number === w.pr)) &&
+    (onBranch(w.branch) || prs.some((p) => p.number === w.pr)) &&
     parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"]))?.toLowerCase() === slug.toLowerCase());
 }
 
@@ -142,17 +172,17 @@ function workerState(w, agents) {
   return { state: res.done ? "ended" : "running" };
 }
 
-function itemOutcome(item, { input, dispatchedAt, prsOf, agents }) {
-  const [, slug, digits] = item.match(ITEM_RE);
-  const number = Number(digits);
+function itemOutcome(item, { input, repoSlug, dispatchedAt, prsOf, agents }) {
+  const ref = itemRef(item, repoSlug);
+  const { slug } = ref;
   const orchestrators = input.orchestrators.filter((o) => o.item === item);
   const since = Date.parse(orchestrators[0]?.started_at ?? dispatchedAt[item]) || 0;
   const current = (at) => !since || Date.parse(at) >= since;
-  const prs = prsOf(slug).filter((p) => prClosesItem(p, slug, number) &&
+  const prs = prsOf(slug).filter((p) => ref.claims(p) &&
     (p.state === "OPEN" || current(p.mergedAt || p.closedAt)));
   const merged = prs.find((p) => p.state === "MERGED");
   if (merged) return { item, result: "merged", detail: `PR #${merged.number} merged` };
-  const workers = workersForItem(slug, number, prs, since).map((w) => workerState(w, agents));
+  const workers = workersForItem(ref, prs, since).map((w) => workerState(w, agents));
   const gated = workers.find((w) => w.state === "gated");
   if (gated) return { item, result: "gated", detail: gated.detail };
   if (orchestrators.some((o) => o.state === "running") || workers.some((w) => w.state === "running")) return null;
@@ -168,28 +198,31 @@ function itemOutcome(item, { input, dispatchedAt, prsOf, agents }) {
 const foremanPrList = (gh, slug) =>
   gh.json(["pr", "list", "-R", slug, "--state", "all", "--limit", String(FOREMAN.pr_list_limit), "--json", FOREMAN_PR_FIELDS], slug);
 
-function foremanOutcomes(input, gh, dispatchedAt) {
-  if (!input.in_flight.length) return [];
-  const agents = workmux.status() || die("could not read workmux status");
+function prLister(gh) {
   const cache = new Map();
-  const prsOf = (slug) => {
+  return (slug) => {
     if (!cache.has(slug)) {
       cache.set(slug, foremanPrList(gh, slug) || die(`gh could not list the PRs of ${slug}`));
     }
     return cache.get(slug);
   };
-  return input.in_flight.map((item) => itemOutcome(item, { input, dispatchedAt, prsOf, agents })).filter(Boolean);
+}
+
+function foremanOutcomes(input, { repoSlug, prsOf, dispatchedAt }) {
+  if (!input.in_flight.length) return [];
+  const agents = workmux.status() || die("could not read workmux status");
+  return input.in_flight.map((item) => itemOutcome(item, { input, repoSlug, dispatchedAt, prsOf, agents })).filter(Boolean);
 }
 
 function foremanDecision(input, context) {
   const held = new Set([...input.in_flight, ...input.parked, ...input.orchestrators.map((o) => o.item)]
     .map((i) => String(i).toLowerCase()));
-  for (const source of FOREMAN_SOURCES) {
+  for (const source of enabledSources()) {
     const next = source(context).find((x) => !held.has(x.item.toLowerCase()));
     if (!next) continue;
     assertDependenciesReadable(next, context.slug, context.gh);
     return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next),
-      reason: `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
+      reason: next.reason ?? `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
   }
   return { action: "idle", reason: "backlog empty" };
 }
@@ -248,7 +281,7 @@ function reflectParked(item, { liftedParkComments, ...context }) {
 
 function foremanParked(input, { gh, outcomes, dispatchedAt }) {
   const log = foremanAttemptLog(input, outcomes, dispatchedAt);
-  const parked = new Set(input.parked);
+  const parked = new Set(input.parked.filter((i) => ITEM_RE.test(i)));
   const lifted = Object.entries(input.policy_state?.unparked || {});
   const unparked = Object.fromEntries(lifted.filter(([item]) => parked.has(item)));
   const newlySpent = lifted.filter(([item]) => !parked.has(item))
@@ -273,10 +306,11 @@ export function foremanCycle(opts) {
     die(`${input.repo} is not a git repo with a GitHub origin`);
   const gh = makeGhHelper();
   const dispatchedAt = input.policy_state?.started || {};
-  const outcomes = foremanOutcomes(input, gh, dispatchedAt);
+  const prsOf = prLister(gh);
+  const outcomes = foremanOutcomes(input, { repoSlug: slug, prsOf, dispatchedAt });
   const quota = foremanPreCheck(input, outcomes);
   const park = foremanParked(input, { gh, outcomes, dispatchedAt });
-  const decision = quota.pause || foremanDecision(input, { slug, gh, project: opts.project });
+  const decision = quota.pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project });
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
   if (decision.action === "dispatch") started[decision.item] = new Date().toISOString();
   console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, reason: [decision.reason, ...park.errors].join("; "),

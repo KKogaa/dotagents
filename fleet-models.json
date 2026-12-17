@@ -24,6 +24,8 @@
   "foreman": {
     "board_timeout_seconds": 120,
     "pr_list_limit": 200,
+    "sources": ["board", "ci-main", "code-scanning"],
+    "signals": { "min_severity": "error", "run_list_limit": 100 },
     "quota": { "harness": "claude-code", "slice_pct": 30, "ceiling_pct": 60, "cycle_interval_seconds": 600 }
   },
   "workmux": {
