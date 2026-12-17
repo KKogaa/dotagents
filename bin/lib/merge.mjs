@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { die, shq } from "./cli.mjs";
+import { die, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG } from "./config.mjs";
 import {
   STATE, sleep, targetOf, acquireSpawnLock, readState, writeState, appendLedger, mergeKey, watcherAlive,
@@ -180,7 +180,7 @@ export function merge(sel, opts) {
     const r = ghCall(gh, ["pr", "merge", String(number), "-R", slug, "--squash", "--auto", "--delete-branch",
       "--match-head-commit", pr.headRefOid], slug);
     if (r.ok) mode = "auto";
-    else console.error(`fleet-route: auto-merge was refused (${r.err.split("\n")[0]}); watching the checks instead`);
+    else console.error(`${program}: auto-merge was refused (${r.err.split("\n")[0]}); watching the checks instead`);
   }
   const handoffDir = path.join(path.dirname(STATE), "handoffs");
   fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
@@ -205,7 +205,7 @@ function reportUnmerged(gh, m, why) {
   const sent = alive && fleetWorker(["notify", m.worker,
     `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`]).status === 0;
   const next = sent ? `Sent to ${m.worker}.` :
-    `Resume with: fleet-route spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
+    `Resume with: fleet-worker spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
   const key = mergeKey(m.slug, m.pr);
   updateMerge(key, { status: "failed", note: why });
   noteInLedger(m, `${fix} ${next}`);
@@ -222,7 +222,7 @@ function spawnMergeFixer(key, m, fix) {
     "--codemaxxing", "--no-sync", "--json",
     "--prompt", `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`]);
   if (r.status !== 0) {
-    const why = r.stderr.trim().split("\n")[0].replace(/^fleet-route: /, "");
+    const why = r.stderr.trim().split("\n")[0].replace(/^fleet-worker: /, "");
     return noteInLedger(m, `PR #${m.pr} (${m.slug}): could not start a fixer (${why}): escalate to the human.`);
   }
   updateMerge(key, { fixAttempts: used + 1 });
@@ -268,7 +268,7 @@ function warnDispatchOnlyRepo(gh, slug, sha, base) {
   const pushRuns = gh.json(["api", `repos/${slug}/actions/runs?event=push&per_page=1`], slug);
   if (!prRuns || !pushRuns) return;
   if ((prRuns.total_count || prRuns.workflow_runs?.length) || (pushRuns.total_count || pushRuns.workflow_runs?.length)) return;
-  console.error(`fleet-route: warning: ${slug} has no push or pull_request Actions runs. If this is a fork, enable workflows in the repo's Actions tab (https://github.com/${slug}/actions) so CI runs automatically on PRs.`);
+  console.error(`${program}: warning: ${slug} has no push or pull_request Actions runs. If this is a fork, enable workflows in the repo's Actions tab (https://github.com/${slug}/actions) so CI runs automatically on PRs.`);
   const releaseLock = acquireSpawnLock();
   try {
     const state = readState();

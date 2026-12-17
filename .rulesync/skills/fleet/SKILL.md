@@ -117,7 +117,7 @@ deliberation or pasted logs:
   never-commit), and the decisions the human has made;
 - open decisions, with your recommendation, for the agent to confirm with the human;
 - the repo(s), base branch, ticket id, and paths to project config the agent might not
-  find on its own (see "Running workers");
+  find on its own (see `references/worker-ops.md`, "Running workers");
 - safety limits: what must not run locally, which environments are off limits, and
   whether anything may send real messages or touch production data.
 
@@ -134,7 +134,8 @@ work here; don't spawn yourself again.
 
 Before you spawn, wait on, answer, hand off or clean up a worker, read
 `references/worker-ops.md`: it has the `fleet-worker` commands, exit codes, human gates,
-parallel waves, the orchestrator ledger and the credential and permission rules.
+parallel waves, the orchestrator ledger and permission dialogs. The credential and
+denied-call rules are in "Rules for every session and handoff" below.
 
 - **Autonomy:** run `fleet-worker autonomy` at start and before every gate. `codemaxxing` is
   unattended (you answer worker gates, except hard stops); `attended` keeps every gate.

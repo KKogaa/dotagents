@@ -16,7 +16,7 @@ When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only
   `workflow_dispatch` with no required inputs, so deploys and releases are never started.
 - It reads required check results from both `statusCheckRollup` and commit `check-runs` on
   the reviewed head. When a `KKogaa` fork only runs CI via `workflow_dispatch` (so GitHub
-  never links the check suite to the PR), `merge` prints a one-time warning to enable fork
+  never links the check suite to the PR), `fleet-merge` prints a one-time warning to enable fork
   workflows in the repo's Actions tab, and once every required check is `SUCCESS` on the
   reviewed head with no conflicts or blocking review/branch rules, the watcher falls back
   to `gh pr merge --squash --admin --delete-branch --match-head-commit <head>` after
