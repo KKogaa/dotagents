@@ -47,7 +47,6 @@ function help(command) {
 
 export const addSupports = (flag) => new RegExp(`${flag}\\b`).test(help("add"));
 
-/** Whether `add --help` names this key under --meta. */
 export function addSupportsMeta(key) {
   const meta = help("add").split(/\n\s*(?=-)/).find((option) => option.startsWith("--meta"));
   return new RegExp(`\\b${key}\\b`).test(meta || "");
@@ -72,8 +71,7 @@ export function list({ cwd, all = false, name, timeoutMs } = {}) {
   return json(run(["list", ...(all ? ["--all"] : []), "--json", ...(name ? [name] : [])], { cwd, timeoutMs }));
 }
 
-/** The id of the newest run workmux recorded for a worktree since `sinceSeconds`, or null. */
-export function runIdFor(worktreePath, sinceSeconds) {
+export function latestRunIdSince(worktreePath, sinceSeconds) {
   const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
   let text;
   try {

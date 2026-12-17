@@ -1,4 +1,3 @@
-// Appends rows to run-facts.jsonl; the contract is docs/fleet/run-data.md.
 import fs from "node:fs";
 import path from "node:path";
 import { program } from "./cli.mjs";
@@ -7,8 +6,7 @@ import { STATE } from "./state.mjs";
 const FACTS = path.join(path.dirname(STATE), "run-facts.jsonl");
 const MAX_ROW_BYTES = 4096;
 
-/** One row in a single append write. A row that can't be written is warned about, never thrown. */
-export function appendFact(type, runId, fields) {
+export function tryAppendFact(type, runId, fields) {
   const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const row = Buffer.from(`${JSON.stringify({ schema_version: 1, run_id: runId, at, type, ...fields })}\n`);
   try {

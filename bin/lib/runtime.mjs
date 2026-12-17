@@ -9,7 +9,7 @@ import {
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
-import { appendFact } from "./facts.mjs";
+import { tryAppendFact } from "./facts.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -179,7 +179,6 @@ function workerMetadata(agent, choice, runId) {
 
 const newRunId = () => `${Math.floor(Date.now() / 1000).toString(16)}-${randomBytes(8).toString("hex")}`;
 
-/** The dotagents version a worker was spawned from; null when its checkout can't be read. */
 function configVersion() {
   const commit = gitTry(ROOT, ["rev-parse", "--short", "HEAD"])?.trim();
   const changes = gitTry(ROOT, ["status", "--porcelain", "--", path.dirname(path.dirname(WORKER_RULES)), "fleet-models.json"]);
@@ -188,7 +187,7 @@ function configVersion() {
 }
 
 function recordStart(w) {
-  appendFact("start", w.runId, {
+  tryAppendFact("start", w.runId, {
     agent: w.agent, role: w.role, harness: w.harness, model: w.model, effort: w.effort,
     ...(w.kind ? { kind: w.kind } : {}),
     repo: mainRoot(w.repo), branch: w.branch, base: w.base, worktree_path: w.path,
@@ -252,7 +251,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   }
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
-    runId: workmux.runIdFor(worktree, addedAt) ?? runId,
+    runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
     name, project, repo, path: worktree, branch: localBranch,
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
