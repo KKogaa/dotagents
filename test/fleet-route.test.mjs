@@ -143,7 +143,7 @@ if (a[0] === "auth" && a[1] === "token") {
 else if (a[0] === "issue" && a[1] === "edit") out("ok\\n");
 else if (a[0] === "issue" && a[1] === "view") {
   if (fx.issueViewError) { process.stderr.write(fx.issueViewError + "\\n"); process.exit(1); }
-  out({ state: "CLOSED" });
+  out({ state: fx.issueState || "CLOSED" });
 }
 else process.exit(1);
 `;
@@ -2715,6 +2715,7 @@ test("foreman-cycle reports merged, failed and gated outcomes, and nothing while
   assert.deepEqual(outcomes([loopPr(9, "MERGED")]), ["merged"]);
   assert.deepEqual(outcomes([loopPr(9, "CLOSED")]), ["failed"]);
   assert.deepEqual(outcomes([]), ["failed"]);
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/12-retry-6-times" })]), ["failed"]);
   assert.deepEqual(outcomes([loopPr(9, "CLOSED", { closedAt: "2025-01-01T00:00:00Z" })]), ["failed"]);
   const before = "2025-01-01T00:00:00Z";
   const dispatched = { started: { "KKogaa/proj#6": "2026-01-01T00:00:00Z" } };
@@ -2751,6 +2752,7 @@ test("foreman-cycle exits non-zero and prints nothing on an unknown version or a
     foreman("dispatch", { items, gh: { boardProjects: [] } }),
     foreman("outcomes", { items, gh: { failPrList: true } }),
     foreman("dispatch", { items: [story(3, { body: "Depends on #99" })], gh: { issueViewError: "HTTP 502" } }),
+    foreman("dispatch", { items: [story(3, { body: "Depends on #99" })], gh: { issueState: "OPEN" } }),
   ];
   for (const r of failures) {
     assert.notEqual(r.code, 0);

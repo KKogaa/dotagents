@@ -3239,6 +3239,7 @@ const FOREMAN_CONTRACT = 1;
 const FOREMAN_HARD_STOPS = "production data or deploys, real messages to real people, secrets, irreversible destructive actions, " +
   "money, scope beyond the approved goal, and a denied permission";
 const FOREMAN_PR_FIELDS = "number,state,headRefName,headRefOid,autoMergeRequest,closingIssuesReferences,closedAt,mergedAt";
+const FOREMAN = { board_timeout_seconds: 120, pr_list_limit: 200, ...(CONFIG.foreman || {}) };
 const ITEM_RE = /^([^/\s#]+\/[^/\s#]+)#(\d+)$/;
 
 const foremanPreCheck = () => null;
@@ -3264,7 +3265,7 @@ function readForemanInput() {
 
 function boardItems({ slug, gh, project }) {
   const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "board"), "ready", "--json", "--repo", slug,
-    ...(project ? ["--project", project] : [])], { encoding: "utf8", env: gh.envFor(slug), timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+    ...(project ? ["--project", project] : [])], { encoding: "utf8", env: gh.envFor(slug), timeout: FOREMAN.board_timeout_seconds * 1000 });
   if (r.error || (r.status !== 0 && r.status !== 2)) die(`board failed: ${(r.stderr || r.error?.message || "").trim()}`);
   return JSON.parse(r.stdout).ready.filter((x) => x.status).map((x) => ({
     item: `${x.repo}#${x.number}`, title: x.title, url: x.url, dependsOn: x.dependsOn,
@@ -3276,6 +3277,7 @@ function assertDependenciesReadable(next, slug, gh) {
   for (const n of next.dependsOn || []) {
     const r = ghCall(gh, ["issue", "view", String(n), "-R", slug, "--json", "state"], slug);
     if (!r.ok && !/could not resolve/i.test(r.err)) die(`could not read dependency #${n} of ${next.item}: ${r.err.split("\n")[0]}`);
+    if (r.ok && JSON.parse(r.out).state === "OPEN") die(`dependency #${n} of ${next.item} is open although board listed the item as ready`);
   }
 }
 
@@ -3296,7 +3298,7 @@ function foremanPrompt(input, next, slug) {
   ].join("\n");
 }
 
-const branchHasIssue = (branch, number) => new RegExp(`(?:^|[/_-])${number}(?:$|[/_-])`).test(String(branch || ""));
+const branchHasIssue = (branch, number) => new RegExp(`^(?:[a-z]+[/-])?${number}(?:-|$)`).test(String(branch || ""));
 
 function prClosesItem(pr, slug, number) {
   const closes = (pr.closingIssuesReferences || []).some((i) => i.number === number &&
@@ -3350,7 +3352,7 @@ function foremanOutcomes(input, gh, dispatchedAt) {
   const cache = new Map();
   const prsOf = (slug) => {
     if (!cache.has(slug)) {
-      cache.set(slug, gh.json(["pr", "list", "-R", slug, "--state", "all", "--limit", "200", "--json", FOREMAN_PR_FIELDS], slug) ||
+      cache.set(slug, gh.json(["pr", "list", "-R", slug, "--state", "all", "--limit", String(FOREMAN.pr_list_limit), "--json", FOREMAN_PR_FIELDS], slug) ||
         die(`gh could not list the PRs of ${slug}`));
     }
     return cache.get(slug);
