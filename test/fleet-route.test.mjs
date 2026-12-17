@@ -2228,6 +2228,91 @@ test("wait removes a worker that is done with a merged PR and shows its last out
   assert.deepEqual(Object.keys(t.state().workers), ["proj:open"]);
 });
 
+const REPORT = "● Final report:\n  https://github.com/KKogaa/proj/pull/1, ready to merge.";
+const CONTINUED = `${REPORT}\n❯ one more thing\n● On it.`;
+const ASKING = "● Final report:\n  Can I push the branch and open the PR?";
+
+function finishedSetup(captures, specs, prs, extra = {}) {
+  const agents = Object.keys(specs).map((name) => agent(name, "agy", "done"));
+  const panes = Object.fromEntries(Object.entries(captures).map(([name, text]) => [`proj:${name}`, text]));
+  return pruneSetup({ agents, captures: panes, list: [], ...extra }, specs, prs);
+}
+
+const AGY_PLACEHOLDER = [
+  REPORT, "", "─".repeat(100), "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", "─".repeat(100), "? for shortcuts",
+].join("\n");
+
+test("the sweep reads past agy's input placeholder, and leaves a working worker with an old report", () => {
+  const specs = { boxed: { commits: 0 }, busy: { commits: 0 }, footer: { commits: 0 } };
+  const { t } = pruneSetup({
+    agents: [agent("boxed", "agy", "done"), agent("busy", "agy", "working"), agent("footer", "agy", "done")],
+    captures: { "proj:boxed": AGY_PLACEHOLDER, "proj:busy": REPORT, "proj:footer": `${REPORT}\nWorking (esc to interrupt)` },
+    list: [],
+  }, specs);
+
+  const res = t.run("cleanup", "--kill");
+  assert.equal(res.code, 0, res.out + res.err);
+  assert.deepEqual(removed(t), ["boxed"]);
+});
+
+test("the sweep removes a worker that ended with a final report at once, and keeps any other", () => {
+  const specs = {
+    merged: {}, armed: {}, nopr: { commits: 0 }, quiet: { commits: 0 }, continued: { commits: 0 },
+    asking: { commits: 0 }, dirty: { commits: 0, untracked: true }, unpushed: {}, open: {},
+  };
+  const captures = {
+    ...Object.fromEntries(Object.keys(specs).map((name) => [name, REPORT])),
+    quiet: "● All done.", continued: CONTINUED, asking: ASKING,
+  };
+  const { t } = finishedSetup(captures, specs, (r) => [
+    pr(1, "MERGED", "merged", r.merged.headOid),
+    { ...pr(2, "OPEN", "armed", r.armed.headOid), autoMergeRequest: {} },
+    pr(3, "OPEN", "open", r.open.headOid),
+  ]);
+
+  const res = t.run("cleanup", "--kill", "--json");
+  assert.equal(res.code, 0, res.out + res.err);
+  assert.deepEqual(removed(t).sort(), ["armed", "merged", "nopr"]);
+  const skipped = Object.fromEntries(JSON.parse(res.out).skipped.map((s) => [s.worker, s.reasons.join("; ")]));
+  assert.deepEqual(Object.keys(skipped).sort(), ["proj:dirty", "proj:open", "proj:unpushed"]);
+  assert.match(skipped["proj:dirty"], /uncommitted changes/);
+  assert.match(skipped["proj:open"], /PR #3 is open/);
+  assert.match(skipped["proj:unpushed"], /unpushed commits/);
+  assert.match(fs.readFileSync(t.state().workers["proj:nopr"].pruned.log, "utf8"), /Final report:/);
+});
+
+test("wait removes a worker that ended with a final report, keeps a dirty one with the reason, and not one that asks", () => {
+  const specs = { nopr: { commits: 0 }, dirty: { commits: 0, untracked: true }, asking: { commits: 0 } };
+  const { t, repos } = finishedSetup({ nopr: REPORT, dirty: REPORT, asking: ASKING }, specs);
+
+  const gone = t.run("wait", "nopr", "--any");
+  assert.equal(gone.code, 0, gone.out + gone.err);
+  assert.match(gone.out, /removed the worker \(self-finished\), full output in .*proj-nopr-final\.txt/);
+  assert.match(gone.out, /--- last output ---\n● Final report:/);
+  fs.rmSync(repos.nopr.w.path, { recursive: true });
+  assert.match(t.run("wait", "nopr").out, /pruned itself/);
+
+  const kept = t.run("wait", "dirty", "--any");
+  assert.match(kept.out, /kept the worker: has uncommitted changes/);
+  assert.equal(t.run("wait", "asking", "--any").code, 2);
+  assert.deepEqual(removed(t), ["nopr"]);
+});
+
+test("send removes a worker whose new turn ended with a final report, not on the previous turn's report", () => {
+  const specs = { fresh: { commits: 0 }, stale: { commits: 0 } };
+  const { t } = finishedSetup({ fresh: REPORT, stale: REPORT }, specs, () => []);
+  const stale = t.run("send", "stale", "go on");
+  assert.equal(stale.code, 0, stale.out + stale.err);
+  assert.deepEqual(removed(t), []);
+
+  const later = finishedSetup({ fresh: REPORT }, { fresh: { commits: 0 } }, () => [],
+    { afterSend: { agents: [agent("fresh", "agy", "done", { updated_ts: ts(5e3) })] } });
+  const sent = later.t.run("send", "fresh", "go on");
+  assert.equal(sent.code, 0, sent.out + sent.err);
+  assert.match(sent.out, /removed the worker \(self-finished\)/);
+  assert.deepEqual(removed(later.t), ["fresh"]);
+});
+
 test("wait --first-turn removes a dead spawn at once, saving a patch first, and keeps one with commits", () => {
   const { t } = pruneSetup({ agents: [], list: [{ handle: "clean" }] }, { clean: { commits: 0 }, dirty: { commits: 0, untracked: true }, ahead: {} });
   const dead = (name) => t.run("wait", name, "--first-turn", "--timeout", "1s", "--interval", "1s", "--json");

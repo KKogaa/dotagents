@@ -73,6 +73,8 @@
 //       ~/.local/state/dotagents/handoffs/<worker>-<date>.patch; dry runs and skips write nothing, verifies all commits are on origin/* or match the merged
 //       PR/base, removes the worktree and window (`workmux remove --force --keep-branch`),
 //       and releases stale board claims on dead spawns.
+//       A worker that is done, asks nothing and ended with a `Final report:` line is removed
+//       under the --self rules below, with no idle wait: by this sweep and by wait/send.
 //       --self (a worker's last step, run inside its worktree) applies the same checks to
 //       that worker alone, with no idle wait: it goes when its PR is merged, closed or armed
 //       by `merge`, or it has none (never with another open personal PR, unpushed commits or a dirty tree).

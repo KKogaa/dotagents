@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  GATE, asksHuman, awaitsSubagent, classifyDialog, interrupted, isRunningFooter, openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+  GATE, asksHuman, awaitsSubagent, classifyDialog, finalReport, interrupted, isRunningFooter, openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, shq } from "./cli.mjs";
@@ -46,6 +46,8 @@ export const agentFor = (w, agents) => (agents || []).find((a) => a.worktree ===
   (!a.project || !w.project || a.project === w.project));
 
 const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
+
+const toWholeSeconds = (ms) => Math.floor(ms / 1000) * 1000;
 
 function reserveChoice(target, skip) {
   const releaseLock = acquireSpawnLock();
@@ -371,9 +373,20 @@ function prunedResult(w) {
   return { outcome: `done; it pruned itself, its last output is in ${pruned.log}`, code: 0 };
 }
 
+const reportsFinished = (w, agent, text) => agent?.status === "done" && finalReport(text) &&
+  !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && !asksHuman(text) && !awaitsSubagent(text);
+
+function pruneMode(w, res, firstTurn) {
+  if (firstTurn && res.code === 6) return "never-started";
+  if (!res.done || res.agent?.status !== "done") return null;
+  return reportsFinished(w, res.agent, capture(w)) ? "finished" : "done-merged";
+}
+
 function pruneAfterWait(w, res, firstTurn) {
-  const mode = firstTurn && res.code === 6 ? "never-started" : res.done && res.agent?.status === "done" ? "done-merged" : null;
-  if (!mode || !readWorkers()[targetOf(w)] || !fs.existsSync(w.path)) return res;
+  const known = readWorkers()[targetOf(w)];
+  if (!known || known.pruned || !fs.existsSync(w.path)) return res;
+  const mode = pruneMode(w, res, firstTurn);
+  if (!mode) return res;
   const lastOutput = capture(w, 40)?.trimEnd();
   let item;
   try {
@@ -382,10 +395,10 @@ function pruneAfterWait(w, res, firstTurn) {
     return { ...res, outcome: `${res.outcome}; cleanup failed: ${e.message}` };
   }
   if (!item) return res;
-  const { reason, action, skipReasons, patchFile, releasedIssue } = item;
+  const { reason, action, skipReasons, patchFile, releasedIssue, log } = item;
   const removed = action === "killed";
   const note = removed
-    ? `removed the worker (${reason})${patchFile ? `, uncommitted changes saved in ${patchFile}` : ""}${releasedIssue ? `, released #${releasedIssue}` : ""}`
+    ? `removed the worker (${reason})${log ? `, full output in ${log}` : ""}${patchFile ? `, uncommitted changes saved in ${patchFile}` : ""}${releasedIssue ? `, released #${releasedIssue}` : ""}`
     : `kept the worker: ${skipReasons.join("; ")}${patchFile ? ` (patch: ${patchFile})` : ""}`;
   const outcome = removed && mode === "never-started" ? "never started; spawn it again" : res.outcome;
   return {
@@ -543,7 +556,7 @@ export function waitFor(sel, opts) {
     sleep(backoffMs);
     const sendErr = sendContinue(w);
     if (sendErr) report(w, sendErr, overallStart, opts, attempt + 1);
-    attemptStart = Math.floor(Date.now() / 1000) * 1000;
+    attemptStart = toWholeSeconds(Date.now());
   }
 }
 
@@ -559,7 +572,12 @@ function followTurn(w, { start, timeout, interval }) {
 
 function sent(w, window) {
   const agent = agentFor(w, workmux.status());
-  return agent?.status === "working" ? followTurn(w, window) : settle(w, agent);
+  return agent?.status === "working" ? followTurn(w, window) : { ...settle(w, agent), agent };
+}
+
+function pruneIfTurnEndedSinceSend(w, res, sentAt) {
+  const endedSince = agentAt(res.agent) >= toWholeSeconds(sentAt);
+  return res.done && endedSince && reportsFinished(w, res.agent, capture(w)) ? pruneAfterWait(w, res, false) : res;
 }
 
 const SEND_EXITS = {
@@ -592,7 +610,8 @@ export function sendCmd(sel, text, opts) {
   const r = workmux.send(targetOf(w), text, { wait: true, until, timeoutSeconds: secs, file: opts.file });
   if (r.code === 0 || r.code === 124) recordGate(w, null);
   const handle = SEND_EXITS[r.code];
-  report(w, handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, window.start, opts);
+  const res = handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 };
+  report(w, r.code === 0 ? pruneIfTurnEndedSinceSend(w, res, window.start) : res, window.start, opts);
 }
 
 // ---------- approve / deny ----------
@@ -890,6 +909,12 @@ function schedulePrune(w, log, checked) {
   return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
 }
 
+function finalLog(w) {
+  const dir = path.join(path.dirname(STATE), "handoffs");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return path.join(dir, `${w.project}-${w.name}-final.txt`);
+}
+
 function cleanupSelf(opts) {
   const top = gitTry(process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   const real = (p) => (p && fs.existsSync(p) ? fs.realpathSync(p) : null);
@@ -994,6 +1019,8 @@ function runCleanup(opts, only = null) {
       if (opts.kill) forgetWorker(w);
       continue;
     }
+    const finished = mode === "finished" ||
+      (!only && !w.pruned && agent?.status === "done" && reportsFinished(w, agent, capture(w)));
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
     const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
     const waitingOnHuman = mode !== "self" && mode !== "never-started" && (agent?.status === "waiting" ||
@@ -1031,7 +1058,7 @@ function runCleanup(opts, only = null) {
       else if (idlePastThreshold && !stoppedForCheck) reason = commitsAhead === 0 ? "idle-finished" : "idle-pushed";
     }
     const skipReasons = [];
-    if (mode === "self" && !reason) {
+    if ((mode === "self" || finished) && !reason) {
       const open = !reviewer && pr?.state === "OPEN";
       reason = open ? "pr-open" : "self-finished";
       if (open) skipReasons.push(`PR #${pr.number} is open`);
@@ -1044,7 +1071,7 @@ function runCleanup(opts, only = null) {
       if (isRunningFooter(text) || openHumanPrompt(text, w.harness)) skipReasons.push("its window shows it running or asking");
     }
     if (!reason) continue;
-    if (only && !pr && gh.failed()) skipReasons.push("could not check for a PR");
+    if ((only || finished) && !pr && gh.failed()) skipReasons.push("could not check for a PR");
 
     if (wt.dirty && !opts["kill-dirty"]) {
       const listed = w.agent === "planner" ? uncommittedPaths(w.path).files : [];
@@ -1103,8 +1130,7 @@ function runCleanup(opts, only = null) {
       if (skipReasons.length) {
         skipped.push({ worker: target, reasons: skipReasons, ...(patchFile ? { patchFile } : {}) });
       } else if (mode === "self") {
-        fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
-        const log = path.join(handoffDir, `${w.project}-${w.name}-final.txt`);
+        const log = finalLog(w);
         saveWorker({ ...w, pruned: { at: new Date(now).toISOString(), log } });
         if (schedulePrune(w, log, only.checked)) {
           item.action = "scheduled";
@@ -1118,11 +1144,16 @@ function runCleanup(opts, only = null) {
           skipped.push({ worker: target, reasons: ["tmux run-shell failed"] });
         }
       } else {
+        const log = finished ? finalLog(w) : null;
+        if (log) fs.writeFileSync(log, capture(w, 200) || "", { mode: 0o600 });
         const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
           item.action = "killed";
           killed.push(target);
-          forgetWorker(w);
+          if (log) {
+            item.log = log;
+            saveWorker({ ...w, pruned: { at: new Date(now).toISOString(), log } });
+          } else forgetWorker(w);
           if (w.trusted) setTrust(w.harness, w.trusted, false);
           if (releaseIssue) {
             const rr = spawnSync(process.execPath, [boardScript, "release", String(releaseIssue), "--repo", slug], {
@@ -1163,7 +1194,7 @@ function printCleanup(summary, opts) {
     const relTag = c.releasedIssue ? ` [released #${c.releasedIssue}]`
       : c.releaseIssue ? ` [would release #${c.releaseIssue}]` : "";
     const resumeTag = c.resumeCommand ? ` [resume: ${c.resumeCommand}]` : "";
-    const logTag = c.log ? ` [removed in 60s, last output: ${c.log}]` : "";
+    const logTag = c.log ? ` [${c.action === "scheduled" ? "removed in 60s, " : ""}last output: ${c.log}]` : "";
     console.log(`${c.worker.padEnd(32)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${patchTag}${relTag}${resumeTag}${logTag}`);
   }
   if (!opts.kill && !opts.self) console.log("\ndry run: pass --kill to remove safe workers and release dead-spawn board claims");
