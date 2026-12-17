@@ -10,11 +10,16 @@ const SEVERITY_RANK = { note: 1, low: 1, warning: 2, medium: 2, error: 3, high: 
 const NO_CODE_SCANNING = /no analysis found|(?:not|must be) enabled/i;
 const CI_RUN_FIELDS = "workflowName,status,conclusion,event,url,createdAt";
 
-export function signalBranch(item) {
+function branchStem(item) {
   const [kind, ...rest] = item.split(":");
   const name = rest.join(":").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   return `fix/${kind}-${name || "workflow"}`;
 }
+
+/** A branch per dispatch: worker cleanup keeps local branches, so a reused name would start from the old fix. */
+export const newSignalBranch = (item) => `${branchStem(item)}-t${Math.floor(Date.now() / 1000)}`;
+
+export const isSignalBranch = (item, branch) => new RegExp(`^${branchStem(item)}-t\\d{10}$`).test(String(branch || ""));
 
 const firstLine = (text) => text.split("\n")[0];
 
@@ -25,13 +30,14 @@ function read(gh, slug, args, what) {
 }
 
 function mergedAfter({ slug, prsOf }, item, evidenceAt) {
-  const branch = signalBranch(item);
-  return prsOf(slug).some((p) => p.headRefName === branch && Date.parse(p.mergedAt) > Date.parse(evidenceAt));
+  return prsOf(slug).some((p) => isSignalBranch(item, p.headRefName) && Date.parse(p.mergedAt) > Date.parse(evidenceAt));
 }
+
+const defaultBranch = ({ slug, gh }) => read(gh, slug, ["api", `repos/${slug}`], "the default branch").default_branch;
 
 function ciMain(context) {
   const { slug, gh, signals } = context;
-  const base = read(gh, slug, ["api", `repos/${slug}`], "the default branch").default_branch;
+  const base = defaultBranch(context);
   const runs = read(gh, slug, ["run", "list", "-R", slug, "--branch", base, "--limit", String(signals.run_list_limit),
     "--json", CI_RUN_FIELDS], "the CI runs");
   const latest = new Map();
@@ -59,7 +65,8 @@ function openAlerts({ slug, gh }) {
 
 function alertItem(alert) {
   const { path, start_line: line } = alert.most_recent_instance.location;
-  const severity = alert.rule.security_severity_level || alert.rule.severity;
+  const { severity: level, security_severity_level: security } = alert.rule;
+  const severity = (SEVERITY_RANK[security] || 0) >= rankOf(alert) ? security : level;
   const where = `${path}:${line}`;
   return {
     item: `alert:${alert.number}`, title: `${alert.rule.id} at ${where}`, url: alert.html_url,
@@ -78,7 +85,8 @@ function codeScanning(context) {
   let analysedAt;
   const awaitingAnalysis = (item) => {
     if (!mergedAfter(context, item, 0)) return false;
-    analysedAt ??= read(gh, slug, ["api", `repos/${slug}/code-scanning/analyses?per_page=1`], "the latest analysis")[0]?.created_at;
+    analysedAt ??= read(gh, slug, ["api", `repos/${slug}/code-scanning/analyses?ref=refs/heads/${defaultBranch(context)}&per_page=1`],
+      "the latest analysis")[0]?.created_at;
     return mergedAfter(context, item, analysedAt);
   };
   return alerts.map(alertItem).filter((x) => !awaitingAnalysis(x.item));

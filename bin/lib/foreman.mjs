@@ -10,7 +10,7 @@ import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs"
 import {
   QUOTA, WINDOW_SECONDS, liveWorkerCounts, quotaFor, toktopQuota, windowName,
 } from "./router.mjs";
-import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, signalBranch } from "./foreman-signals.mjs";
+import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
 
 const FOREMAN_CONTRACT = 1;
 
@@ -19,10 +19,7 @@ const FOREMAN_HARD_STOPS = "production data or deploys, real messages to real pe
 
 const FOREMAN_PR_FIELDS = "number,state,headRefName,headRefOid,autoMergeRequest,closingIssuesReferences,closedAt,mergedAt";
 
-const FOREMAN = {
-  board_timeout_seconds: 120, pr_list_limit: 200, sources: ["board", "ci-main", "code-scanning"], ...(CONFIG.foreman || {}),
-  signals: { min_severity: "error", run_list_limit: 100, ...CONFIG.foreman?.signals },
-};
+const FOREMAN = { board_timeout_seconds: 120, pr_list_limit: 200, ...(CONFIG.foreman || {}) };
 
 const ITEM_RE = /^([^/\s#]+\/[^/\s#]+)#(\d+)$/;
 const PARK_LABEL = "needs-decision";
@@ -100,6 +97,7 @@ function boardItems({ slug, gh, project }) {
 const FOREMAN_SOURCES = { board: boardItems, ...SIGNAL_SOURCES };
 
 function enabledSources() {
+  if (!Array.isArray(FOREMAN.sources) || !FOREMAN.signals) die("config error: foreman needs a sources list and a signals block");
   const unknown = FOREMAN.sources.filter((s) => !Object.hasOwn(FOREMAN_SOURCES, s));
   if (unknown.length) die(`config error: unknown foreman.sources ${unknown.join(", ")}`);
   return Object.entries(FOREMAN_SOURCES).filter(([name]) => FOREMAN.sources.includes(name)).map(([, source]) => source);
@@ -120,7 +118,7 @@ function workLines(next) {
   }
   return [
     next.task,
-    `Have the developer agent fix this one item and nothing else, in one worker (\`fleet-worker spawn developer ${signalBranch(next.item)} --codemaxxing\`). Use exactly that branch name.`,
+    `Have the developer agent fix this one item and nothing else, in one worker (\`fleet-worker spawn developer ${newSignalBranch(next.item)} --codemaxxing\`). Use exactly that branch name.`,
     "Only fix what is red: never create issues or add features.",
   ];
 }
@@ -149,8 +147,8 @@ function prClosesItem(pr, slug, number) {
 function itemRef(item, repoSlug) {
   const board = item.match(ITEM_RE);
   if (!board) {
-    const branch = signalBranch(item);
-    return { slug: repoSlug, onBranch: (b) => b === branch, claims: (pr) => pr.headRefName === branch };
+    const onBranch = (b) => isSignalBranch(item, b);
+    return { slug: repoSlug, onBranch, claims: (pr) => onBranch(pr.headRefName) };
   }
   const [, slug, digits] = board;
   const number = Number(digits);

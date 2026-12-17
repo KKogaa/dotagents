@@ -3139,7 +3139,7 @@ test("foreman-cycle turns a red default branch into one ci:<workflow> bug fix wi
   const { answer, t } = signalRun({ gh: { runList: RED, alerts: ALERTS } });
   assert.equal(answer.item, "ci:Run tests");
   assert.equal(answer.reason, "ci-main: Run tests failure");
-  for (const part of ["Bug fix", RED[0].url, "spawn developer fix/ci-run-tests --codemaxxing", "never create issues"]) {
+  for (const part of ["Bug fix", RED[0].url, "spawn developer fix/ci-run-tests-t", "never create issues"]) {
     assert.ok(answer.prompt.includes(part), part);
   }
   assert.ok(answer.policy_state.started["ci:Run tests"]);
@@ -3168,7 +3168,7 @@ test("foreman-cycle dispatches the worst alert at or above min_severity, with ru
   const { answer } = signalRun({ gh: { alerts: ALERTS } });
   assert.equal(answer.item, "alert:5");
   assert.equal(answer.reason, "code-scanning: error #5 js/rule-5");
-  for (const part of ["js/rule-5", "src/a.js:5", "fix/alert-5"]) assert.ok(answer.prompt.includes(part), part);
+  for (const part of ["js/rule-5", "src/a.js:5", "fix/alert-5-t"]) assert.ok(answer.prompt.includes(part), part);
   assert.equal(signalRun({ gh: { alerts: [scanAlert(4, "warning")] } }).answer.action, "idle");
   const high = scanAlert(4, "warning", { security_severity_level: "high" });
   assert.equal(signalRun({ gh: { alerts: [high] } }).answer.item, "alert:4");
@@ -3189,19 +3189,21 @@ test("foreman-cycle keeps the order board, ci-main, code-scanning and leaves out
 
 test("foreman-cycle reports the outcome of a signal item from its branch", () => {
   const outcomes = (prs) => signalRun({ gh: { prs }, input: { orchestrators: [], in_flight: ["ci:Run tests"] } }).answer.outcomes;
-  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests" })]).map((o) => o.result), ["merged"]);
-  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests-e2e" })]).map((o) => o.result), ["failed"]);
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests-t1700000000" })]).map((o) => o.result), ["merged"]);
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests-e2e-t1700000000" })]).map((o) => o.result), ["failed"]);
 });
 
 test("foreman-cycle waits for new evidence before redoing a merged signal fix", () => {
   const merged = (headRefName) => [loopPr(9, "MERGED", { headRefName, mergedAt: "2026-04-01T00:00:00Z" })];
   const action = (gh) => signalRun({ gh }).answer.action;
-  assert.equal(action({ runList: RED, prs: merged("fix/ci-run-tests") }), "idle");
+  assert.equal(action({ runList: RED, prs: merged("fix/ci-run-tests-t1700000000") }), "idle");
   const later = [ciRun("Run tests", "failure", { createdAt: "2026-04-02T00:00:00Z" })];
-  assert.equal(action({ runList: later, prs: merged("fix/ci-run-tests") }), "dispatch");
+  assert.equal(action({ runList: later, prs: merged("fix/ci-run-tests-t1700000000") }), "dispatch");
   const alerts = [scanAlert(5, "error")];
-  assert.equal(action({ alerts, prs: merged("fix/alert-5") }), "idle");
-  assert.equal(action({ alerts, prs: merged("fix/alert-5"), analysedAt: "2026-04-02T00:00:00Z" }), "dispatch");
+  assert.equal(action({ alerts, prs: merged("fix/alert-5-t1700000000") }), "idle");
+  const analysed = signalRun({ gh: { alerts, prs: merged("fix/alert-5-t1700000000"), analysedAt: "2026-04-02T00:00:00Z" } });
+  assert.equal(analysed.answer.action, "dispatch");
+  assert.ok(analysed.t.ghCalls().some(({ args }) => args[1]?.includes("/analyses?ref=refs/heads/main&")));
 });
 
 test("foreman-cycle treats a repo without code scanning as clean and fails on other read errors", () => {

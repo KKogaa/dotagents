@@ -205,6 +205,6 @@ export function checkResults(rollup) {
 }
 
 export function ghCall(gh, args, slug) {
-  const r = spawnSync("gh", args, { encoding: "utf8", env: gh.envFor(slug), timeout: 30000, stdio: ["ignore", "pipe", "pipe"] });
+  const r = spawnSync("gh", args, { encoding: "utf8", env: gh.envFor(slug), timeout: 30000, maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] });
   return { ok: !r.error && r.status === 0, out: r.stdout || "", err: (r.stderr || r.error?.message || "").trim() };
 }
