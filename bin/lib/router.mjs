@@ -19,7 +19,7 @@ const AGY_BRAIN_DIRS = [
 
 const WINDOWS = { "5h": 5 * 3600e3, "7d": 7 * 86400e3 };
 
-const WINDOW_SECONDS = CONFIG.quota?.window_seconds || {};
+export const WINDOW_SECONDS = CONFIG.quota?.window_seconds || {};
 
 const numOr = (v, fallback) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
 
@@ -30,7 +30,7 @@ const QUOTA_DEFAULTS = RAW_QUOTA.defaults || {};
 const RAW_BALANCE = RAW_QUOTA.balance && typeof RAW_QUOTA.balance === "object" && !Array.isArray(RAW_QUOTA.balance)
   ? RAW_QUOTA.balance : null;
 
-const QUOTA = {
+export const QUOTA = {
   source: "toktop",
   block_at_used_pct: 100,
   max_age_minutes: 30,
@@ -297,7 +297,7 @@ function parseQuotaRow(q, now, maxAge) {
 
 let quotaCache;
 
-function toktopQuota(now = Date.now()) {
+export function toktopQuota(now = Date.now()) {
   if (quotaCache) return quotaCache;
   const setting = process.env.FLEET_ROUTE_TOKTOP || "";
   if (QUOTA.source !== "toktop" || setting === "off") return (quotaCache = { ok: false, why: "off", rows: [] });
@@ -317,7 +317,7 @@ function toktopQuota(now = Date.now()) {
   return (quotaCache = { ok: true, why: null, rows });
 }
 
-const windowName = (w) => ({ five_hour: "5h", weekly: "weekly" })[w] || w;
+export const windowName = (w) => ({ five_hour: "5h", weekly: "weekly" })[w] || w;
 
 const quotaText = (q) => `toktop: ${windowName(q.window)} quota ${Math.round(q.used_pct)}% used${q.resets_at ? `, resets ${q.resets_at}` : ""}`;
 
@@ -335,7 +335,7 @@ function addWorkerKeys(counts, w) {
   for (const k of markKeys(w.harness, w.model)) counts[k] = (counts[k] || 0) + 1;
 }
 
-function liveWorkerCounts(state, source) {
+export function liveWorkerCounts(state, source) {
   const workers = Object.values(state.workers || {});
   const agents = source.snapshots();
   const counts = {};

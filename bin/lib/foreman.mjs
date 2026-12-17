@@ -4,9 +4,12 @@ import path from "node:path";
 import * as workmux from "./workmux.mjs";
 import { die } from "./cli.mjs";
 import { ROOT, CONFIG } from "./config.mjs";
-import { targetOf, readWorkers, mergeArmed } from "./state.mjs";
+import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall } from "./git.mjs";
-import { agentFor, capture, AUTONOMY_LINE, settle } from "./runtime.mjs";
+import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
+import {
+  QUOTA, WINDOW_SECONDS, liveWorkerCounts, quotaFor, toktopQuota, windowName,
+} from "./router.mjs";
 
 const FOREMAN_CONTRACT = 1;
 
@@ -19,7 +22,47 @@ const FOREMAN = { board_timeout_seconds: 120, pr_list_limit: 200, ...(CONFIG.for
 
 const ITEM_RE = /^([^/\s#]+\/[^/\s#]+)#(\d+)$/;
 
-const foremanPreCheck = () => null;
+function foremanPreCheck(input, outcomes) {
+  const { harness, slice_pct, ceiling_pct, cycle_interval_seconds } = FOREMAN.quota || {};
+  if (!(slice_pct > 0 && cycle_interval_seconds > 0)) {
+    die("config error: foreman.quota needs a positive slice_pct and cycle_interval_seconds");
+  }
+  if (!(ceiling_pct < QUOTA.block_at_used_pct)) {
+    die(`config error: foreman.quota.ceiling_pct (${ceiling_pct}) must be below quota.block_at_used_pct (${QUOTA.block_at_used_pct})`);
+  }
+  const now = Date.now();
+  const retryAt = now + cycle_interval_seconds * 1000;
+  const pause = (until, reason) => ({ action: "pause_until", until: new Date(until).toISOString(), reason });
+  const live = liveWorkerCounts(readState(), SOURCE);
+  const { rows } = quotaFor(harness, 1);
+  const unread = Object.keys(WINDOW_SECONDS).filter((w) => !rows.some((q) => q.window === w && q.used_pct !== null));
+  if (unread.length || !rows.length) {
+    const why = toktopQuota().why || (unread.length ? `no ${unread.map(windowName).join(" or ")} reading` : "no reading");
+    return { pause: pause(retryAt, `quota unknown for ${harness} (${why})`) };
+  }
+  const finished = new Set(outcomes.filter((o) => o.result !== "gated").map((o) => o.item));
+  const running = input.in_flight.filter((i) => !finished.has(i)).length;
+  const reserved = running * QUOTA.reserve_pct_per_worker;
+  const busy = Math.max(live[harness] || 0, running) * QUOTA.reserve_pct_per_worker;
+  const windows = Object.fromEntries(rows.filter((q) => q.used_pct !== null).map((q) => {
+    const name = windowName(q.window);
+    const last = input.policy_state?.quota?.[name];
+    const sameWindow = last && !(Date.parse(last.resets_at) <= now) && q.used_pct >= last.baseline_pct;
+    const baseline = sameWindow ? last.baseline_pct : q.used_pct;
+    return [name, { resets_at: q.resets_at ?? (sameWindow ? last.resets_at : null), baseline_pct: baseline,
+      used_pct: q.used_pct, spent_pct: q.used_pct - baseline, reserved_pct: reserved }];
+  }));
+  const over = Object.entries(windows).flatMap(([name, w]) => {
+    const until = Date.parse(w.resets_at) || retryAt;
+    if (w.used_pct + busy >= ceiling_pct) {
+      return [{ until, reason: `quota ceiling reached (${name}: ${Math.round(w.used_pct + busy)}/${ceiling_pct})` }];
+    }
+    const spent = w.spent_pct + reserved;
+    return spent >= slice_pct ? [{ until, reason: `quota slice reached (${name}: +${Math.round(spent)}/${slice_pct})` }] : [];
+  });
+  if (!over.length) return { windows };
+  return { windows, pause: pause(Math.max(...over.map((o) => o.until)), over.map((o) => o.reason).join("; ")) };
+}
 
 const FOREMAN_SOURCES = [boardItems];
 
@@ -157,11 +200,12 @@ export function foremanCycle(opts) {
   const gh = makeGhHelper();
   const dispatchedAt = input.policy_state?.started || {};
   const outcomes = foremanOutcomes(input, gh, dispatchedAt);
-  const decision = foremanPreCheck(input) || foremanDecision(input, { slug, gh, project: opts.project });
+  const quota = foremanPreCheck(input, outcomes);
+  const decision = quota.pause || foremanDecision(input, { slug, gh, project: opts.project });
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
   if (decision.action === "dispatch") started[decision.item] = new Date().toISOString();
   console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, ...(outcomes.length ? { outcomes } : {}),
-    policy_state: { ...input.policy_state, started } }));
+    policy_state: { ...input.policy_state, started, ...(quota.windows ? { quota: quota.windows } : {}) } }));
 }
 
 // ---------- permissions ----------
