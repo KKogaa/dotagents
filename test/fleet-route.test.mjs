@@ -687,6 +687,8 @@ test("spawn writes no Claude Code trust for --pr workers, their handoffs or othe
   assert.equal(t.state().workers["proj:review"].harness, "claude-code");
   const handoff = claudeSpawn(t, repo, "pr-12-handoff", "--from", "proj:pr-12");
   assert.equal(handoff.code, 0, handoff.err);
+  const again = claudeSpawn(t, repo, "pr-12-again", "--from", "proj:pr-12-handoff");
+  assert.equal(again.code, 0, again.err);
   const agy = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
   assert.equal(agy.code, 0, agy.err);
   assert.equal(t.state().workers["proj:feat-7"].harness, "agy");
