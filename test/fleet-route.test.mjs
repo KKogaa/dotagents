@@ -648,6 +648,66 @@ test("spawn never trusts a --pr agy worker, and takes the trust back when workmu
   assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { model: "x", trustedWorkspaces: ["/elsewhere"] });
 });
 
+const claudeSpawn = (t, repo, ...args) => t.runIn(repo, "spawn", "developer", ...args, "--prompt", "x", "--no-sync", "--skip", "agy");
+
+test("spawn trusts the main checkout for Claude Code, not the worktree, keeping every other key", () => {
+  const t = setup();
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const linked = path.join(t.dir, "linked");
+  git(repo, "worktree", "add", "-q", "-b", "side", linked);
+  const root = fs.realpathSync(repo);
+  const file = path.join(t.home, ".claude.json");
+  const others = { "/elsewhere": { hasTrustDialogAccepted: false, history: ["h"] } };
+  const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, JSON.stringify({ userID: "u", projects: others }), { mode: 0o640 });
+  fs.chmodSync(file, 0o640);
+
+  const r = claudeSpawn(t, linked, "feat/7");
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(read(), { userID: "u", projects: { ...others, [root]: { hasTrustDialogAccepted: true } } });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+  assert.equal(t.state().workers["linked:feat-7"].trusted, undefined, "cleanup has nothing to take back");
+
+  fs.writeFileSync(file, JSON.stringify({ projects: { [root]: { hasTrustDialogAccepted: false, allowedTools: ["a"] } } }));
+  assert.equal(claudeSpawn(t, repo, "feat/8").code, 0);
+  assert.deepEqual(read().projects[root], { hasTrustDialogAccepted: true, allowedTools: ["a"] });
+
+  const before = fs.statSync(file).ino;
+  assert.equal(claudeSpawn(t, repo, "feat/9").code, 0);
+  assert.equal(fs.statSync(file).ino, before, "no write when already trusted");
+});
+
+test("spawn writes no Claude Code trust for --pr workers, their handoffs or other harnesses", () => {
+  const t = setup({}, { workers: { "proj:pr-12": worker("pr-12", "claude-code", "sonnet", { pr: 12 }) } });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const file = path.join(t.home, ".claude.json");
+
+  const pr = t.runIn(repo, "spawn", "reviewer", "--pr", "12", "--name", "review", "--prompt", "x", "--no-sync", "--skip", "agy");
+  assert.equal(pr.code, 0, pr.err);
+  assert.equal(t.state().workers["proj:review"].harness, "claude-code");
+  const handoff = claudeSpawn(t, repo, "pr-12-handoff", "--from", "proj:pr-12");
+  assert.equal(handoff.code, 0, handoff.err);
+  const again = claudeSpawn(t, repo, "pr-12-again", "--from", "proj:pr-12-handoff");
+  assert.equal(again.code, 0, again.err);
+  const agy = t.runIn(repo, "spawn", "developer", "feat/7", "--prompt", "x", "--no-sync");
+  assert.equal(agy.code, 0, agy.err);
+  assert.equal(t.state().workers["proj:feat-7"].harness, "agy");
+  assert.ok(!fs.existsSync(file));
+});
+
+test("spawn starts no Claude Code worker over an invalid ~/.claude.json", () => {
+  const t = setup();
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const file = path.join(t.home, ".claude.json");
+  fs.writeFileSync(file, "{ not json");
+
+  const r = claudeSpawn(t, repo, "feat/7");
+  assert.equal(r.code, 1);
+  assert.match(r.err, /not valid JSON.*trust the folder by hand/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
+  assert.ok(!t.wmCalls().some((c) => c.args[0] === "add" && !c.args.includes("--help")));
+});
+
 test("wait settles on done and waiting, and doesn't trust agy's done when its output asks the human", () => {
   const workers = { "proj:c1": worker("c1", "claude-code", "sonnet"), "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
   const done = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": "All done." } }, { workers });

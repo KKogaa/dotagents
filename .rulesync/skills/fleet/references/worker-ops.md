@@ -20,11 +20,10 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
 - **Trust dialogs:** agy and Claude Code ask to trust a new folder before they start. For agy,
   `spawn` adds the worker's exact worktree path to `trustedWorkspaces` in
   `~/.gemini/antigravity-cli/settings.json` first (agy doesn't trust subfolders of a trusted
-  folder), and `cleanup` removes it with the worker. A `spawn --pr` worker checks out someone
-  else's code, so it is never trusted for you: tell the human to accept agy's trust dialog in
-  its window (`workmux dashboard`) after reading what the PR changes, or `wait --first-turn`
-  exits 6 there. For Claude Code, accept the dialog once in a parent folder of the repos
-  (Claude Code does trust subfolders), or every Claude worker stops at it.
+  folder), and `cleanup` removes it with the worker. For Claude Code, see "Permission dialogs".
+  A `spawn --pr` worker checks out someone else's code, so nothing is trusted for it: tell the
+  human to accept the dialog in its window (`workmux dashboard`) after reading what the PR
+  changes, or `wait --first-turn` exits 6 there.
 - **Spawn:** `spawn` picks the harness and model (SKILL.md, "Choosing the model"), writes the
   prompt (`worker-rules.md`, which makes the worker act **directly** as the agent, followed by
   your handoff) and runs `workmux add` in the repo:
@@ -204,6 +203,13 @@ is working or asks something else: the human answered in its window. Read
 Workers `fleet-worker` didn't start have no record, so no such check.
 
 ## Permission dialogs
+
+**Workspace trust.** `spawn` and `handoff` mark the repo's main checkout as trusted for
+Claude Code (`projects[<root>].hasTrustDialogAccepted` in `~/.claude.json`; worktrees are
+checked against that root, and a trusted parent folder doesn't cover a nested repo). It stays
+trusted after `cleanup`. Workers for someone else's PR (`--pr`, and their handoffs) set
+nothing, but skip the dialog anyway if the repo is already trusted. If the file isn't valid
+JSON, `spawn` stops: fix it or trust the repo by hand.
 
 Claude Code can stop a worker or one of its subagents on a permission dialog even with
 permissions skipped, while workmux still says working. `wait` and `send` exit `2` with the

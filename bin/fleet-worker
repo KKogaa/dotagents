@@ -9,7 +9,9 @@
 //       --pr checks out that PR instead (branch defaults to pr-<n>). For a harness that asks
 //       to trust a new folder (agy), the worktree path is added to its trusted list first
 //       (`trust_file` in fleet-models.json), except with --pr (the human accepts the
-//       dialog for someone else's code); cleanup removes it again. The worker is recorded
+//       dialog for someone else's code); cleanup removes it again. For Claude Code, the
+//       repo's main checkout is marked trusted (`project_trust_file`), except for a --pr
+//       worker or its handoff, and stays trusted. The worker is recorded
 //       so wait, send, handoff and cleanup know its repo, harness and model. Prints its
 //       target (<project>:<name>). --from records it as the handoff of that worker (the
 //       spawn `handoff` prints passes it). Says when it balanced, as pick does, and records

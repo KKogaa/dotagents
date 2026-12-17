@@ -96,6 +96,28 @@ const agentOf = (target) => (CONFIG.roles[target] ? CONFIG.roles[target].agents?
 
 const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-");
 
+const homeFile = (setting) => setting.replace(/^~(?=\/)/, os.homedir());
+
+function readSettings(file, failure) {
+  if (!fs.existsSync(file)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new FleetError(`${failure}: ${file} is not valid JSON (${e.message}); fix it or trust the folder by hand`);
+  }
+}
+
+function writeSettings(file, settings) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const exists = fs.existsSync(file);
+  const real = exists ? fs.realpathSync(file) : file;
+  const mode = exists ? fs.statSync(real).mode & 0o777 : 0o600;
+  const tmp = `${real}.fleet-route-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode });
+  fs.chmodSync(tmp, mode);
+  fs.renameSync(tmp, real);
+}
+
 /**
  * Add a worker's folder to, or remove it from, the trusted list of a harness that asks
  * before it starts in a new folder (agy: `trust_file` in fleet-models.json, its
@@ -106,24 +128,30 @@ const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-");
 function setTrust(harness, dir, trust) {
   const setting = CONFIG.harnesses[harness]?.trust_file;
   if (!setting) return false;
-  const file = setting.replace(/^~(?=\/)/, os.homedir());
-  let settings = {};
-  if (fs.existsSync(file)) {
-    try {
-      settings = JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch (e) {
-      throw new FleetError(`can't ${trust ? "trust" : "untrust"} ${dir} for ${harness}: ${file} is not valid JSON (${e.message}); fix it or trust the folder by hand`);
-    }
-  }
+  const file = homeFile(setting);
+  const settings = readSettings(file, `can't ${trust ? "trust" : "untrust"} ${dir} for ${harness}`);
   const trusted = Array.isArray(settings.trustedWorkspaces) ? settings.trustedWorkspaces : [];
   if (trusted.includes(dir) === trust) return false;
   settings.trustedWorkspaces = trust ? [...trusted, dir] : trusted.filter((d) => d !== dir);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.fleet-route-${process.pid}`;
-  const mode = fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
-  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode });
-  fs.renameSync(tmp, file);
+  writeSettings(file, settings);
   return true;
+}
+
+/** Claude Code keys a worktree's trust on the main checkout's root, not on the worktree. */
+function mainRoot(repo) {
+  const common = gitTry(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
+  return common && path.basename(common) === ".git" ? path.dirname(common) : repo;
+}
+
+function trustProject(harness, repo) {
+  const setting = CONFIG.harnesses[harness]?.project_trust_file;
+  if (!setting) return;
+  const root = mainRoot(repo);
+  const file = homeFile(setting);
+  const settings = readSettings(file, `can't trust ${root} for ${harness}`);
+  const project = settings.projects?.[root];
+  if (project?.hasTrustDialogAccepted === true) return;
+  writeSettings(file, { ...settings, projects: { ...settings.projects, [root]: { ...project, hasTrustDialogAccepted: true } } });
 }
 
 export function autonomyCmd(opts) {
@@ -174,6 +202,8 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     base = gitTry(repo, ["rev-parse", "--verify", "-q", `refs/remotes/origin/${b}`]) !== null ? `origin/${b}` : b;
   }
   const agent = agentOf(target);
+  const source = from ? readWorkers()[from] : null;
+  const foreign = Boolean(pr || source?.pr || source?.foreign);
   const dir = path.join(path.dirname(STATE), "prompts");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const promptFile = path.join(dir, `${project}-${name}-${stampNow()}.md`);
@@ -189,6 +219,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
   const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
+  if (!foreign) trustProject(choice.harness, repo);
   const r = workmux.add(args, { cwd: repo });
   if (r.code !== 0) {
     if (trusted) setTrust(choice.harness, trustDir, false);
@@ -200,6 +231,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
+    ...(foreign ? { foreign } : {}),
     ...(autonomy === "codemaxxing" ? { autonomy } : {}),
   };
   markSpawnReservationCreated(reservation, worker);
