@@ -57,6 +57,16 @@ export function openAgyDialog(text) {
     options.length - 1 - last <= 3 && !options.some((l) => /for shortcuts/i.test(l));
 }
 
+const FINAL_REPORT = /^(?:[●⏺•✦]\s*)?(?:\*\*)?Final report:/;
+const NEXT_TURN = /^(?:[●⏺]|[>❯]\s)/;
+
+/** Whether the last message above the input box is a worker's final report. */
+export function finalReport(text) {
+  const lines = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()));
+  const report = lines.findLastIndex((l) => FINAL_REPORT.test(l));
+  return report >= 0 && !lines.slice(report + 1).some((l) => NEXT_TURN.test(l));
+}
+
 const QUESTION_FORM = /copilot needs information/i;
 const PERMISSION_DIALOG = /do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i;
 

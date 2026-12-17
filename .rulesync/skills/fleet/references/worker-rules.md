@@ -28,18 +28,13 @@ after `invoke_subagent` or `send_message` to a subagent, make no edits or other 
 end your reply with "Waiting for the `<name>` subagent." and agy wakes you with the result,
 so don't poll. In other harnesses run them in the foreground and wait in the same turn.
 Never end a turn while a background shell or other task you started is still running (nor,
-outside agy, a subagent). When the work is Done or abandoned, end with a short final report
-(PR URL, review verdict, checks, anything left for the human) and stop.
+outside agy, a subagent). When the work is Done or abandoned, end with a final report whose
+first line is `Final report:`, then the outcome (PR URL, review verdict, checks, what is left
+for the human), and stop. The runtime removes this worker when it is finished. Never write
+that line while you wait on the human.
 
 Once the PR has merged on GitHub, never run `workmux merge`, `git merge` or a push to the base
-branch: the only step left is `fleet-route cleanup --self`. If cleanup skips the worktree,
-report the skip reason and stop; don't try to fix it another way.
-
-Your last step, once your PR is armed or merged (personal) or when you end a task with no PR, is
-`~/.aiglobal/bin/fleet-route cleanup --self`; put what it printed in the final report. It
-removes this worker 60s later, or says why it kept it (the orchestrator then handles it). In
-non-personal projects also run it once the PR is Done. Never run it while you wait on the
-human.
+branch.
 
 ## Autonomy
 

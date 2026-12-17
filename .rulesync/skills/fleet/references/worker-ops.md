@@ -184,6 +184,10 @@ Under codemaxxing:
 
 ## Worker cleanup
 
+A worker whose status is done, that asks nothing and whose last message has a line starting
+`Final report:` is removed by `wait`, `send` and the timer sweep, with no idle wait, under the
+same rules as **Self** below; its last output is saved in `handoffs/`.
+
 Workers are pruned automatically in three layers, all with the safety checks below. Run
 `fleet-route cleanup --kill` for whatever is left when a story is Done (personal: merged or
 armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned.
