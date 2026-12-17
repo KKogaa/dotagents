@@ -9,7 +9,7 @@
 //   board claim <issue>               assign yourself, move to In Progress
 //   board move <issue> <status>       todo | in-progress | in-review | done | <name>
 //   board release <issue>             unassign yourself, move back to Todo
-//   board stale [--release]           In Progress stories with no open PR, branch, or live workmux worker
+//   board stale [--release]           In Progress stories with no open PR, branch, or live fleet worker
 //
 // Options: --repo owner/name (default: the current repo), --project owner/number
 // (default: the one Project linked to the repo), --json.
@@ -385,7 +385,7 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release|stale> [args] 
   move <issue> <status>       todo | in-progress | in-review | done | <column name>
   release <issue>             unassign yourself and move back to Todo
   stale [--release]           In Progress stories with no open PR, no remote branch
-                              matching the issue number, and no live workmux worker;
+                              matching the issue number, and no live fleet worker;
                               prints the \`board release <n>\` fix (or runs it with --release)
 
 Pick the account with GH_TOKEN, e.g. GH_TOKEN=$(gh auth token -u <login>) board next`;

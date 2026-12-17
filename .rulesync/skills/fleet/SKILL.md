@@ -117,130 +117,46 @@ deliberation or pasted logs:
   never-commit), and the decisions the human has made;
 - open decisions, with your recommendation, for the agent to confirm with the human;
 - the repo(s), base branch, ticket id, and paths to project config the agent might not
-  find on its own (see workmux below);
+  find on its own (see "Running workers");
 - safety limits: what must not run locally, which environments are off limits, and
   whether anything may send real messages or touch production data.
 
 Scrub real PII from traces; mark any essential facts as never-commit. If the task is vague,
 ask only the questions that change the plan before handing it off.
 
-## Running the work in workmux workers
+## Running workers
 
-workmux is where the fleet works: each worker is a git worktree and branch next to the
-repo (`<repo>__worktrees/<name>`) with the agent running in its own tmux window. When
-`workmux` is installed and you are inside tmux, send implementation and review work to
-workers instead of running the agent in this session or in a subagent of it (an
-implementation subagent here runs on this session's model and grows its context). Run it here only when workmux isn't
-installed, when the human asks for it, or for read-only questions and discovery you need
-before writing the handoff. If you are a worker yourself (your prompt starts with the
-fleet worker rules), do the work here with the agent you were given; don't spawn yourself
-again.
+Send implementation and review work to fleet workers (a git worktree, branch and tmux window
+each) when `workmux` is installed and you are inside tmux. Run the agent in this session only
+when it isn't, when the human asks, or for read-only questions and discovery needed before the
+handoff. If you are a worker yourself (your prompt starts with the fleet worker rules), do the
+work here; don't spawn yourself again.
 
-You, in the human's own session, are the orchestrator: there is no orchestrator
-session and no push event from workers. You learn what a worker did by blocking on
-`fleet-route wait` or `fleet-route send` and reading its output.
+Before you spawn, wait on, answer, hand off or clean up a worker, read
+`references/worker-ops.md`: it has the `fleet-worker` commands, exit codes, human gates,
+parallel waves, the orchestrator ledger and the credential and permission rules.
 
-- Setup: `~/.aiglobal/bin/dotagents doctor` checks workmux, tmux and workmux's status hooks
-  per harness. Without the hooks workmux reports no status, so `wait` can't see the
-  worker: ask the human to run `workmux setup --hooks` (it is interactive). Worktrees sit
-  next to the repo, so a worker finds a workspace's `.claude/fleet.md`, `AGENTS.md` and
-  `CLAUDE.md` by walking up parent folders. agy and Claude Code ask to trust a new folder
-  before they start. For agy, `fleet-route spawn` adds the worker's exact worktree path to
-  `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json` first (agy doesn't
-  trust subfolders of a trusted folder), and `cleanup` removes it with the worker. A
-  `spawn --pr` worker checks out someone else's code, so it is never trusted for you: tell
-  the human to accept agy's trust dialog in its window (`workmux dashboard`) after reading
-  what the PR changes, or `wait --first-turn` exits 6 there. For Claude Code, accept the dialog once in a parent
-  folder of the repos (Claude Code does trust subfolders), or every Claude worker stops at it.
-- **Parallel workers (across repos and within a single repo):** every worker has its own
-  worktree and branch, so several `developer` workers can run at once, one per story. First
-  clear stale claims (`~/.aiglobal/bin/board stale [--release]`) and list ready stories
-  (`board ready`). Fan out in one repo only when stories have no unresolved `dependsOn`
-  between them, disjoint file/module ownership, and no competing migrations, lockfile churn
-  or shared core edits; otherwise land the prerequisite first or stack with `--base`. Every
-  parallel worker prompt carries the same **Coordination contract** block. Never skip
-  verification, push confirmation, or reviewer gates for parallel speed. Steps and the
-  block template: `references/worker-ops.md`.
-- Start a worker with `fleet-route spawn`: it picks the harness and model (see "Choosing
-  the model"), writes the prompt (the fleet worker rules from
-  `references/worker-rules.md`, which make it act **directly** as the agent, followed by
-  your handoff) and runs `workmux add` in the repo:
+- **Autonomy:** run `fleet-worker autonomy` at start and before every gate. `codemaxxing` is
+  unattended (you answer worker gates, except hard stops); `attended` keeps every gate.
+- **Merging:** the profile's "Merge policy" section says who merges and how; how the watcher
+  behaves is in `references/merge.md`.
+- **Reviews:** `developer` runs the `reviewer` gate itself; spawn a reviewer worker only for
+  an external PR or an on-demand review.
 
-  ```bash
-  cd <repo> && ~/.aiglobal/bin/fleet-route spawn developer feat/<issue>-<slug> --prompt-file <handoff.md>
-  ```
+## Rules for every session and handoff
 
-  The base defaults to `origin/develop` when the repo has it, else origin's default
-  branch; `--base <branch>` overrides it, `--pr <n>` checks out a PR instead, `--repo <dir>`
-  targets another repo. It prints the worker as `<project>:<name>`; use that everywhere.
-  The workmux dashboard shows each worker as `<agent> · <model>/<effort>` (when workmux supports `--label`).
-  Only workers started by `spawn` (or `handoff`) are recorded, so `cleanup` never touches
-  the human's own workmux worktrees. For a one-off by hand,
-  `workmux add <branch> -b -a "$(fleet-route pick developer --agent-cmd)" -P <prompt>` works
-  too, but isn't recorded.
-- **Spawn check (required after every spawn):** run
-  `fleet-route wait <worker> --first-turn` to confirm the worker started. If it exits
-  non-zero (6: never reported a status or its agent is gone; 4: quota error, already
-  marked), release any board claim (`board release <issue>`) and move the task with
-  `fleet-route handoff <worker>`.
-- **Waiting and talking to a worker:** `fleet-route wait <worker> [--timeout 10m]` blocks
-  until its turn ends; `fleet-route send <worker> "<text>"` (or `--file`) sends the human's
-  answer and waits for the next turn. Exit codes: 0 done (read its output with
-  `workmux capture <worker> -n 60` before acting; raise `-n` only when the report is cut), 2 waiting for the human (relay a plain-text
-  question, never answer it for them; for a permission dialog see below; under codemaxxing answer
-  it yourself, see Autonomy), 4 usage limit, 5 timeout,
-  6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s] [--max-retries 5]`
-  backs off, resends, keeps waiting). How `wait` detects
-  questions, permission dialogs and `check` status: `references/worker-ops.md`. For several workers at once,
-  `workmux wait <a> <b> --status done --any`, then `fleet-route wait <that worker> --any`.
-  Watch all of them with `workmux dashboard` or `workmux sidebar`.
-- **Permission dialogs:** attended, say which worker is at one; the human answers in its window,
-  so don't ask or offer to. Codemaxxing: `approve`/`deny` as `wait` says.
-- **Human gates:** tell the human in your reply and end the turn, not only in the ledger.
-- **Orchestrator token budget:** turns are the cost. One blocking `wait` per check-in, never
-  drive a worker's pane, capture only the final report, one feature per session. Details:
-  `references/worker-ops.md`.
-- **Autonomy:** run `fleet-route autonomy` at start and before every gate. `codemaxxing`
-  means unattended: the human's goal approval covers the whole run, workers get `Autonomy:
-  codemaxxing` (spawn/handoff do it), and you answer their gates, merge, fix and escalate
-  per `references/worker-ops.md` ("Codemaxxing"). `attended` keeps every gate below.
-- **Search output caps (you and every worker):** search output stays in context and is
-  re-read on every later turn, so cap it where it's produced. Find files with `rg -l`
-  before reading matches; cap matches with `rg -n -m 5 -C 2 --max-columns 200`; scope by
-  path, `-g` or `-t` instead of searching the whole repo; pipe open-ended `rg`, `find`
-  or `git grep` through `| head -50`; read line ranges, not whole files. Widen a search
-  only when the capped result is cut and you need the rest. Put this rule in every
-  worker handoff prompt.
-- A `done` worker waiting on its subagent isn't stalled: it wakes with the result. `wait`
-  keeps waiting (exit 5) and nudges it once after 15 minutes.
-- **Merge policy:** who merges and how is in the profile's "Merge policy" section; follow it
-  for your own merges too. Workers end at Done as `developer` defines it; nobody polls CI,
-  including you. Resume a finished worker for review comments with
-  `fleet-worker spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
-- **Worker cleanup:** workers prune themselves (`cleanup --self`) and `wait` removes merged
-  and never-started ones. For the rest, run `fleet-route cleanup --kill` when a story is
-  Done or abandoned (`cleanup --json` is the dry run); it never removes working workers or
-  unpushed commits. Details: `references/worker-ops.md`.
-- `developer` runs the single verification gate before moving a story to Done
-  (the `reviewer` subagent, in every project), so don't spawn a duplicate reviewer worker after every worker
-  PR. Spawn a reviewer worker only for an external PR or an on-demand review:
-  `fleet-route spawn reviewer --pr <pr> --repo <repo> --prompt "Review PR #<pr>."`
-- Keep a ledger at `~/.local/state/dotagents/orchestrators/<repo-or-workspace>.md`: the
-  goal, each worker (`<project>:<name>`) with its task and state, the decisions the human
-  made, the gates waiting on the human, and the next step. Update it after every spawn,
-  decision and worker report, in a few lines, never with secrets. If this session runs
-  out of quota, the human continues in another harness from that ledger; nothing it was
-  waiting on counts as approved.
-- Permissions: `fleet-route permissions` shows each harness's own rule counts (never rule
-  contents or env values). workmux starts each harness with its own settings, so behavior
-  can differ between harnesses; fleet agy workers also get `--dangerously-skip-permissions`
-  (from `fleet-models.json`; the human's agy settings are untouched). A denied tool call
-  stays denied: ask the human; never retry it another way or loosen a permission to get
-  around it.
-- Credentials: never print, echo or pass token values in prompts, handoffs, reports or
-  command arguments. Inspect config by key names, counts or `jq 'keys'`; `GH_TOKEN=$(gh
-  auth token -u <login>) <cmd>` is fine because the value only reaches the child's
-  environment. Don't revoke, rotate or edit tokens; tell the human what needs rotating.
+- **Search output caps (you and every worker):** search output stays in context and is re-read
+  on every later turn, so cap it where it's produced. Find files with `rg -l` before reading
+  matches; cap matches with `rg -n -m 5 -C 2 --max-columns 200`; scope by path, `-g` or `-t`;
+  pipe open-ended `rg`, `find` or `git grep` through `| head -50`; read line ranges, not whole
+  files. Widen a search only when the capped result is cut. Put this rule in every worker
+  handoff prompt.
+- **Credentials:** never print, echo or pass token values in prompts, handoffs, reports or
+  command arguments. Inspect config by key names, counts or `jq 'keys'`;
+  `GH_TOKEN=$(gh auth token -u <login>) <cmd>` is fine because the value only reaches the
+  child's environment. Don't revoke, rotate or edit tokens; tell the human what needs rotating.
+- **Denied calls:** a denied tool call stays denied: ask the human; never retry it another way
+  or loosen a permission to get around it.
 
 ## Choosing the model
 
@@ -270,7 +186,7 @@ Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 | `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 
-`light` is opt-in: spawn `developer` with `fleet-route spawn light ...` (not
+`light` is opt-in: spawn `developer` with `fleet-worker spawn light ...` (not
 `spawn developer`) only for mechanical, low-risk tasks such as `no-comments` cleanup,
 docs, renames, formatting or dependency bumps. Anything with real logic, debugging or
 cross-repo changes stays on `implement`. Every gate (verification, push, reviewer)
@@ -278,7 +194,7 @@ still applies.
 
 Don't respawn a task in a fresh session when its session stops or hits a limit, and
 don't run the same review on several harnesses at once: every new session re-reads the
-repo and instructions from scratch. Continue it with `fleet-route handoff <worker>`.
+repo and instructions from scratch. Continue it with `fleet-worker handoff <worker>`.
 
 Each harness entry in the file names its CLI and its model and effort flags, which
 become the worker's command (`copilot-fleet --model auto`, `claude --model opus --effort high`,
@@ -314,13 +230,3 @@ mirrors its candidate order (a test keeps them in sync).
 - agy quota pools: agy's Gemini and Claude models have separate quotas, so mark the
   pool of the model that hit the error (`agy:gemini` or `agy:claude`), not all of
   `agy`. The other pool stays routable. `fleet-route usage` shows agy quota and tokens per pool.
-- A worker can't change harness, and a model is never switched inside a running
-  worker. To move a stopped worker's work, run `fleet-route handoff <worker>` (after its
-  turn ended): it saves the old worktree's uncommitted changes as a patch without
-  touching that worktree, writes a handoff task naming the new harness and model, and
-  prints the `fleet-route spawn` (a new branch from the old one; the new worker pushes to
-  the old branch, where any PR lives) for the next available candidate. For agy it uses
-  the model the worker was spawned with, so it can move from Gemini to agy Claude;
-  `--from-model <model>` overrides it, and a worker `spawn` didn't start skips all of agy
-  unless one pool is marked. Show the human the plan, then run it or pass `--spawn`.
-  Leave the old worker alone; the human decides whether to remove it.

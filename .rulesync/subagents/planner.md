@@ -84,6 +84,5 @@ recommendations, and a question asking the human to approve it. Apply their edit
 the file and ask again until they approve. Only the human's explicit yes approves it.
 
 Once approved, record their decisions in the file, leave no open ones, and change the
-status line to `Status: approved`. Then, as a workmux worker, run
-`~/.aiglobal/bin/fleet-route cleanup --self` as your last step. Report the handoff line
-`Plan: approved, <absolute path>` and what cleanup printed.
+status line to `Status: approved`. End with your final report, including the handoff line
+`Plan: approved, <absolute path>`.

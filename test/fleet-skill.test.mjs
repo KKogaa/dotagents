@@ -33,10 +33,10 @@ test("fleet SKILL.md model table lists every role's candidates in fleet-models.j
 
 test("codemaxxing is documented where the orchestrator and every gated agent read it", () => {
   const read = (...p) => fs.readFileSync(path.join(ROOT, ".rulesync", ...p), "utf8");
-  assert.match(fs.readFileSync(SKILL, "utf8"), /fleet-route autonomy/);
+  assert.match(fs.readFileSync(SKILL, "utf8"), /fleet-worker autonomy/);
   const ops = read("skills", "fleet", "references", "worker-ops.md");
   assert.match(ops, /## Codemaxxing/);
-  for (const needle of ["fleet-route autonomy", "handoff <worker> --spawn", "--retry-rate-limit", "max_fix_attempts", "Hard stops"]) {
+  for (const needle of ["fleet-worker autonomy", "fleet-worker handoff <worker> --spawn", "--retry-rate-limit", "max_fix_attempts", "Hard stops"]) {
     assert.ok(ops.includes(needle), `worker-ops.md mentions ${needle}`);
   }
   for (const f of [["skills", "fleet", "references", "worker-rules.md"], ["subagents", "developer.md"], ["subagents", "planner.md"],

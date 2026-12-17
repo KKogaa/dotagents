@@ -8,7 +8,7 @@ reader in dotagents, workmux and toktop.
 |---|---|---|---|
 | `~/.local/state/workmux/runs.jsonl` | workmux | rewritten whole under a lock | one header per run |
 | `~/.local/state/workmux/run-events.jsonl` | workmux | append-only | one row per status change |
-| `~/.local/state/dotagents/run-facts.jsonl` | dotagents (`bin/fleet-route`) | append-only | start, handoff, intervention, outcome, cost, sessions, review, rework, proposal |
+| `~/.local/state/dotagents/run-facts.jsonl` | dotagents (`bin/fleet-worker`, `bin/fleet-route`) | append-only | start, handoff, intervention, outcome, cost, sessions, review, rework, proposal |
 
 All three are JSON Lines: one JSON object per line. toktop writes none of them; it
 answers cost and session queries by directory and time range.
@@ -18,10 +18,10 @@ answers cost and session queries by directory and time range.
 - Format: unix seconds in hex, a dash, 16 hex characters, all lowercase
   (`^[0-9a-f]+-[0-9a-f]{16}$`), for example `6b1f0a00-9f2c4e1ab37d5c80`. This is the
   id workmux generates today.
-- `bin/fleet-route` generates it for fleet runs and passes it with
+- `bin/fleet-worker` generates it for fleet runs and passes it with
   `workmux add --meta run_id=<id>` when `workmux add --help` lists `run_id` under
   `--meta`. With any other workmux, including one whose `--meta` rejects unknown
-  keys, `fleet-route` passes no `run_id` and reads workmux's id back from
+  keys, `fleet-worker` passes no `run_id` and reads workmux's id back from
   `runs.jsonl` by worktree path.
 - workmux generates it for every other run, and exports it to the worker as
   `WORKMUX_RUN_ID`.
@@ -341,7 +341,7 @@ Human rework after merge, written by `fleet-route runs --refresh`. No row when
 ### `proposal`
 
 One row per improvement proposal opened as a PR. Its `run_id` is that of the run
-that opened it (`WORKMUX_RUN_ID`); outside a worker, `fleet-route` generates one.
+that opened it (`WORKMUX_RUN_ID`); outside a worker, `fleet-worker` generates one.
 
 | Field | Type | Meaning |
 |---|---|---|

@@ -1,7 +1,101 @@
-# Worker operations: parallel waves, cleanup, quota balancing and marks
+# Worker operations: running workers, parallel waves, cleanup, quota balancing and marks
 
-Detail for the `fleet` skill's workmux section: how to plan a parallel wave, and how
-`fleet-route cleanup` and `fleet-route sync` apply the rules in SKILL.md.
+How the orchestrator runs fleet workers, and how `fleet-worker` and `fleet-route` behave.
+Merging: `merge.md`.
+
+## Running workers
+
+A worker is a git worktree and branch next to the repo (`<repo>__worktrees/<name>`) with the
+agent running in its own tmux window. Send implementation and review work to workers rather
+than a subagent of your session: an implementation subagent runs on this session's model and
+grows its context. You, in the human's own session, are the orchestrator: there is no
+orchestrator session and no push event from workers. You learn what a worker did by blocking
+on `fleet-worker wait` or `fleet-worker send` and reading its output.
+
+- **Setup:** `~/.aiglobal/bin/dotagents doctor` checks workmux, tmux and workmux's status
+  hooks per harness. Without the hooks workmux reports no status, so `wait` can't see the
+  worker: ask the human to run `workmux setup --hooks` (it is interactive). Worktrees sit
+  next to the repo, so a worker finds a workspace's `.claude/fleet.md`, `AGENTS.md` and
+  `CLAUDE.md` by walking up parent folders.
+- **Trust dialogs:** agy and Claude Code ask to trust a new folder before they start. For agy,
+  `spawn` adds the worker's exact worktree path to `trustedWorkspaces` in
+  `~/.gemini/antigravity-cli/settings.json` first (agy doesn't trust subfolders of a trusted
+  folder), and `cleanup` removes it with the worker. A `spawn --pr` worker checks out someone
+  else's code, so it is never trusted for you: tell the human to accept agy's trust dialog in
+  its window (`workmux dashboard`) after reading what the PR changes, or `wait --first-turn`
+  exits 6 there. For Claude Code, accept the dialog once in a parent folder of the repos
+  (Claude Code does trust subfolders), or every Claude worker stops at it.
+- **Spawn:** `spawn` picks the harness and model (SKILL.md, "Choosing the model"), writes the
+  prompt (`worker-rules.md`, which makes the worker act **directly** as the agent, followed by
+  your handoff) and runs `workmux add` in the repo:
+
+  ```bash
+  cd <repo> && ~/.aiglobal/bin/fleet-worker spawn developer feat/<issue>-<slug> --prompt-file <handoff.md>
+  ```
+
+  The base defaults to `origin/develop` when the repo has it, else origin's default branch;
+  `--base <branch>` overrides it, `--pr <n>` checks out a PR instead, `--repo <dir>` targets
+  another repo. It prints the worker as `<project>:<name>`; use that everywhere. The workmux
+  dashboard shows each worker as `<agent> · <model>/<effort>` (when workmux supports
+  `--label`). Only workers started by `spawn` (or `handoff`) are recorded, so `cleanup` never
+  touches the human's own workmux worktrees. For a one-off by hand,
+  `workmux add <branch> -b -a "$(fleet-route pick developer --agent-cmd)" -P <prompt>` works
+  too, but isn't recorded.
+- **Spawn check (required after every spawn):** run `fleet-worker wait <worker> --first-turn`
+  to confirm the worker started. If it exits non-zero (6: never reported a status or its agent
+  is gone; 4: quota error, already marked), release any board claim (`board release <issue>`)
+  and move the task with `fleet-worker handoff <worker>`.
+- **Waiting and talking:** `fleet-worker wait <worker> [--timeout 10m]` blocks until its turn
+  ends; `fleet-worker send <worker> "<text>"` (or `--file`) sends the human's answer and waits
+  for the next turn. Exit codes: 0 done (read its output with `workmux capture <worker> -n 60`
+  before acting; raise `-n` only when the report is cut), 2 waiting for the human (relay a
+  plain-text question, never answer it for them; for a permission dialog see [Permission
+  dialogs](#permission-dialogs); under codemaxxing answer it yourself), 4 usage limit,
+  5 timeout, 6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s]
+  [--max-retries 5]` backs off, resends, keeps waiting). For several workers at once,
+  `workmux wait <a> <b> --status done --any`, then `fleet-worker wait <that worker> --any`.
+  Watch all of them with `workmux dashboard` or `workmux sidebar`.
+- A `done` worker waiting on its subagent isn't stalled: it wakes with the result. `wait`
+  keeps waiting (exit 5) and nudges it once after 15 minutes.
+- **Human gates:** tell the human in your reply and end the turn, not only in the ledger.
+- **Autonomy:** run `fleet-worker autonomy` at start and before every gate
+  ([Codemaxxing](#codemaxxing-unattended-runs)).
+- **Parallel workers** (across repos or within one): [Parallel workers](#parallel-workers).
+  Never skip verification, push confirmation or reviewer gates for parallel speed.
+- **Merge policy:** who merges and how is in the profile's "Merge policy" section; follow it
+  for your own merges too. Workers end at Done as `developer` defines it; nobody polls CI,
+  including you. Resume a finished worker for review comments with
+  `fleet-worker spawn developer --pr <n> --repo <repo> --prompt "<what to address>"`.
+- **Cleanup:** finished workers are removed for you. For the rest, run
+  `fleet-worker cleanup --kill` when a story is Done or abandoned
+  ([Worker cleanup](#worker-cleanup)).
+- **Reviews:** `developer` runs the single verification gate before moving a story to Done (the
+  `reviewer` subagent, in every project), so don't spawn a duplicate reviewer worker after
+  every worker PR. Spawn one only for an external PR or an on-demand review:
+  `fleet-worker spawn reviewer --pr <pr> --repo <repo> --prompt "Review PR #<pr>."`
+- **Ledger:** keep `~/.local/state/dotagents/orchestrators/<repo-or-workspace>.md`: the goal,
+  each worker (`<project>:<name>`) with its task and state, the decisions the human made, the
+  gates waiting on the human, and the next step. Update it after every spawn, decision and
+  worker report, in a few lines, never with secrets. If this session runs out of quota, the
+  human continues in another harness from that ledger; nothing it was waiting on counts as
+  approved.
+- **Permissions:** `fleet-route permissions` shows each harness's own rule counts (never rule
+  contents or env values). workmux starts each harness with its own settings, so behavior can
+  differ between harnesses; fleet agy workers also get `--dangerously-skip-permissions` (from
+  `fleet-models.json`; the human's agy settings are untouched).
+
+## Moving a stopped worker
+
+- A worker can't change harness, and a model is never switched inside a running
+  worker. To move a stopped worker's work, run `fleet-worker handoff <worker>` (after its
+  turn ended): it saves the old worktree's uncommitted changes as a patch without
+  touching that worktree, writes a handoff task naming the new harness and model, and
+  prints the `fleet-worker spawn` (a new branch from the old one; the new worker pushes to
+  the old branch, where any PR lives) for the next available candidate. For agy it uses
+  the model the worker was spawned with, so it can move from Gemini to agy Claude;
+  `--from-model <model>` overrides it, and a worker `spawn` didn't start skips all of agy
+  unless one pool is marked. Show the human the plan, then run it or pass `--spawn`.
+  Leave the old worker alone; the human decides whether to remove it.
 
 ## Token budget and compaction
 
@@ -11,7 +105,7 @@ only needed line ranges, avoid rereads, run checks quietly, and keep only failur
 tail. Keep handoffs under 2,500 characters and delegate broad exploration for concise
 summaries.
 
-`fleet-route` applies only settings that can be scoped to its worker launch. Verified controls:
+`fleet-worker` applies only settings that can be scoped to its worker launch. Verified controls:
 
 | Harness | Fleet worker context behavior |
 |---|---|
@@ -25,7 +119,7 @@ Permissions: fleet agy workers start with `--dangerously-skip-permissions` (the 
 nobody is watching; your own agy settings are untouched. Fleet Copilot workers run the
 `copilot-fleet` wrapper (not in this repo; it passes `--allow-all`), so it must be on `PATH` or
 Copilot counts as not installed. If a permission dialog still opens,
-`fleet-route wait` reads it from the pane and exits `2`: see [Permission
+`fleet-worker wait` reads it from the pane and exits `2`: see [Permission
 dialogs](#permission-dialogs).
 
 These settings do not edit global harness configs, so `dotagents setup` has no global
@@ -43,10 +137,10 @@ session that polls workers costs far more than the workers themselves.
   one and to answer it there, without asking its question yourself
   ([Permission dialogs](#permission-dialogs)); when the same prompt keeps coming back, suggest
   fixing the standing permissions once (`fleet-route permissions`). A plain-text gate (plan,
-  push, a decision) belongs to you: ask it, then `fleet-route send` the answer.
+  push, a decision) belongs to you: ask it, then `fleet-worker send` the answer.
 - When a gate waits on the human, say so in your reply and end the turn. A ledger line alone
   reaches nobody.
-- One blocking call per check-in: `fleet-route wait <worker> --timeout <T>` with `T` as long
+- One blocking call per check-in: `fleet-worker wait <worker> --timeout <T>` with `T` as long
   as your shell tool lets a command run (10m for Claude Code's Bash; up to 30m in Code Mode,
   giving the shell command a matching timeout), or `workmux wait ... --any` for several
   workers. Don't loop short waits, sleeps or `workmux status` checks.
@@ -93,37 +187,10 @@ safely independent:
    ```
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
 
-## Merging without waiting for CI
-
-When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only; arguments
-`<pr|worker> [--repo <dir>]`) returns at once:
-
-- It enables GitHub auto-merge when the repo allows it **and** the base branch has required
-  checks (without any, GitHub would merge with CI still pending). Otherwise its watcher
-  squash-merges once every check passed.
-- The watcher (`tmux run-shell -b`, log in `handoffs/merge-*.log`) starts `pull_request`
-  workflows that have no run after `merge.grace_seconds` when they also have
-  `workflow_dispatch` with no required inputs, so deploys and releases are never started.
-- It reads required check results from both `statusCheckRollup` and commit `check-runs` on
-  the reviewed head. When a `KKogaa` fork only runs CI via `workflow_dispatch` (so GitHub
-  never links the check suite to the PR), `merge` prints a one-time warning to enable fork
-  workflows in the repo's Actions tab, and once every required check is `SUCCESS` on the
-  reviewed head with no conflicts or blocking review/branch rules, the watcher falls back
-  to `gh pr merge --squash --admin --delete-branch --match-head-commit <head>` after
-  `merge.admin_grace_seconds` (auto mode) or normal-merge refusal (watch mode), logging
-  the fallback in the ledger.
-- It gives up on red CI, conflicts, a commit pushed after arming, a closed PR or
-  `merge.timeout_minutes`: auto-merge is turned off, the worker is told if it is still
-  there, and the ledger `orchestrators/<repo>.md` gets the reason and respawn command.
-- GitHub leaves auto-merge on when a new commit is pushed; the watcher turns it off within
-  `merge.poll_seconds`, and writes to the ledger if an unreviewed commit got merged first.
-  The profile's merge policy says what to do before pushing to an armed PR.
-- A reboot or tmux server exit kills the watcher: run `fleet-merge` again.
-
 ## Reading `wait`
 
 A worker that asks in plain text still shows done (and agy reports no waiting status), so
-`fleet-route` checks completed output for a final question and reports waiting (2) only for an
+`fleet-worker` checks completed output for a final question and reports waiting (2) only for an
 active prompt at the bottom of the pane; a running footer overrides older question text. An
 open permission dialog (Claude Code's "Do you want to proceed?", a subagent's included, agy's
 "Allow access to this file?", Copilot's "Do you want to allow this?") is also waiting (2), even while the status says working. Workmux `check` status is
@@ -134,7 +201,7 @@ from quota limits (4).
 of the question line). `send` then exits `2` and sends nothing if the worker took a new turn,
 is working or asks something else: the human answered in its window. Read
 `workmux capture <worker>`, and run `wait` if it asks something new; `--force` sends anyway.
-Workers `fleet-route` didn't start have no record, so no such check.
+Workers `fleet-worker` didn't start have no record, so no such check.
 
 ## Permission dialogs
 
@@ -146,7 +213,7 @@ Copilot ones included: tell the human where, and don't ask its question or offer
 `approve` / `deny` below are for codemaxxing, or when the human asks you to answer one (with
 `--human` and the dialog id `wait` printed, where the classifier rejects it).
 
-- `fleet-route approve <worker>` / `deny <worker>` re-read the pane, send nothing unless a
+- `fleet-worker approve <worker>` / `deny <worker>` re-read the pane, send nothing unless a
   dialog is open right now, press `Yes` or `No` (never "don't ask again"), add a ledger line
   and then wait like `send`. After a deny the worker may sit interrupted: `wait` says so;
   tell it what to do with `send`.
@@ -161,7 +228,7 @@ Copilot ones included: tell the human where, and don't ask its question or offer
 
 ## Codemaxxing (unattended runs)
 
-`fleet-route autonomy [--json]` prints `codemaxxing` when your own pane's window has the
+`fleet-worker autonomy [--json]` prints `codemaxxing` when your own pane's window has the
 workmux orchestrator option (`workmux orchestrator --codemaxxing`, or Tab in the dashboard
 picker), else `attended`. Run it at start and before any gate; attended changes nothing.
 Under codemaxxing:
@@ -170,15 +237,15 @@ Under codemaxxing:
 - `spawn`/`handoff` record `autonomy: codemaxxing` on the worker, pass `--codemaxxing` to
   `workmux add` and add the line `Autonomy: codemaxxing` to its task; the worker then has no
   human gates (`worker-rules.md`).
-- Answer worker gates (plan, push, decisions) with `fleet-route send`, using the worker's
+- Answer worker gates (plan, push, decisions) with `fleet-worker send`, using the worker's
   recommended option (permission dialogs: [Permission dialogs](#permission-dialogs)). **Hard stops** go to the human: production data or deploys, real
   messages to real people, secrets, irreversible destructive actions, money, scope beyond the
   approved goal, a denied permission.
 - Merge as each repo's profile merge policy says.
-- Fix errors yourself: exit 4 or 6 → `handoff <worker> --spawn`; 7 → `wait
+- Fix errors yourself: exit 4 or 6 → `fleet-worker handoff <worker> --spawn`; 7 → `wait
   --retry-rate-limit`; 5 → nudge (`send`); red CI or conflicts → the worker, or a fixer
   (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is
-  gone, `fleet-route` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
+  gone, `fleet-merge` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
   `fixAttempts` in the merge entry), and notes it in the ledger.
 - Escalate only after 2 failed attempts at the same fix, or at a hard stop.
 - Log every decision you took for the human in the ledger, and give one final report.
@@ -190,11 +257,11 @@ A worker whose status is done, that asks nothing and whose last message has a li
 same rules as **Self** below; its last output is saved in `handoffs/`.
 
 Workers are pruned automatically in three layers, all with the safety checks below. Run
-`fleet-route cleanup --kill` for whatever is left when a story is Done (personal: merged or
+`fleet-worker cleanup --kill` for whatever is left when a story is Done (personal: merged or
 armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned.
 
-- **Self:** a finished worker runs `fleet-route cleanup --self` inside its worktree. It
-  removes itself when its PR is merged, closed or armed by `merge`, it has no PR, or a
+- **Self:** the rules for a finished worker (the runtime applies them after its final report;
+  `fleet-worker cleanup --self`, run inside its worktree, is the manual form). It is removed when its PR is merged, closed or armed by `merge`, it has no PR, or a
   non-personal PR passed review with no failed check. Another open PR, unpushed commits, a failed PR lookup or a dirty worktree
   (`--kill-dirty` overrides) keep it. Changes workmux itself makes never count as dirty: paths under
   `files.symlink`/`files.copy` in the committed `.workmux.yaml`, a `.workmux.yaml` whose only diff is the
@@ -211,11 +278,11 @@ armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned
   output.
 - **Timer:** every 10 minutes (below).
 
-- Dry run: `fleet-route cleanup [--repo <dir>] [--idle <dur>] [--json]` prints each
+- Dry run: `fleet-worker cleanup [--repo <dir>] [--idle <dur>] [--json]` prints each
   candidate's reason and skip reasons.
 - Immediate (no idle wait): merged/closed PRs, 0-commit dead spawns (agent gone and
   window closed), and armed personal PRs, non-personal open PRs that passed the reviewer gate with no failed check,
-  a clean tree, and nothing unpushed (prints the `fleet-route spawn --pr` to resume).
+  a clean tree, and nothing unpushed (prints the `fleet-worker spawn --pr` to resume).
 - Idle past `cleanup.idle_hours` (`fleet-models.json`, default 24h): finished 0-commit
   or pushed workers, reviewer workers, and superseded PRs.
 - Commits ahead of base are safe when HEAD matches a merged PR's `headRefOid`, when
@@ -241,7 +308,7 @@ armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned
 percentages: with elapsed share `e = elapsed_pct / 100` (derived from `window_seconds` and
 `resets_at` when toktop omits it), `projected_pct = used + (used / max(e, elapsed_floor)) * (1 - e)`,
 where `quota.elapsed_floor` (default `0.15`) keeps early-window noise from exploding. Before
-projecting, each live `working`/`waiting` fleet-route worker in workmux adds
+projecting, each live `working`/`waiting` fleet worker in workmux adds
 `quota.reserve_pct_per_worker` (default `5`) to every window of its harness/pool so bursts
 spread across harnesses; the hard `block_at_used_pct` (80%) still checks real readings only.
 
@@ -264,7 +331,7 @@ everything above them is blocked. Remove `quota.balance` to turn balancing off; 
 inside `quota` or `quota.balance` fall back to defaults.
 
 Each harness also sets `max_concurrent` (defaults: `claude-code` 4, `agy` 3, `copilot` 2,
-`opencode` 2). Live `working`/`waiting` fleet-route workers and in-flight spawns count
+`opencode` 2). Live `working`/`waiting` fleet workers and in-flight spawns count
 against their harness's cap. `spawn` reserves a slot atomically with candidate selection
 and releases it if `workmux add` fails; `pick`/`spawn` skips capped harnesses with
 `at concurrency cap (n/n)` and exits 3 when none remain. `fleet-route usage` shows
@@ -283,7 +350,7 @@ and releases it if `workmux add` fails; `pick`/`spawn` skips capped harnesses wi
 
 Transient request rate limits (`workmux.rate_limit_patterns`: `"Rate limit reached for
 requests"`, HTTP 429, `"too many requests"`, concurrency errors) are **not** quota errors:
-they never mark a harness and never count toward the circuit breaker. `fleet-route wait`
+they never mark a harness and never count toward the circuit breaker. `fleet-worker wait`
 exits `7` for them, and `--retry-rate-limit [--backoff 90s] [--max-retries 5]` sleeps the
 backoff, sends `"Continue where you left off."`, and keeps waiting.
 
