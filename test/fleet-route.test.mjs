@@ -2780,16 +2780,16 @@ test("foreman-cycle dispatches the top Ready/Todo story by priority then size, s
   assert.ok(Date.parse(r.answer.policy_state.started["KKogaa/proj#3"]));
   const { prompt } = r.answer;
   for (const part of ["developer agent", "KKogaa/proj#3", "Autonomy: codemaxxing", "production data or deploys",
-    "real messages", "secrets", "irreversible", "money", "scope beyond", "denied permission", "fleet-route merge"]) {
+    "real messages", "secrets", "irreversible", "money", "scope beyond", "denied permission", "fleet-worker spawn developer", "\"Merge policy\" section of the repo's profile"]) {
     assert.ok(prompt.includes(part), part);
   }
 });
 
-test("foreman-cycle tells a non-personal repo's run to stop at the PR", () => {
+test("foreman-cycle leaves the merge policy to the profile for a non-personal repo", () => {
   const r = foreman("dispatch", { origin: "https://github.com/acme/proj.git", items: [story(3, { repo: "acme/proj" })] });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.answer.prompt, /non-personal repo: stop at the PR.*never merge/);
-  assert.ok(!r.answer.prompt.includes("fleet-route merge"));
+  assert.match(r.answer.prompt, /Merge policy: follow the "Merge policy" section of the repo's profile .*none: never merge/);
+  assert.doesNotMatch(r.answer.prompt, /fleet-(route|worker|merge) merge|fleet-merge|personal repo/);
 });
 
 test("foreman-cycle is idle with 'backlog empty' when nothing is eligible", () => {

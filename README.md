@@ -108,7 +108,7 @@ Everything runs inside WSL; Windows only hosts it. Work through this list in ord
    `~/.gemini/config/plugins/inic-pr-review/`.
 8. **workmux** (runs fleet workers). Install it and tmux, then run
    `workmux setup --hooks` in a terminal so workmux can see each harness's status
-   (`doctor` checks both). `fleet-route spawn` trusts each agy worker's worktree for you
+   (`doctor` checks both). `fleet-worker spawn` trusts each agy worker's worktree for you
    (it adds the exact path to `trustedWorkspaces` in
    `~/.gemini/antigravity-cli/settings.json`, since agy doesn't trust subfolders), except
    a `--pr` worker, whose dialog you accept yourself. For
@@ -200,7 +200,7 @@ gate to move a story to Done:
 - **Non-personal projects** (e.g. `CIX-SOFTWARE-LABS`) verify every such finding with the
   subagent, post a "what I understood" comment when publishing, and use the
   `inic-pr-review` rule modules as extra criteria when installed.
-- `developer` runs `reviewer` on its PR right after the push (CI is checked at merge time by `bin/fleet-route merge`), fixes any confirmed
+- `developer` runs `reviewer` on its PR right after the push (CI is checked at merge time by `bin/fleet-merge`), fixes any confirmed
   **[Blocker]** and **[Important]** findings, and
   re-reviews once.
 - When `reviewer` passes (**Ready to merge**, with no failed check),
@@ -212,6 +212,10 @@ gate to move a story to Done:
 
 ## Running the fleet in workmux workers
 
+Three commands split the work: `bin/fleet-route` picks harness and model, `bin/fleet-worker`
+runs the workers and `bin/fleet-merge` merges. Old `fleet-route` command names are mapped in
+[docs/fleet/runtime-split.md](docs/fleet/runtime-split.md).
+
 The `fleet` skill routes work to the agents above, and when
 [workmux](https://github.com/raine/workmux) is installed it sends implementation and
 review work to workers: each one a git worktree and branch next to its repo
@@ -222,10 +226,10 @@ and relays their questions. Without workmux the fleet runs agents in the current
 
 ```bash
 cd ~/projects/acme/api
-fleet-route spawn developer feat/12-login --prompt-file handoff.md   # pick harness + workmux add
-fleet-route wait api:feat-12-login --first-turn                      # did it start?
-fleet-route wait api:feat-12-login                                   # 0 done, 2 asks the human, 4 quota, 5 timeout, 6 gone
-fleet-route send api:feat-12-login "Yes, push."                      # answer a gate, wait for the next turn
+fleet-worker spawn developer feat/12-login --prompt-file handoff.md  # pick harness + workmux add
+fleet-worker wait api:feat-12-login --first-turn                     # did it start?
+fleet-worker wait api:feat-12-login                                  # 0 done, 2 asks the human, 4 quota, 5 timeout, 6 gone
+fleet-worker send api:feat-12-login "Yes, push."                     # answer a gate, wait for the next turn
 workmux dashboard                                                     # watch every worker
 ```
 
@@ -235,7 +239,7 @@ worker (repo, branch, harness, model) for `wait`, `send`, `handoff` and `cleanup
 base branch defaults to `origin/develop` when it exists, else origin's default branch.
 Because worktrees sit next to the repo, a workspace's `AGENTS.md` and `.claude/fleet.md`
 are found by walking up. A worker that asks in plain text still shows done in workmux (and
-agy reports no "waiting" status at all), so when any worker shows done, `fleet-route` reads
+agy reports no "waiting" status at all), so when any worker shows done, `fleet-worker` reads
 its output (`workmux capture`) and reports it as waiting when it ends by asking the human
 something. agy workers start with `--dangerously-skip-permissions` (fleet workers only, your
 agy settings are untouched), and `wait` also reports an open permission dialog (agy's or
@@ -250,7 +254,7 @@ The fleet ran in ao until the `fleet-pre-workmux` tag. Moving to workmux lost:
   the last lines of workers' output instead; Claude Code's limit message names no date,
   so it only counts as suspected, and toktop's reading is what blocks Claude Code.
 - **Push events.** `ao report` checkpoints reached the orchestrator unasked; now it blocks
-  on `fleet-route wait`/`send` (or `workmux wait`).
+  on `fleet-worker wait`/`send` (or `workmux wait`).
 - **Orchestrator sessions and failover.** There is no orchestrator session to hand off:
   `fleet-route failover`, the `orchestrate` role and `--kind orchestrator` handoffs are
   gone. The ledger stays as a file the orchestrator writes for the human
@@ -288,9 +292,9 @@ fleet-route pick developer --agent-cmd     # agy --dangerously-skip-permissions 
 fleet-route usage                          # quota left (toktop) and tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors
-fleet-route handoff <worker> [--spawn]     # move a stopped worker to the next harness or pool
+fleet-worker handoff <worker> [--spawn]    # move a stopped worker to the next harness or pool
 fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story within its quota slice, labels parked items needs-decision, contract JSON on stdin
-fleet-route cleanup [--kill]               # list (or safely remove) finished workers
+fleet-worker cleanup [--kill]              # list (or safely remove) finished workers
 ```
 
 `sync` (run by every `pick` and `spawn`) marks a harness from quota errors in the last

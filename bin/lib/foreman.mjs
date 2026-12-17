@@ -103,20 +103,17 @@ function assertDependenciesReadable(next, slug, gh) {
   }
 }
 
-function foremanPrompt(input, next, slug) {
+function foremanPrompt(input, next) {
   const number = next.item.split("#")[1];
-  const merge = isPersonalSlug(slug)
-    ? "personal repo: once the reviewer gate passes, the developer merges with `~/.aiglobal/bin/fleet-route merge <pr>`, which gates the merge on CI."
-    : "non-personal repo: stop at the PR once it passes the reviewer gate, and never merge it; merging stays with the human.";
   return [
     AUTONOMY_LINE,
     `Item: ${next.item} "${next.title}" (${next.url})`,
     `Repo: ${input.repo}`,
     `Loop objective: ${input.objective ?? ""}`,
     "",
-    `Have the developer agent implement this one item and nothing else, in one worker (\`fleet-route spawn developer <type>/${number}-<slug> --codemaxxing\`). Keep the issue number in the branch name.`,
+    `Have the developer agent implement this one item and nothing else, in one worker (\`fleet-worker spawn developer <type>/${number}-<slug> --codemaxxing\`). Keep the issue number in the branch name.`,
     `Hard stops, where you stop and ask the human: ${FOREMAN_HARD_STOPS}.`,
-    `Merge policy, ${merge}`,
+    'Merge policy: follow the "Merge policy" section of the repo\'s profile (fleet skill profiles/; none: never merge).',
   ].join("\n");
 }
 
@@ -191,7 +188,7 @@ function foremanDecision(input, context) {
     const next = source(context).find((x) => !held.has(x.item.toLowerCase()));
     if (!next) continue;
     assertDependenciesReadable(next, context.slug, context.gh);
-    return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next, context.slug),
+    return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next),
       reason: `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
   }
   return { action: "idle", reason: "backlog empty" };
