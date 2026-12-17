@@ -5,6 +5,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,7 +28,8 @@ const a = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_WM_LOG, JSON.stringify({ args: a, cwd: process.cwd() }) + "\\n");
 const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
 const opt = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : null);
-if (a[0] === "status") {
+if (a[0] === "--version") out((fx.version || "workmux 9.9.9-fake") + "\\n");
+else if (a[0] === "status") {
   if (Array.isArray(fx.statusQueue) && fx.statusQueue.length) {
     const [next, ...statusQueue] = fx.statusQueue;
     const current = { ...fx, ...next, statusQueue };
@@ -48,13 +50,21 @@ else if (a[0] === "capture") {
   out(t);
 } else if (a[0] === "add" && a.includes("--help")) {
   out("Usage: workmux add [OPTIONS]\\n" + (fx.labelSupport ? "      --label <LABEL>  Dashboard label\\n" : "") +
-    (fx.metaSupport ? "      --meta <KEY=VALUE>  Run metadata\\n" : ""));
+    (fx.metaSupport ? "      --meta <KEY=VALUE>\\n          Run metadata (KEY=VALUE: agent, parent_run_id" + (fx.runIdSupport ? ", run_id" : "") + ")\\n  -w, --with-changes\\n" : ""));
 } else if (a[0] === "add" && a.includes("--dry-run")) {
   out("Worktree: " + path.join(process.cwd() + "__worktrees", opt("--name")) + "\\nBranch:   x\\n");
 } else if (a[0] === "add") {
   if (fx.addFails) { process.stderr.write("Error: boom\\n"); process.exit(1); }
   if (fx.addDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, fx.addDelayMs);
   fs.mkdirSync(path.join(process.cwd() + "__worktrees", opt("--name")), { recursive: true });
+  if (fx.ledger) {
+    const id = a.map((v) => v.startsWith("run_id=") && v.slice(7)).find(Boolean) || fx.ledger;
+    const dir = path.join(process.env.XDG_STATE_HOME, "workmux");
+    fs.mkdirSync(dir, { recursive: true });
+    const row = { id, worktree_path: path.join(process.cwd() + "__worktrees", opt("--name")), started_at: Math.floor(Date.now() / 1000) };
+    const stale = { ...row, id: "old-run", started_at: 1 };
+    fs.appendFileSync(path.join(dir, "runs.jsonl"), "not json\\n" + JSON.stringify(row) + "\\n" + JSON.stringify(stale) + "\\n");
+  }
   if (fx.recordAdds) {
     const current = JSON.parse(fs.readFileSync(process.env.FAKE_WM_FIXTURE, "utf8"));
     const command = String(opt("-a")).split(/\\s+/)[0];
@@ -504,6 +514,85 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   const f = failed.runIn(repo2, "spawn", "developer", "feat/8", "--prompt", "x", "--no-sync");
   assert.equal(f.code, 1);
   assert.match(f.err, /workmux add failed .*boom/);
+});
+
+const factsFile = (t) => path.join(t.env.XDG_STATE_HOME, "dotagents", "run-facts.jsonl");
+const facts = (t) => fs.readFileSync(factsFile(t), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const spawnJson = (t, cwd, ...extra) => {
+  const r = t.runIn(cwd, "spawn", "developer", "feat/facts", "--prompt", "x", "--no-sync", "--json", ...extra);
+  assert.equal(r.code, 0, r.err);
+  return { ...JSON.parse(r.out), err: r.err };
+};
+const addedRunId = (t) => t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"))
+  .args.find((a) => a.startsWith("run_id="))?.slice("run_id=".length);
+
+test("spawn appends one start row with the run id, the worker and the config version, and none of the prompt", () => {
+  const t = setup({ metaSupport: true, runIdSupport: true, ledger: "unused", version: "workmux 1.2.3" });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const w = spawnJson(t, repo, "--prompt", `Use ${SECRET} to log in`);
+  const [row, ...more] = facts(t);
+  assert.deepEqual(more, []);
+  assert.match(w.runId, /^[0-9a-f]+-[0-9a-f]{16}$/);
+  assert.equal(addedRunId(t), w.runId);
+  assert.equal(t.state().workers["proj:feat-facts"].runId, w.runId);
+  const { at, config, ...fields } = row;
+  assert.match(at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.deepEqual(fields, {
+    schema_version: 1, run_id: w.runId, type: "start", agent: "developer", role: w.role, harness: w.harness,
+    model: w.model, effort: w.effort, repo, branch: "feat/facts", base: "main", worktree_path: w.path,
+    prompt_path: w.prompt, prompt_bytes: fs.statSync(w.prompt).size, spawn_cwd: repo,
+  });
+  const root = path.dirname(path.dirname(SCRIPT));
+  assert.equal(config.commit, git(root, "rev-parse", "--short", "HEAD"));
+  assert.equal(typeof config.dirty, "boolean");
+  assert.equal(config.models_sha256, createHash("sha256").update(fs.readFileSync(path.join(root, "fleet-models.json"))).digest("hex"));
+  assert.equal(config.workmux_version, "workmux 1.2.3");
+  assert.ok(!fs.readFileSync(factsFile(t), "utf8").includes(SECRET));
+});
+
+test("on a workmux without --meta run_id=, spawn takes the id workmux recorded for the worktree", () => {
+  const t = setup({ metaSupport: true, ledger: "6b1f0a00-9f2c4e1ab37d5c80" });
+  const w = spawnJson(t, repoAt(path.join(t.dir, "proj")));
+  assert.equal(addedRunId(t), undefined);
+  assert.deepEqual([w.runId, facts(t)[0].run_id], ["6b1f0a00-9f2c4e1ab37d5c80", "6b1f0a00-9f2c4e1ab37d5c80"]);
+});
+
+test("the start row's dirty flag follows uncommitted changes to the fleet skill, worker rules and model table", () => {
+  const changes = [null, "fleet-models.json", ".rulesync/skills/fleet/SKILL.md", ".rulesync/skills/fleet/references/worker-rules.md", "unrelated.txt"];
+  const dirty = changes.map((change) => {
+    const t = setup({}, { config: () => {} });
+    const checkout = path.join(t.dir, "repo");
+    git(checkout, "init", "-q");
+    git(checkout, "add", "-A");
+    git(checkout, "commit", "-q", "-m", "base");
+    if (change) fs.appendFileSync(path.join(checkout, change), "\n");
+    spawnJson(t, repoAt(path.join(t.dir, "proj")));
+    return facts(t)[0].config.dirty;
+  });
+  assert.deepEqual(dirty, [false, true, true, true, false]);
+});
+
+test("spawn writes no start row when workmux add fails", () => {
+  const t = setup({ addFails: true });
+  const r = t.runIn(repoAt(path.join(t.dir, "proj")), "spawn", "developer", "feat/facts", "--prompt", "x", "--no-sync");
+  assert.notEqual(r.code, 0);
+  assert.ok(!fs.existsSync(factsFile(t)));
+});
+
+test("spawn still succeeds, with one warning line, when the facts file can't be written", () => {
+  const t = setup();
+  fs.mkdirSync(factsFile(t), { recursive: true });
+  const w = spawnJson(t, repoAt(path.join(t.dir, "proj")));
+  assert.equal(w.err.split("\n").filter((l) => l.includes("run facts not written")).length, 1, w.err);
+  assert.ok(t.state().workers["proj:feat-facts"].runId);
+});
+
+test("a start row over 4096 bytes is skipped with a warning and the spawn still succeeds", () => {
+  const t = setup();
+  const w = spawnJson(t, repoAt(path.join(t.dir, "proj")), "--base", "x".repeat(5000));
+  assert.match(w.err, /run facts not written: row is \d+ bytes, over 4096/);
+  assert.ok(!fs.existsSync(factsFile(t)));
+  assert.ok(t.state().workers["proj:feat-facts"].runId);
 });
 
 test("spawn warns when the task exceeds the configured character limit in text and JSON", () => {

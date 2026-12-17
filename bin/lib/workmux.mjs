@@ -47,6 +47,11 @@ function help(command) {
 
 export const addSupports = (flag) => new RegExp(`${flag}\\b`).test(help("add"));
 
+export function addSupportsMeta(key) {
+  const meta = help("add").split(/\n\s*(?=-)/).find((option) => option.startsWith("--meta"));
+  return new RegExp(`\\b${key}\\b`).test(meta || "");
+}
+
 export const sendSupports = (word) => new RegExp(`\\b${word}\\b`).test(help("send"));
 
 export function send(target, text, { wait = false, until, timeoutSeconds, file } = {}) {
@@ -64,6 +69,27 @@ export { worktreePath as path };
 
 export function list({ cwd, all = false, name, timeoutMs } = {}) {
   return json(run(["list", ...(all ? ["--all"] : []), "--json", ...(name ? [name] : [])], { cwd, timeoutMs }));
+}
+
+export function latestRunIdSince(worktreePath, sinceSeconds) {
+  const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
+  let text;
+  try {
+    text = fs.readFileSync(path.join(stateHome, "workmux", "runs.jsonl"), "utf8");
+  } catch (e) {
+    if (e.code !== "ENOENT") console.error(`warning: can't read workmux runs: ${e.message}`);
+    return null;
+  }
+  const rows = text.split("\n").map(parseLine);
+  return rows.findLast((row) => row?.worktree_path === worktreePath && row.started_at >= sinceSeconds)?.id ?? null;
+}
+
+function parseLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
 }
 
 export const version = () => spawnSync("workmux", ["--version"], { encoding: "utf8" });
