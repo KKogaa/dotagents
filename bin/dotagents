@@ -45,11 +45,12 @@ Setup:
   doctor                           Check tools, versions, installs and generated files.
                                    Changes nothing; exits 1 if anything is wrong.
   setup                            Fix what doctor can fix (pinned rulesync, ~/.aiglobal
-                                   link, external installs, generate, fleet-route on PATH),
+                                   link, external installs, generate, fleet tools on PATH),
                                    then run doctor.
 
 Workers: the fleet runs them in workmux (git worktree + tmux window each); see
-bin/fleet-route (spawn, wait, send, handoff, cleanup).
+bin/fleet-route (pick, usage), bin/fleet-worker (spawn, wait, send, handoff, cleanup)
+and bin/fleet-merge.
 
 
 Options:
@@ -255,7 +256,7 @@ async function install(opts, update = false) {
 const REQ = JSON.parse(fs.readFileSync(path.join(ROOT, "requirements.json"), "utf8"));
 const AIGLOBAL = path.join(os.homedir(), ".aiglobal");
 const TOOL_CMDS = { claude: "claude", copilot: "copilot", opencode: "opencode" };
-const FLEET_TOOLS = ["fleet-route"];
+const FLEET_TOOLS = ["fleet-route", "fleet-worker", "fleet-merge"];
 const SYSTEMD_USER_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "systemd", "user");
 const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "dotagents");
 const CLEANUP_SERVICE = "dotagents-cleanup.service";
@@ -514,7 +515,7 @@ function checkCleanupTimer({ ok, warn, say }) {
     return;
   }
   if (process.platform === "darwin") {
-    say("skip", "worker cleanup timer: launchd not yet supported on macOS (run fleet-route cleanup --kill manually or via cron)");
+    say("skip", "worker cleanup timer: launchd not yet supported on macOS (run fleet-worker cleanup --kill manually or via cron)");
     return;
   }
   if (process.platform !== "linux") return;
@@ -556,9 +557,9 @@ function cleanupUnits() {
   const workmux = onPath("workmux");
   if (!workmux) return null;
   const tmux = onPath("tmux");
-  const fleetRoute = fs.existsSync(AIGLOBAL)
-    ? path.join(AIGLOBAL, "bin", "fleet-route")
-    : path.join(ROOT, "bin", "fleet-route");
+  const fleetWorker = fs.existsSync(AIGLOBAL)
+    ? path.join(AIGLOBAL, "bin", "fleet-worker")
+    : path.join(ROOT, "bin", "fleet-worker");
   const pathDirs = [...new Set([
     path.dirname(process.execPath),
     path.dirname(fs.realpathSync(workmux)),
@@ -575,12 +576,12 @@ function cleanupUnits() {
     "[Service]",
     "Type=oneshot",
     `Environment="PATH=${pathDirs}"`,
-    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && echo "=== $(date -Iseconds) ===" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetRoute}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
+    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && echo "=== $(date -Iseconds) ===" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetWorker}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
     "",
   ].join("\n");
   const timer = [
     "[Unit]",
-    "Description=Run dotagents fleet-route cleanup every 10 minutes",
+    "Description=Run dotagents fleet-worker cleanup every 10 minutes",
     "",
     "[Timer]",
     "OnCalendar=*:0/10",
@@ -609,7 +610,7 @@ export function installCleanupTimer(opts) {
     return;
   }
   if (process.platform === "darwin") {
-    console.log("worker cleanup timer: launchd not yet supported on macOS (follow-up); run fleet-route cleanup --kill manually or via cron");
+    console.log("worker cleanup timer: launchd not yet supported on macOS (follow-up); run fleet-worker cleanup --kill manually or via cron");
     return;
   }
   if (process.platform !== "linux") return;

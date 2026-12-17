@@ -2775,6 +2775,55 @@ test("foreman-cycle exits non-zero and prints nothing on an unknown version or a
   }
 });
 
+const tool = (t, name, cwd, ...args) => {
+  const r = spawnSync(process.execPath, [path.join(path.dirname(SCRIPT), name), ...args], { env: t.env, encoding: "utf8", cwd });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+};
+
+test("fleet-worker spawns and waits, and list and notify reach the worker", () => {
+  const t = setup({ recordAdds: true }, { gh: { prs: [] } });
+  const { w } = workerRepo(t, "w1", "feat/w1");
+  const spawned = tool(t, "fleet-worker", w.repo, "spawn", "developer", "feat/new", "--prompt", "do it", "--name", "n1", "--no-sync", "--json");
+  assert.equal(spawned.code, 0, spawned.out + spawned.err);
+  const target = "w1:n1";
+  const listed = JSON.parse(tool(t, "fleet-worker", w.repo, "list").out);
+  assert.deepEqual(listed.map((x) => [x.target, x.alive]), [[target, true]]);
+  assert.equal(JSON.parse(spawned.out).harness, listed[0].harness);
+  assert.equal(tool(t, "fleet-worker", w.repo, "notify", target, "hello").code, 0);
+  assert.deepEqual(t.wmCalls().at(-1).args.slice(0, 2), ["send", target]);
+
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const done = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": "All done." } }, { workers });
+  assert.equal(tool(done, "fleet-worker", done.dir, "wait", "c1", "--any").code, 0);
+});
+
+test("the old fleet-route commands forward with the same exit code and a note on stderr", () => {
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet") };
+  const t = setup({
+    agents: [agent("c1", "claude", "waiting")],
+    captures: { "proj:c1": "Do you want to allow this?\n> Allow once\n  Deny\nEnter to select" },
+  }, { workers });
+  const r = t.run("wait", "c1", "--any");
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /fleet-route wait is now fleet-worker wait/);
+  assert.doesNotMatch(t.run("merge-watch", "KKogaa/proj#7", "gone").err, /is now/);
+});
+
+test("fleet-merge arms a watcher that runs fleet-merge merge-watch", () => {
+  const m = mergeSetup({ ghFx: { branch: PROTECTED } });
+  const r = tool(m.t, "fleet-merge", m.w.path, "7");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(m.t.tmuxCalls().at(-1)[2], /fleet-merge'? merge-watch 'KKogaa\/proj##7'/);
+});
+
+test("cleanup --self prints no dry run footer while it schedules the removal", () => {
+  const m = mergeSetup({ config: fastMerge({ timeout_minutes: 60 }), fx: { agents: [agent("w1", "agy", "working")], list: [] } });
+  m.merge();
+  const r = m.t.runIn(m.w.path, "cleanup", "--self");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.doesNotMatch(r.out, /dry run/);
+});
+
 const resets = iso(3600e3);
 const baseline = (pct, resetsAt = resets) => ({ quota: {
   "5h": { resets_at: resetsAt, baseline_pct: pct }, weekly: { resets_at: resetsAt, baseline_pct: pct },

@@ -1,0 +1,26 @@
+import path from "node:path";
+import { die, parseArgs, printHelp } from "./cli.mjs";
+import { ROOT } from "./config.mjs";
+import {
+  answerCmd, autonomyCmd, cleanup, handoff, listCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
+} from "./runtime.mjs";
+
+const { pos, opts } = parseArgs(process.argv.slice(2));
+const cmd = pos.shift();
+const commands = {
+  spawn: () => spawnCmd(pos[0] || die("spawn needs a role or agent name"), pos[1], opts),
+  wait: () => waitFor(pos[0] || die("wait needs a worker name"), opts),
+  send: () => sendCmd(pos[0] || die("send needs a worker name"), pos[1], opts),
+  approve: () => answerCmd("approve", pos[0] || die("approve needs a worker name"), opts),
+  deny: () => answerCmd("deny", pos[0] || die("deny needs a worker name"), opts),
+  autonomy: () => autonomyCmd(opts),
+  handoff: () => handoff(pos[0] || die("handoff needs a worker name"), opts),
+  cleanup: () => cleanup(opts),
+  notify: () => notifyCmd(pos[0] || die("notify needs a worker name"), pos[1] || die("notify needs a text")),
+  list: () => listCmd(pos[0]),
+};
+if (!commands[cmd] || opts.help) {
+  printHelp(path.join(ROOT, "bin", "fleet-worker"));
+  process.exit(cmd && !opts.help ? 1 : 0);
+}
+commands[cmd]();
