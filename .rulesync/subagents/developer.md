@@ -409,7 +409,8 @@ changes small, root-cause focused, and backed by behavioral tests.
      As your very last step, after the PR has merged (personal), when you end a task with
      no PR, or once your PR is Done (non-personal) or its merge is armed
      (personal), run `~/.aiglobal/bin/fleet-route cleanup --self` and say what it printed in
-     the report: it removes this worker 60s later, or names why it kept it. Do not run it
+     the report: it removes this worker 60s later, or names why it kept it. If it keeps it,
+     report the reason and stop; don't try to remove it another way. Do not run it
      while you wait on the human. Do
      **not** keep the worker idling for teammates to merge; resume later with
      `fleet-route spawn developer --pr <n>` if review comments arrive.

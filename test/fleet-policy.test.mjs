@@ -1,5 +1,3 @@
-// Merge policy (who merges, and how) is written only in the fleet profiles.
-//   node --test test/fleet-policy.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -10,6 +8,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FLEET = ".rulesync/skills/fleet";
 const DEVELOPER = ".rulesync/subagents/developer.md";
+const WITH_FALLBACK = [DEVELOPER, ".rulesync/subagents/tech-lead.md"];
 const FALLBACK = "(none: never merge)";
 
 const POLICY_TEXT = [
@@ -25,7 +24,7 @@ const POLICY_TEXT = [
 
 const flatten = (text) => text.replaceAll("**", "").replace(/\s+/g, " ");
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
-const violations = (file, text) => POLICY_TEXT.filter((re) => re.test(flatten(text).replaceAll(file === DEVELOPER ? FALLBACK : "", "")))
+const violations = (file, text) => POLICY_TEXT.filter((re) => re.test(flatten(text).replaceAll(WITH_FALLBACK.includes(file) ? FALLBACK : "", "")))
   .map((re) => `${file}: ${re}`);
 
 const instructionFiles = execFileSync("git", ["ls-files", "-co", "--exclude-standard", ".rulesync"], { cwd: ROOT, encoding: "utf8" })
