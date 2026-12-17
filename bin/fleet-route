@@ -39,7 +39,10 @@
 //       the quota of `foreman.quota.harness`: `pause_until` the reset once a window grew
 //       `slice_pct` since foreman first saw it (in-flight items reserved) or reached
 //       `ceiling_pct` (in-flight items, or the harness's live workers if more, reserved), or for
-//       `cycle_interval_seconds` without a reading. Stateless: only policy_state is kept. Unknown
+//       `cycle_interval_seconds` without a reading. Gives each parked item of a KKogaa repo the
+//       `needs-decision` label and one comment with its attempts and PRs, and lists it under
+//       `unpark` once the label is removed; a failed label or comment is added to `reason`.
+//       Stateless: only policy_state is kept. Unknown
 //       version, a board, gh or worker status failure or `ceiling_pct` not below
 //       `quota.block_at_used_pct`: non-zero, no stdout.
 //   fleet-route permissions [--json]

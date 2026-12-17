@@ -140,10 +140,18 @@ if (a[0] === "auth" && a[1] === "token") {
 } else if (a[0] === "project" && a[1] === "field-list") {
   out({ fields: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] });
 } else if (a[0] === "project" && a[1] === "item-edit") out("ok\\n");
-else if (a[0] === "issue" && a[1] === "edit") out("ok\\n");
-else if (a[0] === "issue" && a[1] === "view") {
+else if (a[0] === "issue" && (a[1] === "edit" || a[1] === "comment")) {
+  if (a[1] === "edit" ? fx.failIssueEdit : fx.failIssueComment) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  const issue = fx.issues?.[a[2]];
+  if (issue && a[1] === "edit") issue.labels.push({ name: a[a.indexOf("--add-label") + 1] });
+  if (issue && a[1] === "comment") {
+    issue.comments.push({ url: "c" + (issue.comments.length + 1), viewerDidAuthor: true, body: a[a.indexOf("--body") + 1] });
+  }
+  if (issue) fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify(fx));
+  out("ok\\n");
+} else if (a[0] === "issue" && a[1] === "view") {
   if (fx.issueViewError) { process.stderr.write(fx.issueViewError + "\\n"); process.exit(1); }
-  out({ state: fx.issueState || "CLOSED" });
+  out(fx.issues?.[a[2]] || { state: fx.issueState || "CLOSED", labels: [], comments: [] });
 }
 else process.exit(1);
 `;
@@ -2911,4 +2919,95 @@ test("foreman-cycle reserves nothing for an item that has finished", () => {
 
 test("foreman-cycle trips the slice on the weekly window", () => {
   assert.equal(quotaRun(10, 40, { state: baseline(10) }).reason, "quota slice reached (weekly: +30/30)");
+});
+
+const PARKED = "KKogaa/proj#6";
+
+function parkLoop({ gh = {}, input = {} } = {}) {
+  const first = foreman("idle", { gh: { issues: { 6: { labels: [], comments: [] } }, ...gh }, input: { parked: [PARKED], ...input } });
+  assert.equal(first.code, 0, first.err);
+  const fixture = path.join(first.t.dir, "gh-fixture.json");
+  const read = () => JSON.parse(fs.readFileSync(fixture, "utf8"));
+  let { answer } = first;
+  const cycle = (parked = [PARKED]) => {
+    const stdin = { v: 1, repo: first.repo, orchestrators: [], in_flight: [], parked, attempts: {}, policy_state: answer.policy_state };
+    const r = first.t.feed(JSON.stringify(stdin), "foreman-cycle");
+    assert.equal(r.code, 0, r.err);
+    answer = JSON.parse(r.out);
+    return answer;
+  };
+  const patch = (change) => fs.writeFileSync(fixture, JSON.stringify({ ...read(), ...change }));
+  const unlabel = () => patch({ issues: { 6: { ...read().issues[6], labels: [] } } });
+  const writes = () => first.t.ghCalls().filter(({ args }) => args[0] === "issue" && args[1] !== "view").map(({ args }) => args[1]);
+  return { first, cycle, patch, unlabel, writes, issue: () => read().issues[6] };
+}
+
+test("foreman-cycle labels a newly parked item and comments its attempts and PRs, once", () => {
+  const prs = [loopPr(9, "CLOSED")];
+  const failed = foreman("outcomes", { gh: { prs } });
+  const loop = parkLoop({ gh: { prs }, input: { attempts: { [PARKED]: 2 }, policy_state: failed.answer.policy_state } });
+  assert.deepEqual(loop.issue().labels, [{ name: "needs-decision" }]);
+  const [{ body }] = loop.issue().comments;
+  for (const part of ["2 attempt(s)", "1. failed: PR #9 closed unmerged", "https://github.com/KKogaa/proj/pull/9"]) {
+    assert.ok(body.includes(part), part);
+  }
+  assert.equal(loop.cycle().unpark, undefined);
+  loop.cycle();
+  assert.deepEqual(loop.writes(), ["edit", "comment"]);
+  assert.equal(loop.issue().comments.length, 1);
+});
+
+test("foreman-cycle unparks an item whose label was removed, and labels it again when it is parked anew", () => {
+  const loop = parkLoop();
+  loop.unlabel();
+  assert.deepEqual(loop.cycle().unpark, [PARKED]);
+  assert.deepEqual(loop.cycle().unpark, [PARKED]);
+  assert.deepEqual(loop.writes(), ["edit", "comment"]);
+  assert.equal(loop.cycle([]).unpark, undefined);
+  assert.equal(loop.cycle().unpark, undefined);
+  assert.deepEqual(loop.writes(), ["edit", "comment", "edit", "comment"]);
+  loop.unlabel();
+  assert.deepEqual(loop.cycle().unpark, [PARKED]);
+});
+
+test("foreman-cycle answers with the error when the label or comment call fails, and retries later", () => {
+  for (const [flag, what, writes] of [
+    ["failIssueEdit", "label", ["edit", "edit", "comment"]],
+    ["failIssueComment", "comment on", ["edit", "comment", "comment"]],
+  ]) {
+    const loop = parkLoop({ gh: { [flag]: true } });
+    const { answer } = loop.first;
+    assert.equal(answer.action, "idle");
+    assert.equal(answer.reason, `backlog empty; could not ${what} ${PARKED}: HTTP 502`);
+    assert.equal(answer.unpark, undefined);
+    loop.patch({ [flag]: false });
+    assert.equal(loop.cycle().reason, "backlog empty");
+    assert.deepEqual(loop.writes(), writes);
+  }
+});
+
+test("foreman-cycle never writes to a parked item outside the owner's repos", () => {
+  const loop = parkLoop({ input: { parked: ["acme/proj#6"] } });
+  assert.match(loop.first.answer.reason, /acme\/proj#6 not labelled/);
+  assert.deepEqual(loop.writes(), []);
+});
+
+test("foreman-cycle logs one attempt per dispatch for a gate reported on every cycle", () => {
+  const first = foreman("outcomes", { gh: { prs: [loopPr(9, "OPEN")] } });
+  const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/foreman/outcomes.json", import.meta.url), "utf8"));
+  const stdin = { ...fixture, repo: first.repo, policy_state: first.answer.policy_state };
+  const second = JSON.parse(first.t.feed(JSON.stringify(stdin), "foreman-cycle").out);
+  assert.deepEqual(second.outcomes.map((o) => o.result), ["gated"]);
+  assert.equal(Object.keys(second.policy_state.attempt_log["KKogaa/proj#6"]).length, 1);
+});
+
+test("foreman-cycle answers with the error when the issue or PR list cannot be read", () => {
+  for (const [gh, error] of [
+    [{ issueViewError: "HTTP 502" }, `could not read ${PARKED}: HTTP 502`],
+    [{ failPrList: true }, `could not comment on ${PARKED}: gh could not list the PRs of KKogaa/proj`],
+  ]) {
+    const { first, issue } = parkLoop({ gh });
+    assert.equal(first.answer.reason, `backlog empty; ${error}`);
+    assert.equal(issue().comments.length, 0);
+  }
 });
