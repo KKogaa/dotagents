@@ -1,0 +1,101 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const CONFIG_FILE = new URL("../../fleet-models.json", import.meta.url);
+let config;
+const seconds = (key) => (config ??= JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")).workmux || {})[key];
+
+export const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`);
+
+export function run(args, { cwd, timeoutMs = seconds("command_timeout_seconds") * 1000 } = {}) {
+  const r = spawnSync("workmux", args, { cwd, encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+  return { code: r.error ? null : r.status, out: r.stdout || "", err: r.stderr || "", error: r.error };
+}
+
+function json(r) {
+  if (r.code !== 0) return null;
+  try {
+    return JSON.parse(r.out);
+  } catch {
+    return null;
+  }
+}
+
+export function status() {
+  const out = json(run(["status", "--json", "--all"]));
+  return out && (out.agents || []);
+}
+
+export function capture(target, n) {
+  const r = run(["capture", target, "-n", String(n)]);
+  return r.code === 0 ? r.out : null;
+}
+
+export function add(args, { cwd, dryRun = false } = {}) {
+  const timeoutMs = seconds(dryRun ? "dry_run_timeout_seconds" : "add_timeout_seconds") * 1000;
+  return run(["add", ...args, ...(dryRun ? ["--dry-run"] : [])], { cwd, timeoutMs });
+}
+
+const helps = new Map();
+function help(command) {
+  if (!helps.has(command)) helps.set(command, run([command, "--help"]).out);
+  return helps.get(command);
+}
+
+export const addSupports = (flag) => new RegExp(`${flag}\\b`).test(help("add"));
+
+export const sendSupports = (word) => new RegExp(`\\b${word}\\b`).test(help("send"));
+
+export function send(target, text, { wait = false, until, timeoutSeconds, file } = {}) {
+  const waiting = wait ? ["--wait", "--until", until, "--timeout", String(timeoutSeconds)] : [];
+  return run(["send", target, ...waiting, ...(file ? ["--file", file] : ["--", text])],
+    wait ? { timeoutMs: (timeoutSeconds + 60) * 1000 } : {});
+}
+
+export const remove = (name, { cwd } = {}) => run(["remove", name, "--force", "--keep-branch"], { cwd });
+
+function worktreePath(name, { cwd } = {}) {
+  return run(["path", name], { cwd }).out.trim() || null;
+}
+export { worktreePath as path };
+
+export function list({ cwd, all = false, name, timeoutMs } = {}) {
+  return json(run(["list", ...(all ? ["--all"] : []), "--json", ...(name ? [name] : [])], { cwd, timeoutMs }));
+}
+
+export const version = () => spawnSync("workmux", ["--version"], { encoding: "utf8" });
+
+const bin = () => spawnSync("sh", ["-c", "command -v workmux"], { encoding: "utf8" }).stdout.trim() || "workmux";
+
+export const captureShell = (target, n) => `${shq(bin())} capture ${shq(target)} -n ${n}`;
+export const removeShell = (name) => `${shq(bin())} remove --force --keep-branch ${shq(name)}`;
+
+// Without the hooks `workmux setup --hooks` writes, workmux reports no status for that harness's workers.
+export function hooksInstalled() {
+  const home = os.homedir();
+  const cfg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const mentions = (file, text) => {
+    try {
+      return fs.readFileSync(file, "utf8").includes(text);
+    } catch {
+      return false;
+    }
+  };
+  return {
+    claude: mentions(path.join(home, ".claude", "settings.json"), "workmux")
+      || mentions(path.join(home, ".claude", "plugins", "installed_plugins.json"), "workmux-status"),
+    agy: mentions(path.join(home, ".gemini", "config", "hooks.json"), "workmux"),
+    copilot: fs.existsSync(path.join(process.env.COPILOT_HOME || path.join(home, ".copilot"), "hooks", "workmux-status.json")),
+    opencode: ["plugins/workmux-status.ts", "plugins/workmux-status", "plugin/workmux-status.ts"]
+      .some((p) => fs.existsSync(path.join(cfg, "opencode", p))),
+  };
+}
+
+export function orchestratorAutonomy(pane) {
+  if (!pane) return "attended";
+  const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, "@workmux_orchestrator_codemaxxing"],
+    { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  return r.status === 0 && r.stdout.trim() === "1" ? "codemaxxing" : "attended";
+}
