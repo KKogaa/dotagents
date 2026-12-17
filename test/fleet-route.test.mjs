@@ -96,6 +96,7 @@ if (a[0] === "auth" && a[1] === "token") {
   if (!pr) process.exit(1);
   out(pr);
 } else if (a[0] === "pr" && a[1] === "list") {
+  if (fx.failPrList) process.exit(1);
   const head = a.includes("--head") ? a[a.indexOf("--head") + 1] : null;
   out((fx.prs || []).filter((p) => !head || p.headRefName === head));
 } else if (a[0] === "api" && a[1] === "user") {
@@ -140,6 +141,10 @@ if (a[0] === "auth" && a[1] === "token") {
   out({ fields: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] });
 } else if (a[0] === "project" && a[1] === "item-edit") out("ok\\n");
 else if (a[0] === "issue" && a[1] === "edit") out("ok\\n");
+else if (a[0] === "issue" && a[1] === "view") {
+  if (fx.issueViewError) { process.stderr.write(fx.issueViewError + "\\n"); process.exit(1); }
+  out({ state: fx.issueState || "CLOSED" });
+}
 else process.exit(1);
 `;
 
@@ -237,12 +242,16 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, out, err }));
   });
+  const feed = (input, ...args) => {
+    const r = spawnSync(process.execPath, [script, ...args], { env, input, encoding: "utf8", cwd: dir });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
   const state = () => JSON.parse(fs.readFileSync(stateFile, "utf8"));
   const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const wmCalls = () => lines(env.FAKE_WM_LOG);
   const ghCalls = () => lines(env.FAKE_GH_LOG);
   const tmuxCalls = () => lines(env.FAKE_TMUX_LOG);
-  return { dir, home, env, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls, tmuxCalls };
+  return { dir, home, env, feed, run, runIn, runAsyncIn, state, write, wmCalls, ghCalls, tmuxCalls };
 }
 
 const git = (cwd, ...a) => {
@@ -2627,4 +2636,127 @@ test("attended merge never starts a fixer, and a closed PR gets none under codem
   closed.setGh({ prs: [{ ...closed.prView, state: "CLOSED" }] });
   closed.watch();
   assert.equal(closed.t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--help")).length, 0);
+});
+
+const story = (num, { status = "Todo", priority = "P1", size = "M", labels = [], body = "", repo = "KKogaa/proj" } = {}) => ({
+  id: `ITEM_${num}`,
+  fieldValues: { nodes: [["Status", status], ["Priority", priority], ["Size", size]].filter(([, v]) => v)
+    .map(([name, value]) => ({ name: value, field: { name } })) },
+  content: {
+    number: num, title: `Story ${num}`, url: `https://github.com/${repo}/issues/${num}`, state: "OPEN", body,
+    repository: { nameWithOwner: repo }, assignees: { nodes: [] }, labels: { nodes: labels.map((name) => ({ name })) },
+  },
+});
+
+const FOREMAN_GH = {
+  tokens: { KKogaa: SECRET }, prs: [],
+  boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }],
+};
+
+function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [] } = {}) {
+  const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh }, workers });
+  const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
+  const stdin = { ...JSON.parse(fs.readFileSync(new URL(`./fixtures/foreman/${name}.json`, import.meta.url), "utf8")), repo, ...input };
+  const r = t.feed(JSON.stringify(stdin), "foreman-cycle", ...args);
+  assert.ok(!r.out.includes(SECRET) && !r.err.includes(SECRET));
+  return { ...r, t, repo, answer: r.code === 0 ? JSON.parse(r.out) : null };
+}
+
+test("foreman-cycle dispatches the top Ready/Todo story by priority then size, skipping held and labelled ones", () => {
+  const r = foreman("dispatch", { items: [
+    story(1, { priority: "P1", size: "XS" }),
+    story(2, { priority: "P0", size: "M" }),
+    story(3, { priority: "P0", size: "S" }),
+    story(4, { priority: "P0", size: "XS", labels: ["needs-decision"] }),
+    story(5, { priority: "P0", size: "XS", labels: ["blocked"] }),
+    story(6, { priority: "P0", size: "XS" }),
+    story(7, { priority: "P0", size: "XS" }),
+    story(8, { priority: "P0", size: "XS", labels: ["epic"] }),
+    story(9, { priority: "P0", size: "XS", status: "In Progress" }),
+    story(10, { priority: "P0", size: "XS", status: null }),
+  ] });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.action, "dispatch");
+  assert.equal(r.answer.item, "KKogaa/proj#3");
+  assert.equal(r.answer.reason, "board: P0 S #3");
+  assert.equal(r.answer.outcomes, undefined);
+  assert.ok(Date.parse(r.answer.policy_state.started["KKogaa/proj#3"]));
+  const { prompt } = r.answer;
+  for (const part of ["developer agent", "KKogaa/proj#3", "Autonomy: codemaxxing", "production data or deploys",
+    "real messages", "secrets", "irreversible", "money", "scope beyond", "denied permission", "fleet-route merge"]) {
+    assert.ok(prompt.includes(part), part);
+  }
+});
+
+test("foreman-cycle tells a non-personal repo's run to stop at the PR", () => {
+  const r = foreman("dispatch", { origin: "https://github.com/acme/proj.git", items: [story(3, { repo: "acme/proj" })] });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.answer.prompt, /non-personal repo: stop at the PR.*never merge/);
+  assert.ok(!r.answer.prompt.includes("fleet-route merge"));
+});
+
+test("foreman-cycle is idle with 'backlog empty' when nothing is eligible", () => {
+  const r = foreman("idle", { items: [story(7), story(8, { labels: ["epic"] })] });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.answer, { v: 1, action: "idle", reason: "backlog empty", policy_state: { started: {} } });
+});
+
+const loopPr = (number, state, extra = {}) => ({
+  number, state, headRefName: "feat/6-thing", closingIssuesReferences: [], autoMergeRequest: null,
+  closedAt: state === "OPEN" ? null : "2026-02-01T00:00:00Z", mergedAt: state === "MERGED" ? "2026-02-01T00:00:00Z" : null, ...extra,
+});
+
+test("foreman-cycle reports merged, failed and gated outcomes, and nothing while the item runs", () => {
+  const outcomes = (prs, opts = {}) => {
+    const r = foreman("outcomes", { gh: { prs }, ...opts });
+    assert.equal(r.code, 0, r.err);
+    return (r.answer.outcomes || []).map((o) => o.result);
+  };
+  assert.deepEqual(outcomes([loopPr(9, "MERGED")]), ["merged"]);
+  assert.deepEqual(outcomes([loopPr(9, "CLOSED")]), ["failed"]);
+  assert.deepEqual(outcomes([]), ["failed"]);
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/12-retry-6-times" })]), ["failed"]);
+  assert.deepEqual(outcomes([loopPr(9, "CLOSED", { closedAt: "2025-01-01T00:00:00Z" })]), ["failed"]);
+  const before = "2025-01-01T00:00:00Z";
+  const dispatched = { started: { "KKogaa/proj#6": "2026-01-01T00:00:00Z" } };
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { mergedAt: before, closedAt: before })]), ["failed"]);
+  const unlisted = { orchestrators: [], policy_state: dispatched };
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { mergedAt: before, closedAt: before })], { input: unlisted }), ["failed"]);
+  assert.deepEqual(outcomes([loopPr(9, "OPEN", { autoMergeRequest: {} })]), []);
+  assert.deepEqual(outcomes([loopPr(9, "OPEN")]), ["gated"]);
+  const running = { window: "o6", item: "KKogaa/proj#6", started_at: "2026-01-01T00:00:00Z", state: "running" };
+  assert.deepEqual(outcomes([], { input: { orchestrators: [running] } }), []);
+});
+
+test("foreman-cycle classifies the item's worker as wait does: a gate is reported, a working one is not", () => {
+  const run = (status, screen) => {
+    const t = setup();
+    const wt = repoAt(path.join(t.dir, "wt"), { branch: "feat/6-thing" });
+    const w = worker("feat-6-thing", "claude-code", "opus", { repo: wt, path: wt, branch: "feat/6-thing", spawnedAt: "2026-01-02T00:00:00Z" });
+    const r = foreman("outcomes", {
+      wm: { agents: [agent(w.name, "claude", status)], captures: { [`proj:${w.name}`]: screen } },
+      workers: { [`proj:${w.name}`]: w },
+    });
+    assert.equal(r.code, 0, r.err);
+    return (r.answer.outcomes || []).map((o) => o.result);
+  };
+  assert.deepEqual(run("done", PUSH_GATE), ["gated"]);
+  assert.deepEqual(run("working", "Running the tests."), []);
+  assert.deepEqual(run("done", SUMMARY), ["failed"]);
+});
+
+test("foreman-cycle exits non-zero and prints nothing on an unknown version or a board or gh failure", () => {
+  const items = [story(3)];
+  const failures = [
+    foreman("dispatch", { items, input: { v: 2 } }),
+    foreman("dispatch", { items, gh: { boardProjects: [] } }),
+    foreman("outcomes", { items, gh: { failPrList: true } }),
+    foreman("dispatch", { items: [story(3, { body: "Depends on #99" })], gh: { issueViewError: "HTTP 502" } }),
+    foreman("dispatch", { items: [story(3, { body: "Depends on #99" })], gh: { issueState: "OPEN" } }),
+  ];
+  for (const r of failures) {
+    assert.notEqual(r.code, 0);
+    assert.equal(r.out, "");
+    assert.match(r.err, /fleet-route: /);
+  }
 });

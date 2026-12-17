@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "loop_id": "00000000-0000-4000-8000-000000000000",
+  "objective": "keep improving proj",
+  "repo": "REPO",
+  "cycle": 12,
+  "orchestrators": [
+    {
+      "window": "o6",
+      "item": "KKogaa/proj#6",
+      "started_at": "2026-01-01T00:00:00Z",
+      "state": "done"
+    }
+  ],
+  "in_flight": [
+    "KKogaa/proj#6"
+  ],
+  "parked": [],
+  "attempts": {},
+  "policy_state": {}
+}
