@@ -3191,6 +3191,8 @@ test("foreman-cycle reports the outcome of a signal item from its branch", () =>
   const outcomes = (prs) => signalRun({ gh: { prs }, input: { orchestrators: [], in_flight: ["ci:Run tests"] } }).answer.outcomes;
   assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests-t1700000000" })]).map((o) => o.result), ["merged"]);
   assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests-e2e-t1700000000" })]).map((o) => o.result), ["failed"]);
+  const handedOff = "fix/ci-run-tests-t1700000000-handoff-ab12";
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: handedOff })]).map((o) => o.result), ["merged"]);
 });
 
 test("foreman-cycle waits for new evidence before redoing a merged signal fix", () => {

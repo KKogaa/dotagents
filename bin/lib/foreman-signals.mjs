@@ -19,7 +19,7 @@ function branchStem(item) {
 /** A branch per dispatch: worker cleanup keeps local branches, so a reused name would start from the old fix. */
 export const newSignalBranch = (item) => `${branchStem(item)}-t${Math.floor(Date.now() / 1000)}`;
 
-export const isSignalBranch = (item, branch) => new RegExp(`^${branchStem(item)}-t\\d{10}$`).test(String(branch || ""));
+export const isSignalBranch = (item, branch) => new RegExp(`^${branchStem(item)}-t\\d{10}(?:-handoff-[a-z0-9]+)*$`).test(String(branch || ""));
 
 const firstLine = (text) => text.split("\n")[0];
 
