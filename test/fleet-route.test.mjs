@@ -2653,8 +2653,12 @@ const FOREMAN_GH = {
   boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }],
 };
 
-function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [] } = {}) {
-  const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh }, workers });
+const claudeQuota = (fiveHour, weekly, extra = {}) => [
+  quota("claude-code", "all", "five_hour", fiveHour, extra), quota("claude-code", "all", "weekly", weekly, extra),
+];
+
+function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null } = {}) {
+  const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh }, workers, toktop, config });
   const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
   const stdin = { ...JSON.parse(fs.readFileSync(new URL(`./fixtures/foreman/${name}.json`, import.meta.url), "utf8")), repo, ...input };
   const r = t.feed(JSON.stringify(stdin), "foreman-cycle", ...args);
@@ -2698,7 +2702,9 @@ test("foreman-cycle tells a non-personal repo's run to stop at the PR", () => {
 test("foreman-cycle is idle with 'backlog empty' when nothing is eligible", () => {
   const r = foreman("idle", { items: [story(7), story(8, { labels: ["epic"] })] });
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.answer, { v: 1, action: "idle", reason: "backlog empty", policy_state: { started: {} } });
+  const { policy_state, ...answer } = r.answer;
+  assert.deepEqual(answer, { v: 1, action: "idle", reason: "backlog empty" });
+  assert.deepEqual(policy_state.started, {});
 });
 
 const loopPr = (number, state, extra = {}) => ({
@@ -2759,4 +2765,101 @@ test("foreman-cycle exits non-zero and prints nothing on an unknown version or a
     assert.equal(r.out, "");
     assert.match(r.err, /fleet-route: /);
   }
+});
+
+const resets = iso(3600e3);
+const baseline = (pct, resetsAt = resets) => ({ quota: {
+  "5h": { resets_at: resetsAt, baseline_pct: pct }, weekly: { resets_at: resetsAt, baseline_pct: pct },
+} });
+const quotaRun = (fiveHour, weekly, { state = {}, inFlight = [], ...opts } = {}) => {
+  const r = foreman("dispatch", {
+    items: [story(3)], toktop: claudeQuota(fiveHour, weekly, { resets_at: resets }),
+    input: { orchestrators: [], in_flight: inFlight, policy_state: state }, ...opts,
+  });
+  assert.equal(r.code, 0, r.err);
+  return r.answer;
+};
+
+test("foreman-cycle records a per-window baseline and pauses until the reset once the slice is spent", () => {
+  const first = quotaRun(10, 20);
+  assert.equal(first.action, "dispatch");
+  assert.deepEqual(first.policy_state.quota.weekly,
+    { resets_at: resets, baseline_pct: 20, used_pct: 20, spent_pct: 0, reserved_pct: 0 });
+  const spent = quotaRun(41, 20, { state: first.policy_state });
+  assert.equal(spent.action, "pause_until");
+  assert.equal(spent.until, resets);
+  assert.equal(spent.reason, "quota slice reached (5h: +31/30)");
+  assert.equal(spent.policy_state.quota["5h"].spent_pct, 31);
+  assert.equal(quotaRun(39, 20, { state: first.policy_state }).action, "dispatch");
+});
+
+test("foreman-cycle takes a new baseline once a window has reset", () => {
+  assert.equal(quotaRun(45, 45, { state: baseline(1, iso(-60e3)) }).action, "dispatch");
+  assert.equal(quotaRun(5, 5, { state: baseline(40) }).policy_state.quota["5h"].baseline_pct, 5);
+});
+
+test("foreman-cycle pauses at the ceiling even with the slice unspent", () => {
+  const r = quotaRun(5, 60);
+  assert.equal(r.action, "pause_until");
+  assert.equal(r.until, resets);
+  assert.equal(r.reason, "quota ceiling reached (weekly: 60/60)");
+});
+
+test("foreman-cycle reserves quota for each in-flight worker", () => {
+  const inFlight = ["KKogaa/proj#8", "KKogaa/proj#9"];
+  const gh = { prs: [] };
+  const running = inFlight.map((item) => ({ window: item, item, state: "running" }));
+  const r = foreman("dispatch", {
+    gh, items: [story(3)], toktop: claudeQuota(32, 10, { resets_at: resets }),
+    input: { orchestrators: running, in_flight: inFlight, policy_state: baseline(10) },
+  });
+  assert.equal(r.answer.reason, "quota slice reached (5h: +32/30)");
+  assert.equal(r.answer.policy_state.quota["5h"].reserved_pct, 10);
+});
+
+test("foreman-cycle fails closed without a quota reading and keeps the baseline", () => {
+  const state = baseline(10);
+  const readings = [null, [], [quota("claude-code", "all", "five_hour", 5)], claudeQuota(5, null),
+    claudeQuota(5, 5, { stale: true })];
+  for (const toktop of readings) {
+    const before = Date.now();
+    const r = quotaRun(0, 0, { state, toktop });
+    assert.equal(r.action, "pause_until");
+    assert.match(r.reason, /^quota unknown for claude-code/);
+    const wait = Date.parse(r.until) - before;
+    assert.ok(wait >= 600e3 && wait < 660e3, r.until);
+    assert.deepEqual(r.policy_state.quota, state.quota);
+  }
+});
+
+test("foreman-cycle exits non-zero when its ceiling is not below the block", () => {
+  const r = foreman("dispatch", { items: [story(3)], config: (m) => { m.foreman.quota.ceiling_pct = 80; } });
+  assert.notEqual(r.code, 0);
+  assert.equal(r.out, "");
+  assert.match(r.err, /config error: foreman\.quota\.ceiling_pct \(80\)/);
+});
+
+test("foreman-cycle counts other live workers against the ceiling but not against its slice", () => {
+  const names = ["a1", "a2", "a3", "a4", "a5", "a6"];
+  const busy = {
+    wm: { agents: names.map((n) => agent(n, "claude", "working")) },
+    workers: Object.fromEntries(names.map((n) => [`proj:${n}`, worker(n, "claude-code", "opus")])),
+  };
+  assert.equal(quotaRun(10, 10, busy).action, "dispatch");
+  assert.equal(quotaRun(10, 30, busy).reason, "quota ceiling reached (weekly: 60/60)");
+});
+
+test("foreman-cycle reserves nothing for an item that has finished", () => {
+  const r = foreman("outcomes", {
+    gh: { prs: [loopPr(9, "MERGED")] }, items: [story(3)], toktop: claudeQuota(10, 56, { resets_at: resets }),
+    input: { orchestrators: [], policy_state: baseline(10) },
+  });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.answer.outcomes.map((o) => o.result), ["merged"]);
+  assert.equal(r.answer.policy_state.quota.weekly.reserved_pct, 0);
+  assert.doesNotMatch(r.answer.reason, /quota ceiling/);
+});
+
+test("foreman-cycle trips the slice on the weekly window", () => {
+  assert.equal(quotaRun(10, 40, { state: baseline(10) }).reason, "quota slice reached (weekly: +30/30)");
 });
