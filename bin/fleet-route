@@ -117,6 +117,13 @@
 //       workflows that never ran (those with workflow_dispatch and no required inputs) and, on
 //       red CI, conflicts, a new commit or a timeout, turns auto-merge off and reports to the
 //       worker or the orchestrator ledger. Run it again to re-arm.
+//   fleet-route foreman-cycle [--project owner/number]
+//       foreman's policy command (contract v1): reads the loop state as JSON on stdin and prints
+//       one JSON answer. Dispatches the top Ready/Todo story of the loop's repo by `board ready`
+//       (--project picks the board when the repo has none or several linked), skipping in-flight
+//       and parked items, else `idle` "backlog empty". Reports in-flight items as merged, failed
+//       or gated (from their PRs and the `wait` classification of their workers). Stateless: only
+//       policy_state is kept. Unknown version or a board/gh/workmux failure: non-zero, no stdout.
 //   fleet-route permissions [--json]
 //       Permission settings per harness (modes and counts only, never values).
 //   fleet-route roles
@@ -3228,6 +3235,156 @@ function mergeWatch(key, token) {
   }
 }
 
+const FOREMAN_CONTRACT = 1;
+const FOREMAN_HARD_STOPS = "production data or deploys, real messages to real people, secrets, irreversible destructive actions, " +
+  "money, scope beyond the approved goal, and a denied permission";
+const FOREMAN_PR_FIELDS = "number,state,headRefName,headRefOid,autoMergeRequest,closingIssuesReferences,closedAt,mergedAt";
+const ITEM_RE = /^([^/\s#]+\/[^/\s#]+)#(\d+)$/;
+
+const foremanPreCheck = () => null;
+
+const FOREMAN_SOURCES = [boardItems];
+
+function readForemanInput() {
+  let input;
+  try {
+    input = JSON.parse(fs.readFileSync(0, "utf8"));
+  } catch (e) {
+    die(`foreman-cycle needs one JSON object on stdin: ${e.message}`);
+  }
+  if (input?.v !== FOREMAN_CONTRACT) die(`unknown contract version ${JSON.stringify(input?.v)} (this command speaks v${FOREMAN_CONTRACT})`);
+  const lists = ["orchestrators", "in_flight", "parked"];
+  if (typeof input.repo !== "string" || lists.some((k) => !Array.isArray(input[k]))) {
+    die(`bad input: "repo" must be a path and ${lists.join(", ")} must be arrays`);
+  }
+  const bad = input.in_flight.find((i) => !ITEM_RE.test(i));
+  if (bad !== undefined) die(`bad in_flight item ${JSON.stringify(bad)}: expected owner/repo#n`);
+  return input;
+}
+
+function boardItems({ slug, gh, project }) {
+  const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "board"), "ready", "--json", "--repo", slug,
+    ...(project ? ["--project", project] : [])], { encoding: "utf8", env: gh.envFor(slug), timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || (r.status !== 0 && r.status !== 2)) die(`board failed: ${(r.stderr || r.error?.message || "").trim()}`);
+  return JSON.parse(r.stdout).ready.filter((x) => x.status).map((x) => ({
+    item: `${x.repo}#${x.number}`, title: x.title, url: x.url, dependsOn: x.dependsOn,
+    source: "board", priority: x.priority, size: x.size,
+  }));
+}
+
+function assertDependenciesReadable(next, slug, gh) {
+  for (const n of next.dependsOn || []) {
+    const r = ghCall(gh, ["issue", "view", String(n), "-R", slug, "--json", "state"], slug);
+    if (!r.ok && !/could not resolve/i.test(r.err)) die(`could not read dependency #${n} of ${next.item}: ${r.err.split("\n")[0]}`);
+  }
+}
+
+function foremanPrompt(input, next, slug) {
+  const number = next.item.split("#")[1];
+  const merge = isPersonalSlug(slug)
+    ? "personal repo: once the reviewer gate passes, the developer merges with `~/.aiglobal/bin/fleet-route merge <pr>`, which gates the merge on CI."
+    : "non-personal repo: stop at the PR once it passes the reviewer gate, and never merge it; merging stays with the human.";
+  return [
+    AUTONOMY_LINE,
+    `Item: ${next.item} "${next.title}" (${next.url})`,
+    `Repo: ${input.repo}`,
+    `Loop objective: ${input.objective ?? ""}`,
+    "",
+    `Have the developer agent implement this one item and nothing else, in one worker (\`fleet-route spawn developer <type>/${number}-<slug> --codemaxxing\`). Keep the issue number in the branch name.`,
+    `Hard stops, where you stop and ask the human: ${FOREMAN_HARD_STOPS}.`,
+    `Merge policy, ${merge}`,
+  ].join("\n");
+}
+
+const branchHasIssue = (branch, number) => new RegExp(`(?:^|[/_-])${number}(?:$|[/_-])`).test(String(branch || ""));
+
+function prClosesItem(pr, slug, number) {
+  const closes = (pr.closingIssuesReferences || []).some((i) => i.number === number &&
+    (!i.repository || `${i.repository.owner?.login}/${i.repository.name}`.toLowerCase() === slug.toLowerCase()));
+  return closes || branchHasIssue(pr.headRefName, number);
+}
+
+function workersForItem(slug, number, prs, since) {
+  return Object.values(readWorkers()).filter((w) => w.role !== "review" &&
+    Date.parse(w.spawnedAt) >= since &&
+    (branchHasIssue(w.branch, number) || prs.some((p) => p.number === w.pr)) &&
+    parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"]))?.toLowerCase() === slug.toLowerCase());
+}
+
+function workerState(w, agents) {
+  const agent = agentFor(w, agents);
+  if (!agent) return { state: "ended" };
+  const text = capture(w);
+  if (text === null) die(`could not read the output of ${targetOf(w)}`);
+  const res = settle(w, agent, text);
+  if (res.code === 2) return { state: "gated", detail: `${targetOf(w)} is waiting on the human` };
+  return { state: res.done ? "ended" : "running" };
+}
+
+function itemOutcome(item, { input, dispatchedAt, prsOf, agents }) {
+  const [, slug, digits] = item.match(ITEM_RE);
+  const number = Number(digits);
+  const orchestrators = input.orchestrators.filter((o) => o.item === item);
+  const since = Date.parse(orchestrators[0]?.started_at ?? dispatchedAt[item]) || 0;
+  const current = (at) => !since || Date.parse(at) >= since;
+  const prs = prsOf(slug).filter((p) => prClosesItem(p, slug, number) &&
+    (p.state === "OPEN" || current(p.mergedAt || p.closedAt)));
+  const merged = prs.find((p) => p.state === "MERGED");
+  if (merged) return { item, result: "merged", detail: `PR #${merged.number} merged` };
+  const workers = workersForItem(slug, number, prs, since).map((w) => workerState(w, agents));
+  const gated = workers.find((w) => w.state === "gated");
+  if (gated) return { item, result: "gated", detail: gated.detail };
+  if (orchestrators.some((o) => o.state === "running") || workers.some((w) => w.state === "running")) return null;
+  const open = prs.find((p) => p.state === "OPEN");
+  if (open) {
+    if (!isPersonalSlug(slug)) return { item, result: "gated", detail: `PR #${open.number} waits for a human to merge it` };
+    return mergeArmed(slug, open) ? null : { item, result: "gated", detail: `PR #${open.number} is open and not armed to merge` };
+  }
+  const closed = prs.find((p) => p.state === "CLOSED");
+  return { item, result: "failed", detail: closed ? `PR #${closed.number} closed unmerged` : "the worker ended without a PR" };
+}
+
+function foremanOutcomes(input, gh, dispatchedAt) {
+  if (!input.in_flight.length) return [];
+  const agents = liveAgents() || die("could not read workmux status");
+  const cache = new Map();
+  const prsOf = (slug) => {
+    if (!cache.has(slug)) {
+      cache.set(slug, gh.json(["pr", "list", "-R", slug, "--state", "all", "--limit", "200", "--json", FOREMAN_PR_FIELDS], slug) ||
+        die(`gh could not list the PRs of ${slug}`));
+    }
+    return cache.get(slug);
+  };
+  return input.in_flight.map((item) => itemOutcome(item, { input, dispatchedAt, prsOf, agents })).filter(Boolean);
+}
+
+function foremanDecision(input, context) {
+  const held = new Set([...input.in_flight, ...input.parked, ...input.orchestrators.map((o) => o.item)]
+    .map((i) => String(i).toLowerCase()));
+  for (const source of FOREMAN_SOURCES) {
+    const next = source(context).find((x) => !held.has(x.item.toLowerCase()));
+    if (!next) continue;
+    assertDependenciesReadable(next, context.slug, context.gh);
+    return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next, context.slug),
+      reason: `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
+  }
+  return { action: "idle", reason: "backlog empty" };
+}
+
+function foremanCycle(opts) {
+  const input = readForemanInput();
+  const slug = parseRepoSlug(gitTry(input.repo, ["remote", "get-url", "origin"])) ||
+    die(`${input.repo} is not a git repo with a GitHub origin`);
+  const gh = makeGhHelper();
+  const dispatchedAt = input.policy_state?.started || {};
+  const outcomes = foremanOutcomes(input, gh, dispatchedAt);
+  const decision = foremanPreCheck(input) || foremanDecision(input, { slug, gh, project: opts.project });
+  const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
+  if (decision.action === "dispatch") started[decision.item] = new Date().toISOString();
+  console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, ...(outcomes.length ? { outcomes } : {}),
+    policy_state: { ...input.policy_state, started } }));
+}
+
 // ---------- permissions ----------
 
 function readJson(file) {
@@ -3297,6 +3454,7 @@ const commands = {
   merge: () => merge(pos[0] || die("merge needs a PR number or a worker name"), opts),
   "merge-watch": () => mergeWatch(pos[0], pos[1]),
   permissions: () => permissions(opts),
+  "foreman-cycle": () => foremanCycle(opts),
   roles: () => {
     for (const [name, r] of Object.entries(CONFIG.roles)) {
       console.log(`${name.padEnd(10)} ${(r.agents || []).join(", ")}`);
