@@ -258,10 +258,10 @@ same rules as **Self** below; its last output is saved in `handoffs/`.
 
 Workers are pruned automatically in three layers, all with the safety checks below. Run
 `fleet-worker cleanup --kill` for whatever is left when a story is Done (personal: merged or
-armed by `merge`; non-personal: PR created, reviewer passed, clean) or abandoned.
+armed by `fleet-merge`; non-personal: PR created, reviewer passed, clean) or abandoned.
 
 - **Self:** the rules for a finished worker (the runtime applies them after its final report;
-  `fleet-worker cleanup --self`, run inside its worktree, is the manual form). It is removed when its PR is merged, closed or armed by `merge`, it has no PR, or a
+  `fleet-worker cleanup --self`, run inside its worktree, is the manual form). It is removed when its PR is merged, closed or armed by `fleet-merge`, it has no PR, or a
   non-personal PR passed review with no failed check. Another open PR, unpushed commits, a failed PR lookup or a dirty worktree
   (`--kill-dirty` overrides) keep it. Changes workmux itself makes never count as dirty: paths under
   `files.symlink`/`files.copy` in the committed `.workmux.yaml`, a `.workmux.yaml` whose only diff is the

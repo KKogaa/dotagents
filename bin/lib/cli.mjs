@@ -1,7 +1,10 @@
 import fs from "node:fs";
 
+export let program = "fleet-route";
+export const setProgram = (name) => { program = name; };
+
 export function die(msg, code = 1) {
-  console.error(`fleet-route: ${msg}`);
+  console.error(`${program}: ${msg}`);
   process.exit(code);
 }
 

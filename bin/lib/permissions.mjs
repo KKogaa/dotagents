@@ -17,7 +17,7 @@ export function permissions(opts) {
     harnesses: {},
     limits: [
       "workmux starts each harness with its own permission settings (below), plus the flags in worker_args for fleet workers; fleet-route never edits a harness's settings.",
-      "A permission prompt shows as waiting in workmux status; agy has no waiting status, so fleet-route wait reads its output instead.",
+      "A permission prompt shows as waiting in workmux status; agy has no waiting status, so fleet-worker wait reads its output instead.",
       "A denied tool call is final: re-run it only after the human allows it.",
     ],
   };

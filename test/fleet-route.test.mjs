@@ -1082,7 +1082,7 @@ test("attended, every permission dialog is left to the worker's window and never
     const r = dialogSetup(pane).run("wait", "c1");
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, ANSWER_IN_WINDOW);
-    assert.doesNotMatch(r.out, /relay|fleet-route (approve|deny)/);
+    assert.doesNotMatch(r.out, /relay|fleet-worker (approve|deny)/);
     assert.match(r.out, /\(dialog id [0-9a-f]{8}\)/);
   }
   const agy = agyWait("Run this command?\n> 1. Yes\n  2. No");
@@ -1158,7 +1158,7 @@ test("a command is relayed uncut, and one whose top is out of the capture is nev
 test("wait under codemaxxing tells the orchestrator to approve a safe dialog itself", () => {
   const t = dialogSetup(SAFE_PANE);
   inPane(t, "%9", { "%9": "1" });
-  assert.match(t.run("wait", "c1").out, /run `fleet-route approve proj:c1`/);
+  assert.match(t.run("wait", "c1").out, /run `fleet-worker approve proj:c1`/);
 });
 
 test("send types nothing into an open dialog, and sees one that opens while the worker works", () => {
@@ -1772,7 +1772,7 @@ test("cleanup closes a non-personal open PR that passed review with no failed ch
   assert.deepEqual(res.killed.sort(), ["proj:w-dead-sib", "proj:w-handed", "proj:w-pending", "proj:w-ready"]);
   const readyItem = res.candidates.find((c) => c.worker === "proj:w-ready");
   assert.equal(readyItem.reason, "pr-ready-for-merge");
-  assert.match(readyItem.resumeCommand, /^fleet-route spawn developer --pr 65 --repo /);
+  assert.match(readyItem.resumeCommand, /^fleet-worker spawn developer --pr 65 --repo /);
   assert.deepEqual(res.released, [], "must not release handed-off or sibling-owned claims");
 });
 
@@ -2440,7 +2440,7 @@ test("red CI disarms auto-merge and goes to the live worker, or to the ledger wi
     const sent = m.t.wmCalls().filter((c) => c.args[0] === "send").map((c) => c.args[1]);
     assert.deepEqual(sent, alive ? ["proj:w1"] : []);
     assert.match(m.ledger(), /CI is red \(Full checks\)/);
-    assert.match(m.ledger(), alive ? /Sent to proj:w1/ : /fleet-route spawn developer --pr 7 --repo /);
+    assert.match(m.ledger(), alive ? /Sent to proj:w1/ : /fleet-worker spawn developer --pr 7 --repo /);
   }
 });
 
@@ -2688,7 +2688,7 @@ test("wait's exit-2 text points to answering the gate under codemaxxing only", (
   inPane(t, "%3", { "%3": "1" });
   const auto = t.run("wait", "proj:a1", "--any");
   assert.equal(auto.code, 2, auto.out + auto.err);
-  assert.match(auto.out + auto.err, /codemaxxing: don't relay it, answer it with `fleet-route send`/);
+  assert.match(auto.out + auto.err, /codemaxxing: don't relay it, answer it with `fleet-worker send`/);
 });
 
 test("codemaxxing merge: a gone worker gets a developer --pr fixer, at most merge.max_fix_attempts times", () => {
@@ -2892,6 +2892,14 @@ test("the old fleet-route commands forward with the same exit code and a note on
   assert.equal(r.code, 2, r.out + r.err);
   assert.match(r.err, /fleet-route wait is now fleet-worker wait/);
   assert.doesNotMatch(t.run("merge-watch", "KKogaa/proj#7", "gone").err, /is now/);
+});
+
+test("errors are prefixed with the command that owns them", () => {
+  const t = setup({});
+  assert.match(tool(t, "fleet-worker", t.dir, "wait").err, /^fleet-worker: /);
+  assert.match(tool(t, "fleet-merge", t.dir, "merge").err, /^fleet-merge: /);
+  assert.match(t.run("wait").err, /fleet-worker: /);
+  assert.match(t.run("pick").err, /^fleet-route: /);
 });
 
 test("fleet-merge arms a watcher that runs fleet-merge merge-watch", () => {

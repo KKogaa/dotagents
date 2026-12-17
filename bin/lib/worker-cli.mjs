@@ -1,10 +1,11 @@
 import path from "node:path";
-import { die, parseArgs, printHelp } from "./cli.mjs";
+import { die, parseArgs, printHelp, setProgram } from "./cli.mjs";
 import { ROOT } from "./config.mjs";
 import {
   answerCmd, autonomyCmd, cleanup, handoff, listCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
 } from "./runtime.mjs";
 
+setProgram("fleet-worker");
 const { pos, opts } = parseArgs(process.argv.slice(2));
 const cmd = pos.shift();
 const commands = {

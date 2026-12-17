@@ -375,7 +375,7 @@ function doctor(json = false) {
       if (!onPath(cli)) continue;
       installed
         ? ok(`workmux status hooks for ${cli}`)
-        : warn(`workmux status hooks for ${cli} missing: fleet-route can't see its workers' status; run \`workmux setup --hooks\` in a terminal (it asks before changing files)`);
+        : warn(`workmux status hooks for ${cli} missing: fleet-worker can't see its workers' status; run \`workmux setup --hooks\` in a terminal (it asks before changing files)`);
     }
     for (const tool of FLEET_TOOLS) {
       const onPath = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();

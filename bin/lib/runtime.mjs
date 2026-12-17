@@ -7,7 +7,7 @@ import {
   GATE, asksHuman, awaitsSubagent, classifyDialog, finalReport, interrupted, isRunningFooter, openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
-import { die, parseDuration, shq } from "./cli.mjs";
+import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, TERMINAL } from "./config.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
@@ -76,7 +76,7 @@ function resolveWorker(sel) {
   if (known.length) return known[0];
   const live = (workmux.status() || []).filter((a) => a.worktree === name && (!project || a.project === project));
   if (live.length > 1) die(`worker "${sel}" is ambiguous; use project:name`);
-  if (!live.length) die(`no worker "${sel}" (not started by fleet-route and no live workmux agent)`);
+  if (!live.length) die(`no worker "${sel}" (not started by fleet-worker and no live workmux agent)`);
   const a = live[0];
   return {
     name, project: a.project, repo: a.project_path, path: a.workdir, branch: a.branch,
@@ -236,7 +236,7 @@ export function spawnCmd(target, branch, opts) {
   const warning = taskChars > maxTaskChars
     ? `task prompt is ${taskChars} characters (limit ${maxTaskChars}); keep handoffs concise and point to files or PRs`
     : null;
-  if (warning && !opts.json) console.error(`fleet-route: warning: ${warning}`);
+  if (warning && !opts.json) console.error(`${program}: warning: ${warning}`);
   if (!opts["no-sync"]) sync({ quiet: true }, SOURCE);
   let w;
   let reservation;
@@ -259,17 +259,17 @@ export function spawnCmd(target, branch, opts) {
     `branch ${w.branch} ${w.pr ? `(PR #${w.pr})` : `from ${w.base}`}`);
   printBalanced(w.balanced);
   console.log(`  worktree: ${w.path}`);
-  console.log(`  check it started: fleet-route wait ${targetOf(w)} --first-turn`);
+  console.log(`  check it started: fleet-worker wait ${targetOf(w)} --first-turn`);
 }
 
 // ---------- wait / send ----------
 
-const handoffHint = (w) => `hand off with \`fleet-route handoff ${targetOf(w)}\``;
+const handoffHint = (w) => `hand off with \`fleet-worker handoff ${targetOf(w)}\``;
 
 /** Under codemaxxing the orchestrator answers worker gates itself instead of relaying them. */
 function codemaxxingHint() {
   return workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing"
-    ? "; codemaxxing: don't relay it, answer it with `fleet-route send` unless it is a hard stop (see fleet worker-ops)"
+    ? "; codemaxxing: don't relay it, answer it with `fleet-worker send` unless it is a hard stop (see fleet worker-ops)"
     : "";
 }
 
@@ -321,12 +321,12 @@ function dialogResult(w, dialog) {
   const { safe, reason } = classifyDialog(dialog, w.path);
   const sel = targetOf(w);
   const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
-  const deny = `\`fleet-route deny ${sel}\``;
+  const deny = `\`fleet-worker deny ${sel}\``;
   let next = `${windowOwned(w)} (dialog id ${dialog.id})`;
   if (workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing") {
     if (dialog.unreadable) next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
-    else if (safe) next = `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`;
-    else next = `relay it to the human (${reason}); if they approve: \`fleet-route approve ${sel} --human ${dialog.id}\`, else ${deny}`;
+    else if (safe) next = `codemaxxing and ${reason}: run \`fleet-worker approve ${sel}\` (or ${deny})`;
+    else next = `relay it to the human (${reason}); if they approve: \`fleet-worker approve ${sel} --human ${dialog.id}\`, else ${deny}`;
   }
   return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`, code: 2 };
 }
@@ -335,7 +335,7 @@ export function settle(w, agent, text = capture(w)) {
   const dialog = agent ? openClaudeDialog(text, w.harness) : null;
   if (dialog) return dialogResult(w, dialog);
   if (agent && interrupted(text, w.harness)) {
-    return { outcome: `its turn was interrupted: tell it what to do with \`fleet-route send ${targetOf(w)}\``, code: 2, gate: null };
+    return { outcome: `its turn was interrupted: tell it what to do with \`fleet-worker send ${targetOf(w)}\``, code: 2, gate: null };
   }
   const f = classifyWorker(w, agent && asSnapshot(agent), text);
   if (f?.kind === "rate-limit") {
@@ -603,7 +603,7 @@ export function sendCmd(sel, text, opts) {
     report(w, { ...res, outcome: `not sent: ${res.outcome}` }, window.start, opts);
   }
   if (!opts.force && gateAnswered(w, screen)) {
-    report(w, { outcome: `not sent: the question you are answering was already answered in its window; read \`workmux capture ${targetOf(w)}\`, and if it asks something now run \`fleet-route wait ${targetOf(w)}\` (--force sends anyway)`, code: 2 }, window.start, opts);
+    report(w, { outcome: `not sent: the question you are answering was already answered in its window; read \`workmux capture ${targetOf(w)}\`, and if it asks something now run \`fleet-worker wait ${targetOf(w)}\` (--force sends anyway)`, code: 2 }, window.start, opts);
   }
   const secs = Math.round(window.timeout / 1000);
   const until = workmux.sendSupports("check") ? "working,done,waiting,check" : "working,done,waiting";
@@ -699,7 +699,7 @@ function planHandoff(sel, opts) {
   if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
   const agent = agentFor(w, workmux.status());
   if (agent?.status === "working") {
-    throw new FleetError(`worker ${targetOf(w)} is still working; wait for its turn to end (\`fleet-route wait ${targetOf(w)}\`) before handing off`);
+    throw new FleetError(`worker ${targetOf(w)} is still working; wait for its turn to end (\`fleet-worker wait ${targetOf(w)}\`) before handing off`);
   }
   const finding = classifyWorker(w, agent && asSnapshot(agent), capture(w));
   if (finding?.kind === "quota") recordFinding(w, finding);
@@ -749,7 +749,7 @@ function planHandoff(sel, opts) {
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
     ...(autonomy ? { autonomy } : {}),
     role, choice, target, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
-    spawn: ["fleet-route", "spawn", ...spawnArgs].map(shq).join(" "),
+    spawn: ["fleet-worker", "spawn", ...spawnArgs].map(shq).join(" "),
   };
 }
 
@@ -789,7 +789,7 @@ export function handoff(sel, opts) {
   console.log(`  reason: ${plan.reason}`);
   console.log(`  task: ${plan.taskFile}`);
   console.log(`  uncommitted changes: ${plan.files ? `${plan.files} files in ${plan.patch}` : "none"}`);
-  if (plan.spawned) console.log(`  started ${plan.spawned}; check it: fleet-route wait ${plan.spawned} --first-turn`);
+  if (plan.spawned) console.log(`  started ${plan.spawned}; check it: fleet-worker wait ${plan.spawned} --first-turn`);
   else console.log(`  start it with:\n    ${plan.spawn}`);
 }
 
@@ -1047,7 +1047,7 @@ function runCleanup(opts, only = null) {
         reason = "pr-superseded";
       } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && prReviewerPassed(pr) && prCiNotRed(pr)) {
         reason = "pr-ready-for-merge";
-        resumeCommand = `fleet-route spawn developer --pr ${pr.number} --repo ${shq(w.repo)} --prompt "<follow-up>"`;
+        resumeCommand = `fleet-worker spawn developer --pr ${pr.number} --repo ${shq(w.repo)} --prompt "<follow-up>"`;
       } else if (!prOwnedByOtherBranch && !stoppedForCheck && !nonPersonal && mergeArmed(slug, pr)) {
         reason = "merge-armed";
       }

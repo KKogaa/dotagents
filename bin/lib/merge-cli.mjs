@@ -1,8 +1,9 @@
 import path from "node:path";
-import { die, parseArgs, printHelp } from "./cli.mjs";
+import { die, parseArgs, printHelp, setProgram } from "./cli.mjs";
 import { ROOT } from "./config.mjs";
 import { merge, mergeWatch } from "./merge.mjs";
 
+setProgram("fleet-merge");
 const { pos, opts } = parseArgs(process.argv.slice(2));
 if (!pos.length || opts.help) {
   printHelp(path.join(ROOT, "bin", "fleet-merge"));
