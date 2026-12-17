@@ -95,7 +95,8 @@ safely independent:
 
 ## Merging without waiting for CI
 
-`fleet-route merge <pr|worker> [--repo <dir>]` (`KKogaa` repos only) returns at once:
+When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only; arguments
+`<pr|worker> [--repo <dir>]`) returns at once:
 
 - It enables GitHub auto-merge when the repo allows it **and** the base branch has required
   checks (without any, GitHub would merge with CI still pending). Otherwise its watcher
@@ -116,8 +117,8 @@ safely independent:
   there, and the ledger `orchestrators/<repo>.md` gets the reason and respawn command.
 - GitHub leaves auto-merge on when a new commit is pushed; the watcher turns it off within
   `merge.poll_seconds`, and writes to the ledger if an unreviewed commit got merged first.
-  To be sure, run `gh pr merge <n> --disable-auto` before pushing to an armed PR.
-- A reboot or tmux server exit kills the watcher: run `merge` again.
+  The profile's merge policy says what to do before pushing to an armed PR.
+- A reboot or tmux server exit kills the watcher: run `fleet-merge` again.
 
 ## Reading `wait`
 
@@ -172,8 +173,8 @@ Under codemaxxing:
 - Answer worker gates (plan, push, decisions) with `fleet-route send`, using the worker's
   recommended option (permission dialogs: [Permission dialogs](#permission-dialogs)). **Hard stops** go to the human: production data or deploys, real
   messages to real people, secrets, irreversible destructive actions, money, scope beyond the
-  approved goal, a denied permission. Non-personal repos never merge.
-- Merge personal PRs yourself, in order (`fleet-route merge`), unless a handoff said otherwise.
+  approved goal, a denied permission.
+- Merge as each repo's profile merge policy says.
 - Fix errors yourself: exit 4 or 6 → `handoff <worker> --spawn`; 7 → `wait
   --retry-rate-limit`; 5 → nudge (`send`); red CI or conflicts → the worker, or a fixer
   (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is

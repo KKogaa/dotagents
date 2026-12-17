@@ -47,7 +47,7 @@ never break CI.
 - Work comes from the GitHub Project linked to the repo; the scripts below handle it.
 - Branch: `feat/<issue>-<short-slug>` (`fix/` for bugs, `chore/` for tooling).
 - Conventional Commits; one story per PR; `Closes #<issue>` in the PR body.
-- Never commit to the default branch; follow the profile's merge policy (personal: `fleet-route merge` after the reviewer gate, which gates on CI; non-personal: never merge).
+- Never commit to the default branch; follow the profile's merge policy (none: never merge).
 - Done = acceptance criteria met, tests added for new behaviour, full local checks green.
 
 If there's no `AGENTS.md`, find the commands from the manifest (`package.json`,
@@ -202,7 +202,6 @@ human gates; the rest of this file applies with these changes:
 - Do up to 3 fix rounds on reviewer findings instead of one, then follow the merge policy; if
   blockers remain after 3, stop and escalate.
 - Hard stops still end your reply with a question and wait: production data or deploys, real messages to real people, secrets, irreversible destructive actions, money, scope beyond the approved goal, or a denied permission.
-- Non-personal repos never merge, as above.
 
 ## 2. Choose the playbook and plan
 
@@ -408,7 +407,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      rules), end your turn with a short final report: `Done: <pr-url>`, the review
      verdict, the checks, and any manual follow-ups (or `Abandoned: <why>`).
      As your very last step, after the PR has merged (personal), when you end a task with
-     no PR, or once your PR is Done (non-personal) or armed by `fleet-route merge`
+     no PR, or once your PR is Done (non-personal) or its merge is armed
      (personal), run `~/.aiglobal/bin/fleet-route cleanup --self` and say what it printed in
      the report: it removes this worker 60s later, or names why it kept it. Do not run it
      while you wait on the human. Do
@@ -417,26 +416,7 @@ changes small, root-cause focused, and backed by behavioral tests.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
   If blockers remain after one fix round (three under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not move it to Done — stop and escalate to the human.
-- **Merge policy (profile-based)**:
-  - **Personal projects (`origin` owned by `KKogaa`)**: once the reviewer gate passes
-    (**Ready to merge**, 0 unresolved Blocker/Important) and any E2E run is reported, run
-    `~/.aiglobal/bin/fleet-route merge <n>` and end; never merge with `gh pr merge`. It
-    returns at once: GitHub auto-merge or a background watcher squash-merges when CI is
-    green and deletes the branch, and red CI comes back to you (if still running) or to
-    the orchestrator. Before pushing to a PR you already armed, run
-    `gh pr merge <n> --disable-auto`; then push, get the review again and re-run it. Only when
-    your handoff says the orchestrator controls merge order, end without running it.
-  - **Non-personal projects (e.g. `CIX-SOFTWARE-LABS`)**: **never merge the PR into
-    `develop` (or any base branch)**, even after `reviewer` passes
-    and says it is ready to merge — Done = the PR into `develop` is created and passes
-    the reviewer gate; CI shows on the PR and merging always stays with the human. Move the story
-    to Done, run `fleet-route cleanup --self` and end with the short final report
-    (resume later with `fleet-route spawn developer --pr <n>` if review
-    comments arrive).
-  - **After the merge:** once the PR has merged on GitHub, never run `workmux merge`,
-    `git merge` or a push to the base branch; the only step left is
-    `~/.aiglobal/bin/fleet-route cleanup --self`. If cleanup skips the worktree, report the
-    skip reason and stop; don't try to fix it another way.
+- **After the reviewer gate**, follow the profile's merge policy (none: never merge).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read
   the unresolved review threads (GraphQL query in the user's global instructions;
