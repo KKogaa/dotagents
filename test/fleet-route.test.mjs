@@ -2951,3 +2951,14 @@ test("foreman-cycle logs one attempt per dispatch for a gate reported on every c
   assert.deepEqual(second.outcomes.map((o) => o.result), ["gated"]);
   assert.equal(Object.keys(second.policy_state.attempt_log["KKogaa/proj#6"]).length, 1);
 });
+
+test("foreman-cycle answers with the error when the issue or PR list cannot be read", () => {
+  for (const [gh, error] of [
+    [{ issueViewError: "HTTP 502" }, `could not read ${PARKED}: HTTP 502`],
+    [{ failPrList: true }, `could not comment on ${PARKED}: gh could not list the PRs of KKogaa/proj`],
+  ]) {
+    const { first, issue } = parkLoop({ gh });
+    assert.equal(first.answer.reason, `backlog empty; ${error}`);
+    assert.equal(issue().comments.length, 0);
+  }
+});

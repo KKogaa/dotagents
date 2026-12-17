@@ -3326,8 +3326,9 @@ function foremanParked(input, { gh, outcomes, dispatchedAt }) {
   const parked = new Set(input.parked);
   const lifted = Object.entries(input.policy_state?.unparked || {});
   const unparked = Object.fromEntries(lifted.filter(([item]) => parked.has(item)));
-  const spent = { ...input.policy_state?.spent_parks };
-  for (const [item, urls] of lifted.filter(([item]) => !parked.has(item))) spent[item] = [...(spent[item] || []), ...urls];
+  const newlySpent = lifted.filter(([item]) => !parked.has(item))
+    .map(([item, urls]) => [item, [...(input.policy_state?.spent_parks?.[item] || []), ...urls]]);
+  const spent = { ...input.policy_state?.spent_parks, ...Object.fromEntries(newlySpent) };
   const unpark = [];
   const errors = [];
   for (const item of parked) {
