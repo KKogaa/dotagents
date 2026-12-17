@@ -2238,6 +2238,23 @@ function finishedSetup(captures, specs, prs, extra = {}) {
   return pruneSetup({ agents, captures: panes, list: [], ...extra }, specs, prs);
 }
 
+const AGY_PLACEHOLDER = [
+  REPORT, "", "─".repeat(100), "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", "─".repeat(100), "? for shortcuts",
+].join("\n");
+
+test("the sweep reads past agy's input placeholder, and leaves a working worker with an old report", () => {
+  const specs = { boxed: { commits: 0 }, busy: { commits: 0 }, footer: { commits: 0 } };
+  const { t } = pruneSetup({
+    agents: [agent("boxed", "agy", "done"), agent("busy", "agy", "working"), agent("footer", "agy", "done")],
+    captures: { "proj:boxed": AGY_PLACEHOLDER, "proj:busy": REPORT, "proj:footer": `${REPORT}\nWorking (esc to interrupt)` },
+    list: [],
+  }, specs);
+
+  const res = t.run("cleanup", "--kill");
+  assert.equal(res.code, 0, res.out + res.err);
+  assert.deepEqual(removed(t), ["boxed"]);
+});
+
 test("the sweep removes a worker that ended with a final report at once, and keeps any other", () => {
   const specs = {
     merged: {}, armed: {}, nopr: { commits: 0 }, quiet: { commits: 0 }, continued: { commits: 0 },
@@ -2270,7 +2287,7 @@ test("wait removes a worker that ended with a final report, keeps a dirty one wi
 
   const gone = t.run("wait", "nopr", "--any");
   assert.equal(gone.code, 0, gone.out + gone.err);
-  assert.match(gone.out, /removed the worker \(self-finished\)/);
+  assert.match(gone.out, /removed the worker \(self-finished\), full output in .*proj-nopr-final\.txt/);
   assert.match(gone.out, /--- last output ---\n● Final report:/);
   fs.rmSync(repos.nopr.w.path, { recursive: true });
   assert.match(t.run("wait", "nopr").out, /pruned itself/);

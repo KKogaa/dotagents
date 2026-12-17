@@ -395,10 +395,10 @@ function pruneAfterWait(w, res, firstTurn) {
     return { ...res, outcome: `${res.outcome}; cleanup failed: ${e.message}` };
   }
   if (!item) return res;
-  const { reason, action, skipReasons, patchFile, releasedIssue } = item;
+  const { reason, action, skipReasons, patchFile, releasedIssue, log } = item;
   const removed = action === "killed";
   const note = removed
-    ? `removed the worker (${reason})${patchFile ? `, uncommitted changes saved in ${patchFile}` : ""}${releasedIssue ? `, released #${releasedIssue}` : ""}`
+    ? `removed the worker (${reason})${log ? `, full output in ${log}` : ""}${patchFile ? `, uncommitted changes saved in ${patchFile}` : ""}${releasedIssue ? `, released #${releasedIssue}` : ""}`
     : `kept the worker: ${skipReasons.join("; ")}${patchFile ? ` (patch: ${patchFile})` : ""}`;
   const outcome = removed && mode === "never-started" ? "never started; spawn it again" : res.outcome;
   return {

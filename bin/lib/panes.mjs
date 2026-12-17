@@ -60,8 +60,14 @@ export function openAgyDialog(text) {
 const FINAL_REPORT = /^(?:[●⏺•✦]\s*)?(?:\*\*)?Final report:/;
 const NEXT_TURN = /^(?:[●⏺]|[>❯]\s)/;
 
+// agy's input box can hold a "> Auto mode: ..." placeholder, which would read as a new turn.
+function aboveAgyBox(lines) {
+  const top = lines.findLastIndex((l, i) => l.startsWith("───") && lines[i + 1]?.startsWith(">") && lines[i + 2]?.startsWith("───"));
+  return top < 0 ? lines : lines.slice(0, top);
+}
+
 export function finalReport(text) {
-  const lines = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()));
+  const lines = aboveInputBox(aboveAgyBox(String(text || "").split("\n").map((l) => l.trim())));
   const report = lines.findLastIndex((l) => FINAL_REPORT.test(l));
   return report >= 0 && !lines.slice(report + 1).some((l) => NEXT_TURN.test(l));
 }
