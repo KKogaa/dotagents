@@ -2848,3 +2848,18 @@ test("foreman-cycle counts other live workers against the ceiling but not agains
   assert.equal(quotaRun(10, 10, busy).action, "dispatch");
   assert.equal(quotaRun(10, 30, busy).reason, "quota ceiling reached (weekly: 60/60)");
 });
+
+test("foreman-cycle reserves nothing for an item that has finished", () => {
+  const r = foreman("outcomes", {
+    gh: { prs: [loopPr(9, "MERGED")] }, items: [story(3)], toktop: claudeQuota(10, 56, { resets_at: resets }),
+    input: { orchestrators: [], policy_state: baseline(10) },
+  });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.answer.outcomes.map((o) => o.result), ["merged"]);
+  assert.equal(r.answer.policy_state.quota.weekly.reserved_pct, 0);
+  assert.doesNotMatch(r.answer.reason, /quota ceiling/);
+});
+
+test("foreman-cycle trips the slice on the weekly window", () => {
+  assert.equal(quotaRun(10, 40, { state: baseline(10) }).reason, "quota slice reached (weekly: +30/30)");
+});

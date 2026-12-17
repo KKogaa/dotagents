@@ -3088,16 +3088,14 @@ const FOREMAN_CONTRACT = 1;
 const FOREMAN_HARD_STOPS = "production data or deploys, real messages to real people, secrets, irreversible destructive actions, " +
   "money, scope beyond the approved goal, and a denied permission";
 const FOREMAN_PR_FIELDS = "number,state,headRefName,headRefOid,autoMergeRequest,closingIssuesReferences,closedAt,mergedAt";
-const FOREMAN = {
-  board_timeout_seconds: 120,
-  pr_list_limit: 200,
-  ...CONFIG.foreman,
-  quota: { harness: "claude-code", slice_pct: 30, ceiling_pct: 60, cycle_interval_seconds: 600, ...CONFIG.foreman?.quota },
-};
+const FOREMAN = { board_timeout_seconds: 120, pr_list_limit: 200, ...(CONFIG.foreman || {}) };
 const ITEM_RE = /^([^/\s#]+\/[^/\s#]+)#(\d+)$/;
 
-function foremanPreCheck(input) {
-  const { harness, slice_pct, ceiling_pct, cycle_interval_seconds } = FOREMAN.quota;
+function foremanPreCheck(input, outcomes) {
+  const { harness, slice_pct, ceiling_pct, cycle_interval_seconds } = FOREMAN.quota || {};
+  if (!(slice_pct > 0 && cycle_interval_seconds > 0)) {
+    die("config error: foreman.quota needs a positive slice_pct and cycle_interval_seconds");
+  }
   if (!(ceiling_pct < QUOTA.block_at_used_pct)) {
     die(`config error: foreman.quota.ceiling_pct (${ceiling_pct}) must be below quota.block_at_used_pct (${QUOTA.block_at_used_pct})`);
   }
@@ -3107,12 +3105,14 @@ function foremanPreCheck(input) {
   const live = liveWorkerCounts(readState());
   const { rows } = quotaFor(harness, 1);
   const unread = Object.keys(WINDOW_SECONDS).filter((w) => !rows.some((q) => q.window === w && q.used_pct !== null));
-  if (unread.length) {
-    const why = toktopQuota().why || `no ${unread.map(windowName).join(" or ")} reading`;
+  if (unread.length || !rows.length) {
+    const why = toktopQuota().why || (unread.length ? `no ${unread.map(windowName).join(" or ")} reading` : "no reading");
     return { pause: pause(retryAt, `quota unknown for ${harness} (${why})`) };
   }
-  const reserved = input.in_flight.length * QUOTA.reserve_pct_per_worker;
-  const busy = Math.max(live[harness] || 0, input.in_flight.length) * QUOTA.reserve_pct_per_worker;
+  const finished = new Set(outcomes.filter((o) => o.result !== "gated").map((o) => o.item));
+  const running = input.in_flight.filter((i) => !finished.has(i)).length;
+  const reserved = running * QUOTA.reserve_pct_per_worker;
+  const busy = Math.max(live[harness] || 0, running) * QUOTA.reserve_pct_per_worker;
   const windows = Object.fromEntries(rows.filter((q) => q.used_pct !== null).map((q) => {
     const name = windowName(q.window);
     const last = input.policy_state?.quota?.[name];
@@ -3269,7 +3269,7 @@ function foremanCycle(opts) {
   const gh = makeGhHelper();
   const dispatchedAt = input.policy_state?.started || {};
   const outcomes = foremanOutcomes(input, gh, dispatchedAt);
-  const quota = foremanPreCheck(input);
+  const quota = foremanPreCheck(input, outcomes);
   const decision = quota.pause || foremanDecision(input, { slug, gh, project: opts.project });
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
   if (decision.action === "dispatch") started[decision.item] = new Date().toISOString();
