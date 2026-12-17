@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +8,8 @@ import {
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
-import { ROOT, CONFIG, TERMINAL } from "./config.mjs";
+import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
+import { appendFact } from "./facts.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -166,13 +167,34 @@ function workerLabel(agent, choice) {
   return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
 }
 
-function workerMetadata(agent, choice) {
+function workerMetadata(agent, choice, runId) {
   return [
     `agent=${agent}`,
     `harness=${choice.harness}`,
     `model=${choice.model}`,
     ...(choice.effort ? [`effort=${choice.effort}`] : []),
+    ...(workmux.addSupportsMeta("run_id") ? [`run_id=${runId}`] : []),
   ].flatMap((value) => ["--meta", value]);
+}
+
+const newRunId = () => `${Math.floor(Date.now() / 1000).toString(16)}-${randomBytes(8).toString("hex")}`;
+
+/** The dotagents version a worker was spawned from; null when its checkout can't be read. */
+function configVersion() {
+  const commit = gitTry(ROOT, ["rev-parse", "--short", "HEAD"])?.trim();
+  const changes = gitTry(ROOT, ["status", "--porcelain", "--", path.dirname(path.dirname(WORKER_RULES)), "fleet-models.json"]);
+  if (!commit || changes === null) return null;
+  return { commit, dirty: changes.trim() !== "", models_sha256: CONFIG_SHA256, workmux_version: workmux.version().stdout?.trim() || "" };
+}
+
+function recordStart(w) {
+  appendFact("start", w.runId, {
+    agent: w.agent, role: w.role, harness: w.harness, model: w.model, effort: w.effort,
+    ...(w.kind ? { kind: w.kind } : {}),
+    repo: mainRoot(w.repo), branch: w.branch, base: w.base, worktree_path: w.path,
+    prompt_path: w.prompt, prompt_bytes: fs.statSync(w.prompt).size, spawn_cwd: process.cwd(),
+    config: configVersion(),
+  });
 }
 
 /** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
@@ -212,22 +234,26 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const stripped = taskText.replace(/^[ \t]*Autonomy:[ \t]*codemaxxing[ \t]*$/gim, "").trim();
   const taskBody = autonomy === "codemaxxing" ? `${AUTONOMY_LINE}\n${stripped}` : stripped;
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${taskBody}\n`, { mode: 0o600 });
+  const runId = newRunId();
   const args = [localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
     ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice)] : []),
-    ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice) : []),
+    ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice, runId) : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
   const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
   if (!foreign) trustProject(choice.harness, repo);
+  const addedAt = Math.floor(Date.now() / 1000);
   const r = workmux.add(args, { cwd: repo });
   if (r.code !== 0) {
     if (trusted) setTrust(choice.harness, trustDir, false);
     releaseSpawnReservation(reservation);
     throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
   }
+  const worktree = workmux.path(name, { cwd: repo });
   const worker = {
-    name, project, repo, path: workmux.path(name, { cwd: repo }), branch: localBranch,
+    runId: workmux.runIdFor(worktree, addedAt) ?? runId,
+    name, project, repo, path: worktree, branch: localBranch,
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
@@ -236,6 +262,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   };
   markSpawnReservationCreated(reservation, worker);
   saveWorker(worker);
+  recordStart(worker);
   if (from) {
     const releaseLock = acquireSpawnLock();
     try {
