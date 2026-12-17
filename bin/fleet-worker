@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// fleet-worker: run fleet workers in workmux (git worktree + tmux window per worker).
+//
+//   fleet-worker spawn <role|agent> [<branch>] (--prompt-file f | --prompt text) [--repo dir]
+//                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker] [--codemaxxing] [--json]
+//       Start a worker: picks the harness, writes the prompt (worker rules + task) and runs
+//       `workmux add <branch> -b -a <cmd> -P <prompt>` in the repo (default: the current one).
+//       The base defaults to origin/develop when it exists, else origin's default branch;
+//       --pr checks out that PR instead (branch defaults to pr-<n>). For a harness that asks
+//       to trust a new folder (agy), the worktree path is added to its trusted list first
+//       (`trust_file` in fleet-models.json), except with --pr (the human accepts the
+//       dialog for someone else's code); cleanup removes it again. The worker is recorded
+//       so wait, send, handoff and cleanup know its repo, harness and model. Prints its
+//       target (<project>:<name>). --from records it as the handoff of that worker (the
+//       spawn `handoff` prints passes it). Says when it balanced, as pick does, and records
+//       it on the worker. Exit 3 when no harness is available.
+//   fleet-worker wait <worker> [--timeout 10m] [--interval 5s] [--any] [--first-turn]
+//                    [--retry-rate-limit] [--backoff 90s] [--max-retries 5] [--json]
+//       Wait until the worker's turn ends (workmux status done, waiting or check). A worker
+//       that asks in plain text ends its turn as done, so every worker that shows done is read
+//       with `workmux capture` and treated as waiting when its last output (above the input
+//       box) asks the human something (a gate); a worker workmux marks waiting is read the
+//       same way (bare waiting is not trusted: no gate keeps wait polling, and at the timeout
+//       it is reported as waiting, never as still working). agy reports no waiting status at all, so an
+//       agy worker is also read while working and at the timeout: an open permission dialog
+//       (such as "Allow access to this file?") is waiting.
+//       A Claude Code permission dialog, a subagent's included, exits 2 even while the status says
+//       working, and prints the command, who raised it and what to run next. Workmux status check
+//       is never treated as finished work: its detail (or capture) is classified as a transient
+//       rate limit (exit 7) or usage limit (exit 4). With --retry-rate-limit, wait backs off
+//       (--backoff, default 90s), sends "Continue where you left off.", and keeps waiting up
+//       to --max-retries (default 5) times.
+//       --first-turn (default timeout 3m) checks a fresh worker started.
+//       A "done" whose output ends waiting on a subagent is not finished: wait goes on, and
+//       sends a nudge once if it is still so after workmux.subagent_wait.grace_seconds.
+//       Exit 0 done, 2 waiting for the human, 4 usage limit, 5 timeout,
+//       6 agent gone or never started, 7 rate limited (transient).
+//   fleet-worker send <worker> (<text> | --file f) [--force] [--timeout 10m] [--interval 5s] [--json]
+//       `workmux send --wait`, then the same checks and exit codes as wait. Sends nothing while a
+//       Claude Code permission dialog is open, or (exit 2) when the plain-text question that
+//       wait or send last reported has since been answered in the worker's window: the worker
+//       took a new turn, is working, or asks something else. --force sends anyway.
+//   fleet-worker approve <worker> [--human <dialog id>] [--timeout 10m] [--interval 5s] [--json]
+//   fleet-worker deny <worker> [--timeout 10m] [--interval 5s] [--json]
+//       Answer the Claude Code permission dialog open in the worker's pane right now (Yes or No,
+//       never "don't ask again"), note it in the orchestrator ledger, then wait like send. With no
+//       dialog open they send nothing and exit 1. approve on its own only works for creating or
+//       editing a file inside the worktree or /tmp (bin/lib/claude-dialog.mjs); any other one,
+//       every command included, needs --human with the id wait printed, after the human said
+//       yes (exit 2 without it). A dialog whose top is out of the capture is never approved.
+//   fleet-worker autonomy [--json]
+//       Prints "codemaxxing" when the caller's own pane's window has the workmux orchestrator's
+//       codemaxxing option (tmux @workmux_orchestrator_codemaxxing = 1; other windows are not
+//       consulted), else "attended". Exit 0. spawn and handoff then record autonomy
+//       "codemaxxing" on the worker, pass --codemaxxing to `workmux add` and add the line
+//       "Autonomy: codemaxxing" to its task; --codemaxxing on either forces it.
+//   fleet-worker handoff <worker> [--agent developer] [--from-model <model>] [--spawn] [--codemaxxing] [--json]
+//       Move a stopped worker's work to a new worker on the next available harness or
+//       quota pool: saves its uncommitted changes as a patch, writes a handoff prompt and
+//       prints (or with --spawn runs) the spawn, branched from the old branch. Says when it
+//       balanced, as pick does. The old worker is left untouched.
+//   fleet-worker cleanup [--repo dir] [--kill] [--kill-dirty] [--idle 24h] [--json]
+//   fleet-worker cleanup --self [--json]
+//       List finished workers: with no idle wait a merged/closed PR, an armed merge or a
+//       non-personal open PR that passed reviewer with no failed check; also dead spawns, idle
+//       finished/pushed workers and idle/done reviewer workers. Only workers started by spawn
+//       or handoff are considered. Idle
+//       threshold defaults to cleanup.idle_hours in fleet-models.json (24h). Dry-run by
+//       default; a dirty worktree is skipped unless --kill-dirty is passed (changes workmux
+//       itself makes don't count: files.symlink/files.copy paths of .workmux.yaml, its
+//       `codemaxxing:` line, node_modules links; a planner's real changes are listed).
+//       Only a removal that goes ahead saves them (untracked too) to
+//       ~/.local/state/dotagents/handoffs/<worker>-<date>.patch; dry runs and skips write nothing, verifies all commits are on origin/* or match the merged
+//       PR/base, removes the worktree and window (`workmux remove --force --keep-branch`),
+//       and releases stale board claims on dead spawns.
+//       --self (a worker's last step, run inside its worktree) applies the same checks to
+//       that worker alone, with no idle wait: it goes when its PR is merged, closed or armed
+//       by `merge`, or it has none (never with another open personal PR, unpushed commits or a dirty tree).
+//       `tmux run-shell` removes it 60s later and saves its last output in handoffs/;
+//       the removal is logged there too and shown only as a short tmux status message.
+//       `wait` also removes a worker that is done with a merged PR, and `wait --first-turn`
+//       (exit 6) a spawn with no commits or PR (patch first if dirty), printing its output.
+//   fleet-worker notify <worker> <text>
+//       `workmux send` with no wait; exit 1 when nothing was sent.
+//   fleet-worker list [<worker>] [--json]
+//       The recorded workers (or the one named, live ones included) as JSON, with target and alive.
+//
+// <worker> is the workmux worktree name, or <project>:<name> when names repeat across repos.
+import "./lib/worker-cli.mjs";

@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// fleet-merge: merge reviewed pull requests once CI is green.
+//
+//   fleet-merge [merge] <pr|worker> [--repo dir]
+//       Merge a reviewed KKogaa PR once CI is green, without anyone waiting for it: GitHub
+//       auto-merge when the repo allows it and the base has required checks, else the watcher
+//       squash-merges. Either way a detached watcher (`tmux run-shell`) starts pull_request
+//       workflows that never ran (those with workflow_dispatch and no required inputs) and, on
+//       red CI, conflicts, a new commit or a timeout, turns auto-merge off and reports to the
+//       worker or the orchestrator ledger. Run it again to re-arm.
+import "./lib/merge-cli.mjs";
