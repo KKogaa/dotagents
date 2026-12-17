@@ -2,12 +2,13 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { shq } from "./cli.mjs";
 
 const CONFIG_FILE = new URL("../../fleet-models.json", import.meta.url);
 let config;
 const seconds = (key) => (config ??= JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")).workmux || {})[key];
 
-export const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`);
+export { shq };
 
 export function run(args, { cwd, timeoutMs = seconds("command_timeout_seconds") * 1000 } = {}) {
   const r = spawnSync("workmux", args, { cwd, encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });

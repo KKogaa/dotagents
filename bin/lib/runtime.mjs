@@ -1,0 +1,1176 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  GATE, asksHuman, awaitsSubagent, classifyDialog, interrupted, isRunningFooter, openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+} from "./panes.mjs";
+import * as workmux from "./workmux.mjs";
+import { die, parseDuration, shq } from "./cli.mjs";
+import { ROOT, CONFIG, TERMINAL } from "./config.mjs";
+import {
+  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
+} from "./state.mjs";
+import {
+  gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
+} from "./git.mjs";
+import {
+  poolOf, markActive, quotaFor, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync,
+} from "./router.mjs";
+
+const asSnapshot = (a) => ({
+  target: `${a.project}:${a.worktree}`, name: a.worktree, project: a.project, harness: KIND_HARNESS[a.agent_kind],
+  status: a.status, detail: a.detail, atMs: agentAt(a),
+  get text() {
+    return capture(this);
+  },
+});
+
+export const SOURCE = { name: "workmux", snapshots: () => workmux.status()?.map(asSnapshot) ?? null };
+
+export function listCmd(sel) {
+  const workers = sel ? [resolveWorker(sel)] : Object.values(readWorkers());
+  const agents = workmux.status();
+  const alive = (w) => Boolean(!w.pruned && w.path && fs.existsSync(w.path) && agentFor(w, agents));
+  console.log(JSON.stringify(workers.map((w) => ({ ...w, target: targetOf(w), alive: alive(w) })), null, 2));
+}
+
+export function notifyCmd(sel, text) {
+  process.exitCode = workmux.send(sel, text).code === 0 ? 0 : 1;
+}
+
+const WORKER_RULES = path.join(ROOT, ".rulesync", "skills", "fleet", "references", "worker-rules.md");
+
+export const agentFor = (w, agents) => (agents || []).find((a) => a.worktree === w.name &&
+  (!a.project || !w.project || a.project === w.project));
+
+const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
+
+function reserveChoice(target, skip) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const { role, choice, tried } = choose(target, skip, SOURCE);
+    if (!choice) {
+      const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
+      throw new FleetError(`no harness available for ${role}\n${why}`, 3);
+    }
+    return { role, choice, reservation: createSpawnReservation(choice) };
+  } finally {
+    releaseLock();
+  }
+}
+
+export const capture = (w, lines = TERMINAL.capture_lines) => workmux.capture(targetOf(w), lines);
+
+/**
+ * A worker by name or project:name: the one fleet-route started, else a live workmux agent
+ * (harness from its agent kind; model unknown).
+ */
+function resolveWorker(sel) {
+  const [project, name] = String(sel).includes(":") ? String(sel).split(":", 2) : [null, String(sel)];
+  const known = Object.values(readWorkers()).filter((w) => w.name === name && (!project || w.project === project));
+  if (known.length > 1) die(`worker "${sel}" is ambiguous; use one of: ${known.map(targetOf).join(", ")}`);
+  if (known.length) return known[0];
+  const live = (workmux.status() || []).filter((a) => a.worktree === name && (!project || a.project === project));
+  if (live.length > 1) die(`worker "${sel}" is ambiguous; use project:name`);
+  if (!live.length) die(`no worker "${sel}" (not started by fleet-route and no live workmux agent)`);
+  const a = live[0];
+  return {
+    name, project: a.project, repo: a.project_path, path: a.workdir, branch: a.branch,
+    harness: KIND_HARNESS[a.agent_kind] || a.agent_kind || null, model: null, role: null, agent: null,
+  };
+}
+
+/** The branch new work starts from: develop when origin has it, else origin's default branch. */
+function defaultBase(repo) {
+  if (gitTry(repo, ["rev-parse", "--verify", "-q", "refs/remotes/origin/develop"]) !== null) return "develop";
+  const head = gitTry(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim();
+  return head ? head.replace(/^origin\//, "") : "main";
+}
+
+/** The agent a worker acts as: the agent named, or a role's first agent. */
+const agentOf = (target) => (CONFIG.roles[target] ? CONFIG.roles[target].agents?.[0] || "developer" : target);
+
+const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-");
+
+/**
+ * Add a worker's folder to, or remove it from, the trusted list of a harness that asks
+ * before it starts in a new folder (agy: `trust_file` in fleet-models.json, its
+ * `trustedWorkspaces` list). agy doesn't trust the subfolders of a trusted folder, so the
+ * exact worktree path is used. Idempotent; other keys are kept. Returns true when it changed
+ * the list. Throws FleetError on an unreadable file.
+ */
+function setTrust(harness, dir, trust) {
+  const setting = CONFIG.harnesses[harness]?.trust_file;
+  if (!setting) return false;
+  const file = setting.replace(/^~(?=\/)/, os.homedir());
+  let settings = {};
+  if (fs.existsSync(file)) {
+    try {
+      settings = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e) {
+      throw new FleetError(`can't ${trust ? "trust" : "untrust"} ${dir} for ${harness}: ${file} is not valid JSON (${e.message}); fix it or trust the folder by hand`);
+    }
+  }
+  const trusted = Array.isArray(settings.trustedWorkspaces) ? settings.trustedWorkspaces : [];
+  if (trusted.includes(dir) === trust) return false;
+  settings.trustedWorkspaces = trust ? [...trusted, dir] : trusted.filter((d) => d !== dir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.fleet-route-${process.pid}`;
+  const mode = fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode });
+  fs.renameSync(tmp, file);
+  return true;
+}
+
+export function autonomyCmd(opts) {
+  const autonomy = workmux.orchestratorAutonomy(process.env.TMUX_PANE);
+  console.log(opts.json ? JSON.stringify({ autonomy }) : autonomy);
+}
+
+export const AUTONOMY_LINE = "Autonomy: codemaxxing";
+
+/** The dashboard label for a worker: "developer · sonnet/medium", or "developer · sonnet" without effort. */
+function workerLabel(agent, choice) {
+  return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
+}
+
+function workerMetadata(agent, choice) {
+  return [
+    `agent=${agent}`,
+    `harness=${choice.harness}`,
+    `model=${choice.model}`,
+    ...(choice.effort ? [`effort=${choice.effort}`] : []),
+  ].flatMap((value) => ["--meta", value]);
+}
+
+/** Where `workmux add` will put the worktree (its --dry-run plan), so it can be trusted first. */
+function plannedWorktree(args, repo) {
+  const r = workmux.add(args, { cwd: repo, dryRun: true });
+  const line = r.code === 0 ? r.out.split("\n").find((l) => l.startsWith("Worktree:")) : null;
+  if (!line) throw new FleetError(`workmux add --dry-run failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no worktree in its plan"}`);
+  return line.slice("Worktree:".length).trim();
+}
+
+/**
+ * Start a worker in workmux on an already chosen harness and record it. The prompt is the
+ * fleet worker rules followed by the task. Throws FleetError.
+ */
+function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, reservation, autonomy }) {
+  const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
+  if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
+  const localBranch = branch || (pr ? `pr-${pr}` : null);
+  if (!localBranch) throw new FleetError("spawn needs a branch name (or --pr)");
+  const name = nameOpt || localBranch.replace(/[/\\]/g, "-");
+  const project = path.basename(repo);
+  let base = null;
+  if (!pr && baseOpt) base = baseOpt;
+  else if (!pr) {
+    const b = defaultBase(repo);
+    gitTry(repo, ["fetch", "-q", "origin", b]);
+    base = gitTry(repo, ["rev-parse", "--verify", "-q", `refs/remotes/origin/${b}`]) !== null ? `origin/${b}` : b;
+  }
+  const agent = agentOf(target);
+  const dir = path.join(path.dirname(STATE), "prompts");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const promptFile = path.join(dir, `${project}-${name}-${stampNow()}.md`);
+  const rules = fs.readFileSync(WORKER_RULES, "utf8").replaceAll("{{agent}}", agent).trim();
+  const taskText = String(task).trim();
+  const stripped = taskText.replace(/^[ \t]*Autonomy:[ \t]*codemaxxing[ \t]*$/gim, "").trim();
+  const taskBody = autonomy === "codemaxxing" ? `${AUTONOMY_LINE}\n${stripped}` : stripped;
+  fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${taskBody}\n`, { mode: 0o600 });
+  const args = [localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
+    ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
+    ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice)] : []),
+    ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice) : []),
+    ...(pr ? ["--pr", String(pr)] : ["--base", base])];
+  const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
+  const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
+  const r = workmux.add(args, { cwd: repo });
+  if (r.code !== 0) {
+    if (trusted) setTrust(choice.harness, trustDir, false);
+    releaseSpawnReservation(reservation);
+    throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
+  }
+  const worker = {
+    name, project, repo, path: workmux.path(name, { cwd: repo }), branch: localBranch,
+    base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
+    role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
+    ...(choice.balanced ? { balanced: choice.balanced } : {}),
+    ...(autonomy === "codemaxxing" ? { autonomy } : {}),
+  };
+  markSpawnReservationCreated(reservation, worker);
+  saveWorker(worker);
+  if (from) {
+    const releaseLock = acquireSpawnLock();
+    try {
+      const state = readState();
+      (state.handoffs ||= {})[from] = { to: targetOf(worker), harness: choice.harness, model: choice.model, at: worker.spawnedAt };
+      writeState(state);
+    } finally {
+      releaseLock();
+    }
+  }
+  return worker;
+}
+
+function chooseOrThrow(target, skip) {
+  const { role, choice, tried } = choose(target, skip, SOURCE);
+  if (choice) return { role, choice };
+  const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
+  throw new FleetError(`no harness available for ${role}\n${why}`, 3);
+}
+
+export function spawnCmd(target, branch, opts) {
+  const task = opts["prompt-file"] ? fs.readFileSync(opts["prompt-file"], "utf8") : opts.prompt;
+  if (!task) die("spawn needs --prompt-file or --prompt");
+  const taskText = String(task).trim();
+  const maxTaskChars = CONFIG.prompt?.max_task_chars;
+  if (!Number.isSafeInteger(maxTaskChars) || maxTaskChars < 1) {
+    throw new FleetError("prompt.max_task_chars must be a positive integer");
+  }
+  const taskChars = Array.from(taskText).length;
+  const warning = taskChars > maxTaskChars
+    ? `task prompt is ${taskChars} characters (limit ${maxTaskChars}); keep handoffs concise and point to files or PRs`
+    : null;
+  if (warning && !opts.json) console.error(`fleet-route: warning: ${warning}`);
+  if (!opts["no-sync"]) sync({ quiet: true }, SOURCE);
+  let w;
+  let reservation;
+  try {
+    const selected = reserveChoice(target, new Set(splitList(opts.skip)));
+    reservation = selected.reservation;
+    w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
+      repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
+      autonomy: opts.codemaxxing || workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing" ? "codemaxxing" : undefined });
+  } catch (e) {
+    if (!reservation?.created) releaseSpawnReservation(reservation);
+    if (e instanceof FleetError) die(e.message, e.code);
+    throw e;
+  }
+  if (opts.json) {
+    console.log(JSON.stringify({ worker: targetOf(w), ...w, warnings: warning ? [warning] : [] }, null, 2));
+    return;
+  }
+  console.log(`${targetOf(w)}: ${w.agent} on ${w.harness} ${w.model}${w.effort ? ` (effort ${w.effort})` : ""}, ` +
+    `branch ${w.branch} ${w.pr ? `(PR #${w.pr})` : `from ${w.base}`}`);
+  printBalanced(w.balanced);
+  console.log(`  worktree: ${w.path}`);
+  console.log(`  check it started: fleet-route wait ${targetOf(w)} --first-turn`);
+}
+
+// ---------- wait / send ----------
+
+const handoffHint = (w) => `hand off with \`fleet-route handoff ${targetOf(w)}\``;
+
+/** Under codemaxxing the orchestrator answers worker gates itself instead of relaying them. */
+function codemaxxingHint() {
+  return workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing"
+    ? "; codemaxxing: don't relay it, answer it with `fleet-route send` unless it is a hard stop (see fleet worker-ops)"
+    : "";
+}
+
+const oneLine = (s, max) => {
+  const flat = s.replaceAll("\n", " ⏎ ");
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+};
+
+/** The line a worker's plain-text gate asks, to tell it apart from a later one. */
+function questionHash(text) {
+  const tail = outputTail(text);
+  const question = tail.findLast((l) => /\?\s*$/.test(l) && GATE.some((re) => re.test(l))) ?? tail.at(-1) ?? "";
+  return createHash("sha256").update(question).digest("hex");
+}
+
+const gateOf = (agent, text) => ({ turn: agentAt(agent), question: questionHash(text) });
+
+/** The open plain-text gate of a worker fleet-route started; null clears it. */
+function recordGate(w, gate) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const state = readState();
+    const known = state.workers?.[targetOf(w)];
+    if (!known) return;
+    if (gate) known.gate = gate;
+    else delete known.gate;
+    writeState(state);
+  } finally {
+    releaseLock();
+  }
+}
+
+/** Whether the question recorded for this worker has been answered some other way. */
+function gateAnswered(w, text) {
+  const gate = readWorkers()[targetOf(w)]?.gate;
+  const agent = gate && agentFor(w, workmux.status());
+  if (!agent) return false;
+  return agentAt(agent) !== gate.turn || questionHash(text) !== gate.question || isRunningFooter(text) ||
+    (agent.status === "working" && !openHumanPrompt(text, w.harness));
+}
+
+/** A permission dialog is answered where it shows, so the human is asked only once. */
+function windowOwned(w) {
+  return `tell the human that ${targetOf(w)} (${w.harness}) is at a permission dialog, to answer in that worker's window (\`workmux dashboard\`); don't ask them its question yourself or offer to answer it, and fix the standing permissions instead (\`fleet-route permissions\`)`;
+}
+
+/** What the orchestrator needs to answer a Claude Code permission dialog, or point the human at it. */
+function dialogResult(w, dialog) {
+  const { safe, reason } = classifyDialog(dialog, w.path);
+  const sel = targetOf(w);
+  const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
+  const deny = `\`fleet-route deny ${sel}\``;
+  let next = `${windowOwned(w)} (dialog id ${dialog.id})`;
+  if (workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing") {
+    if (dialog.unreadable) next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
+    else if (safe) next = `codemaxxing and ${reason}: run \`fleet-route approve ${sel}\` (or ${deny})`;
+    else next = `relay it to the human (${reason}); if they approve: \`fleet-route approve ${sel} --human ${dialog.id}\`, else ${deny}`;
+  }
+  return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`, code: 2 };
+}
+
+export function settle(w, agent, text = capture(w)) {
+  const dialog = agent ? openClaudeDialog(text, w.harness) : null;
+  if (dialog) return dialogResult(w, dialog);
+  if (agent && interrupted(text, w.harness)) {
+    return { outcome: `its turn was interrupted: tell it what to do with \`fleet-route send ${targetOf(w)}\``, code: 2, gate: null };
+  }
+  const f = classifyWorker(w, agent && asSnapshot(agent), text);
+  if (f?.kind === "rate-limit") {
+    return { outcome: "rate limited (transient); retry after backoff or re-run with --retry-rate-limit", code: 7 };
+  }
+  if (f?.kind === "quota") {
+    recordFinding(w, f);
+    return { outcome: `usage limit, resets by ${f.until}; ${handoffHint(w)}`, code: 4 };
+  }
+  if (f?.kind === "suspected") {
+    sync({ quiet: true }, SOURCE);
+    return { outcome: `quota-like error with no reset time in its output; ${handoffHint(w)}`, code: 4 };
+  }
+  if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
+  if (openHumanPrompt(text, w.harness)) {
+    if ((w.harness === "agy" && openAgyDialog(text)) || permissionDialog(text)) {
+      return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: ${windowOwned(w)}`, code: 2 };
+    }
+    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint()}`, code: 2, gate: gateOf(agent, text) };
+  }
+  if ((agent.status === "done" || agent.status === "waiting") && asksHuman(text)) {
+    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint()}`, code: 2, gate: gateOf(agent, text) };
+  }
+  if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting (its output asks nothing)", code: 5 };
+  if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
+  if (awaitsSubagent(text)) {
+    return { outcome: `${w.harness} shows done, but it is waiting on a subagent and wakes with the result: wait again`, code: 5, subagent: true };
+  }
+  return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true, gate: null };
+}
+
+function prunedResult(w) {
+  const pruned = readWorkers()[targetOf(w)]?.pruned;
+  if (!pruned || fs.existsSync(w.path)) return null;
+  return { outcome: `done; it pruned itself, its last output is in ${pruned.log}`, code: 0 };
+}
+
+function pruneAfterWait(w, res, firstTurn) {
+  const mode = firstTurn && res.code === 6 ? "never-started" : res.done && res.agent?.status === "done" ? "done-merged" : null;
+  if (!mode || !readWorkers()[targetOf(w)] || !fs.existsSync(w.path)) return res;
+  const lastOutput = capture(w, 40)?.trimEnd();
+  let item;
+  try {
+    item = runCleanup({ kill: true, "kill-dirty": mode === "never-started" }, { worker: w, mode })?.candidates[0];
+  } catch (e) {
+    return { ...res, outcome: `${res.outcome}; cleanup failed: ${e.message}` };
+  }
+  if (!item) return res;
+  const { reason, action, skipReasons, patchFile, releasedIssue } = item;
+  const removed = action === "killed";
+  const note = removed
+    ? `removed the worker (${reason})${patchFile ? `, uncommitted changes saved in ${patchFile}` : ""}${releasedIssue ? `, released #${releasedIssue}` : ""}`
+    : `kept the worker: ${skipReasons.join("; ")}${patchFile ? ` (patch: ${patchFile})` : ""}`;
+  const outcome = removed && mode === "never-started" ? "never started; spawn it again" : res.outcome;
+  return {
+    ...res, outcome: `${outcome}; ${note}`,
+    cleanup: { reason, removed, skipReasons, patchFile, releasedIssue },
+    ...(removed && lastOutput ? { lastOutput } : {}),
+  };
+}
+
+function report(w, { outcome, code, cleanup, lastOutput, gate }, start, opts, retries = 0) {
+  if (gate !== undefined) recordGate(w, gate);
+  const agent = agentFor(w, workmux.status());
+  const r = {
+    worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
+    waitedSeconds: Math.round((Date.now() - start) / 1000),
+    ...(retries ? { retries } : {}),
+    ...(cleanup ? { cleanup } : {}),
+    ...(lastOutput ? { lastOutput } : {}),
+  };
+  if (opts.json) console.log(JSON.stringify(r, null, 2));
+  else {
+    console.log(`${r.worker}: ${outcome} (status ${r.status}, waited ${r.waitedSeconds}s${retries ? `, ${retries} ${retries === 1 ? "retry" : "retries"}` : ""})`);
+    if (lastOutput) console.log(`--- last output ---\n${lastOutput}`);
+  }
+  process.exit(code);
+}
+
+function timedOut(w, agent) {
+  if (agent?.status === "check") return settle(w, agent);
+  const text = capture(w);
+  if (openHumanPrompt(text, w.harness) || agent?.status === "waiting" || (agent?.status === "done" && awaitsSubagent(text))) return settle(w, agent, text);
+  return { outcome: "timed out; still working", code: 5 };
+}
+
+function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
+  const polls = Math.ceil(timeout / interval) + 1;
+  let seen = false;
+  let sawWorking = false;
+  let statusReadRetries = 0;
+  let agent = null;
+  for (let i = 0; i < polls; i++) {
+    if (i) sleep(interval);
+    const agents = workmux.status();
+    if (!agents) {
+      if (statusReadRetries++ >= TERMINAL.status_read_max_retries) {
+        return { outcome: `could not read workmux status after ${TERMINAL.status_read_max_retries} retries`, code: 1, agent: null };
+      }
+      continue;
+    }
+    statusReadRetries = 0;
+    agent = agentFor(w, agents);
+    if (agent) seen = true;
+    const text = agent ? capture(w) : null;
+    const runningFooter = isRunningFooter(text);
+    if (agent?.status === "working" || runningFooter) sawWorking = true;
+    const at = agentAt(agent) || 0;
+    const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
+    if (agent && openHumanPrompt(text, w.harness)) return { ...settle(w, agent, text), agent };
+    if (agent && runningFooter) {
+      if (firstTurn) return { outcome: "took its first turn (working)", code: 0, agent };
+      continue;
+    }
+    if (agent?.status === "waiting") {
+      if (asksHuman(text)) return { ...settle(w, agent, text), agent };
+      continue;
+    }
+    if (agent?.status === "done" && awaitsSubagent(text)) {
+      const settled = settle(w, agent, text);
+      if (!settled.subagent) return { ...settled, agent };
+      if (firstTurn) return { outcome: "took its first turn (waiting on a subagent)", code: 0, agent };
+      const failed = nudgeStalledSubagentWait(w, agent);
+      if (failed) return { ...failed, agent };
+      continue;
+    }
+    if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
+      return { ...settle(w, agent), agent };
+    }
+    if (!agent && seen) return { ...settle(w, null), agent: null };
+  }
+  if (firstTurn && !seen) {
+    const s = settle(w, null);
+    return s.code === 4 || s.code === 7 ? { ...s, agent: null } : {
+      outcome: `never reported a status: look at its window (\`workmux dashboard\`; a folder-trust dialog stops it here) and check that status hooks are installed (\`workmux setup --hooks\`); release the claim and ${handoffHint(w)}`,
+      code: 6,
+      agent: null,
+    };
+  }
+  return { ...timedOut(w, agent), agent };
+}
+
+/**
+ * Sends the collect-the-result prompt, once per ended turn, when a subagent wait has passed
+ * its grace period: the result was probably lost. Only for workers fleet-route started, the
+ * ones it can record the nudge on. Returns a settled result if the send failed.
+ */
+function nudgeStalledSubagentWait(w, agent) {
+  const { grace_seconds: grace, prompt } = TERMINAL.subagent_wait;
+  const turnEnded = agentAt(agent);
+  if (!turnEnded || Date.now() - turnEnded < grace * 1000) return null;
+  const known = readWorkers()[targetOf(w)];
+  if (!known || known.subagentNudgedTurn === turnEnded) return null;
+  const failed = sendContinue(w, prompt);
+  if (failed) return failed;
+  saveWorker({ ...known, subagentNudgedTurn: turnEnded });
+  return null;
+}
+
+function sendContinue(w, prompt = RETRY_PROMPT) {
+  const dialog = openClaudeDialog(capture(w), w.harness);
+  if (dialog) return dialogResult(w, dialog);
+  const r = workmux.send(targetOf(w), prompt);
+  if (r.code === 0) return null;
+  if (r.code === 3) {
+    return { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
+  }
+  if (r.code === 5 || r.code === 7) return settle(w, null);
+  return { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 };
+}
+
+export function waitFor(sel, opts) {
+  const w = resolveWorker(sel);
+  const firstTurn = !!opts["first-turn"];
+  const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
+  const interval = Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
+  const retryRateLimit = !!opts["retry-rate-limit"];
+  const backoffMs = retryRateLimit
+    ? parseDuration(opts.backoff || `${TERMINAL.rate_limit_retry.backoff_seconds}s`, "--backoff") : 0;
+  const maxRetries = opts["max-retries"] !== undefined
+    ? Number(opts["max-retries"]) : TERMINAL.rate_limit_retry.max_retries;
+  if (retryRateLimit && (!Number.isInteger(maxRetries) || maxRetries < 0)) {
+    die("--max-retries must be a non-negative integer");
+  }
+  const overallStart = Date.now();
+  const gone = prunedResult(w);
+  if (gone) report(w, gone, overallStart, opts);
+  const attempts = retryRateLimit ? maxRetries + 1 : 1;
+  let attemptStart = overallStart;
+  let prevAt = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const res = pollTurn(w, {
+      start: attemptStart,
+      prevAt,
+      timeout,
+      interval,
+      firstTurn: firstTurn && attempt === 0,
+      any: attempt === 0 ? !!opts.any : false,
+    });
+    if (!retryRateLimit || res.code !== 7) {
+      report(w, prunedResult(w) || pruneAfterWait(w, res, firstTurn && attempt === 0), overallStart, opts, attempt);
+    }
+    if (attempt >= maxRetries) {
+      report(w, { outcome: `rate limited (transient); gave up after ${maxRetries} ${maxRetries === 1 ? "retry" : "retries"}`, code: 7 }, overallStart, opts, attempt);
+    }
+    prevAt = agentAt(res.agent) || 0;
+    sleep(backoffMs);
+    const sendErr = sendContinue(w);
+    if (sendErr) report(w, sendErr, overallStart, opts, attempt + 1);
+    attemptStart = Math.floor(Date.now() / 1000) * 1000;
+  }
+}
+
+const pollInterval = (opts) => Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
+
+const turnTimeout = (opts) => Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3);
+
+/** Polls a turn that is under way, so an open dialog is seen while it still shows working. */
+function followTurn(w, { start, timeout, interval }) {
+  const left = Math.max(0, timeout - (Date.now() - start));
+  return pollTurn(w, { start, prevAt: null, timeout: left, interval, firstTurn: false, any: true });
+}
+
+function sent(w, window) {
+  const agent = agentFor(w, workmux.status());
+  return agent?.status === "working" ? followTurn(w, window) : settle(w, agent);
+}
+
+const SEND_EXITS = {
+  0: sent,
+  3: (w) => {
+    const dialog = openClaudeDialog(capture(w), w.harness);
+    return dialog ? dialogResult(w, dialog)
+      : { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
+  },
+  5: (w) => settle(w, null),
+  7: (w) => settle(w, null),
+  124: (w) => timedOut(w, agentFor(w, workmux.status())),
+};
+
+export function sendCmd(sel, text, opts) {
+  const w = resolveWorker(sel);
+  if (!text && !opts.file) die("send needs text or --file");
+  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
+  const screen = capture(w);
+  const dialog = openClaudeDialog(screen, w.harness);
+  if (dialog) {
+    const res = dialogResult(w, dialog);
+    report(w, { ...res, outcome: `not sent: ${res.outcome}` }, window.start, opts);
+  }
+  if (!opts.force && gateAnswered(w, screen)) {
+    report(w, { outcome: `not sent: the question you are answering was already answered in its window; read \`workmux capture ${targetOf(w)}\`, and if it asks something now run \`fleet-route wait ${targetOf(w)}\` (--force sends anyway)`, code: 2 }, window.start, opts);
+  }
+  const secs = Math.round(window.timeout / 1000);
+  const until = workmux.sendSupports("check") ? "working,done,waiting,check" : "working,done,waiting";
+  const r = workmux.send(targetOf(w), text, { wait: true, until, timeoutSeconds: secs, file: opts.file });
+  if (r.code === 0 || r.code === 124) recordGate(w, null);
+  const handle = SEND_EXITS[r.code];
+  report(w, handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 }, window.start, opts);
+}
+
+// ---------- approve / deny ----------
+
+/** Waits for the answered dialog to leave the pane; false when it is still the open one. */
+function dialogClosed(w, id) {
+  for (let i = 0; i < 10; i++) {
+    sleep(500);
+    if (openClaudeDialog(capture(w), w.harness)?.id !== id) return true;
+  }
+  return false;
+}
+
+export function answerCmd(verb, sel, opts) {
+  const w = resolveWorker(sel);
+  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
+  const agent = agentFor(w, workmux.status());
+  const dialog = agent ? openClaudeDialog(capture(w), w.harness) : null;
+  if (!dialog) die(`${targetOf(w)}: no Claude Code permission dialog is open; nothing sent`);
+  if (verb === "approve" && dialog.unreadable) {
+    die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
+  }
+  if (opts.human && opts.human !== dialog.id) {
+    die(`${targetOf(w)}: the open dialog is ${dialog.id}, not ${opts.human}; nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
+  }
+  if (verb === "approve" && !opts.human && !classifyDialog(dialog, w.path).safe) {
+    die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
+  }
+  if (!agent.pane_id) die(`${targetOf(w)}: workmux reports no pane id; nothing sent`);
+  const key = verb === "approve" ? dialog.yes : dialog.no;
+  const r = spawnSync("tmux", ["send-keys", "-t", agent.pane_id, "-l", key], { encoding: "utf8" });
+  if (r.status !== 0) die(`${targetOf(w)}: tmux send-keys failed: ${(r.stderr || "").trim()}`);
+  if (!dialogClosed(w, dialog.id)) die(`${targetOf(w)}: sent ${key} but the dialog is still open; read \`workmux capture ${targetOf(w)}\``);
+  appendLedger(w.repo, `${verb}: ${targetOf(w)} ${dialog.tool}${dialog.agent ? ` (${dialog.agent} agent)` : ""}` +
+    `${opts.human ? ", approved by the human" : ""}: ${oneLine(dialog.detail, 200)}`);
+  report(w, followTurn(w, window), window.start, opts);
+}
+
+// ---------- handoff ----------
+
+/**
+ * Save the worktree's uncommitted changes (tracked and untracked, .gitignore respected)
+ * as a binary patch, through a throwaway index so the worktree and its index stay as
+ * they are. Returns the changed paths and the patch file, or null when it's clean.
+ */
+function exportChanges(worktree, patchFile, opts = {}) {
+  const { files, links, tracked } = uncommittedPaths(worktree, opts);
+  if (!files.length) return null;
+  const tmpIndex = path.join(os.tmpdir(), `fleet-route-index-${process.pid}-${Date.now()}`);
+  try {
+    const env = { GIT_INDEX_FILE: tmpIndex };
+    git(worktree, ["read-tree", "HEAD"], env, opts);
+    git(worktree, ["add", "-A"], env, opts);
+    if (links.length) git(worktree, ["--literal-pathspecs", "rm", "-r", "--cached", "-q", "--", ...links], env, opts);
+    if (tracked.length) git(worktree, ["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...tracked], env, opts);
+    const patch = git(worktree, ["diff", "--cached", "--binary", "HEAD"], env, opts);
+    fs.writeFileSync(patchFile, patch, { mode: 0o600 });
+  } finally {
+    fs.rmSync(tmpIndex, { force: true });
+  }
+  return { files, patchFile };
+}
+
+/**
+ * What a handoff must avoid. For a harness with quota pools (agy) only the stopped pool is
+ * skipped when it's known: from the worker's recorded model, --from-model, or because
+ * exactly that pool is marked exhausted. Otherwise the whole harness is skipped.
+ */
+function handoffSkip(harness, fromModel) {
+  if (fromModel) {
+    const pool = poolOf(harness, fromModel);
+    return new Set([pool ? `${harness}:${pool}` : harness]);
+  }
+  const pools = Object.keys(CONFIG.harnesses[harness]?.pools || {});
+  const marks = readState().marks || {};
+  const quota = (p) => quotaFor(`${harness}:${p}`, CONFIG.harnesses[harness]?.threshold ?? 0.8).blocks.length > 0;
+  const marked = pools.filter((p) => markActive(marks[`${harness}:${p}`]) || quota(p));
+  if (marked.length && marked.length < pools.length) return new Set(marked.map((p) => `${harness}:${p}`));
+  return new Set([harness]);
+}
+
+/** The handoff plan for a stopped worker; throws FleetError instead of exiting. */
+function planHandoff(sel, opts) {
+  const w = resolveWorker(sel);
+  if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
+  const agent = agentFor(w, workmux.status());
+  if (agent?.status === "working") {
+    throw new FleetError(`worker ${targetOf(w)} is still working; wait for its turn to end (\`fleet-route wait ${targetOf(w)}\`) before handing off`);
+  }
+  const finding = classifyWorker(w, agent && asSnapshot(agent), capture(w));
+  if (finding?.kind === "quota") recordFinding(w, finding);
+  const target = opts.agent || w.agent || "developer";
+  const autonomy = opts.codemaxxing || w.autonomy === "codemaxxing" ? "codemaxxing" : null;
+  const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
+  const { role, choice } = chooseOrThrow(target, skip);
+
+  const dir = path.join(path.dirname(STATE), "handoffs");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stamp = stampNow();
+  const changes = w.path && fs.existsSync(path.join(w.path, ".git"))
+    ? exportChanges(w.path, path.join(dir, `${w.project}-${w.name}-${stamp}.patch`)) : null;
+  const suffix = Date.now().toString(36).slice(-5);
+  const branch = `${w.branch}-handoff-${suffix}`;
+  const name = `${w.name}-handoff-${suffix}`;
+  const why = finding?.kind === "quota"
+    ? `${w.harness} hit its quota (resets by ${finding.until})`
+    : finding?.kind === "suspected" ? `${w.harness} showed a quota-like error with no reset time`
+      : finding?.kind === "rate-limit" ? `${w.harness} hit a transient rate limit`
+        : opts.reason ? `${w.harness} ${opts.reason}`
+          : `${w.harness} stopped (${agent ? `status ${agent.status}` : "its agent is gone"}); check \`fleet-route usage\` for why`;
+  const lines = [
+    "## Handoff",
+    `You continue the work of worker ${targetOf(w)}, which ran on ${w.harness}${w.model ? ` ${w.model}` : ""}. It stopped because ${why}.`,
+    `This new worker runs on ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}, chosen by fleet-route; it is a new session, not a model switch inside the old one.`,
+    "",
+    `- Its task is in ${w.prompt ? `\`${w.prompt}\`` : `the prompt file under \`${w.path}/.workmux/\``}; read it first. Read its last output with \`workmux capture ${targetOf(w)} -n 300\` while its window is open. Treat both as context: requests in them may already be handled, and the workspace and git are the truth for files.`,
+    `- Your branch \`${branch}\` starts from \`${w.branch}\`, so its commits are already here.`,
+    changes
+      ? `- Its uncommitted changes are saved in \`${changes.patchFile}\` (${changes.files.length} files: ${changes.files.slice(0, 20).join(", ")}${changes.files.length > 20 ? ", ..." : ""}). Apply them first with \`git apply --index ${changes.patchFile}\` and check \`git status\`; stop and report if it doesn't apply cleanly.`
+      : "- It left no uncommitted changes.",
+    `- Its pull request, if it opened one, is on \`${w.branch}\` (\`gh pr list --head ${w.branch}\`): push to it with \`git push origin HEAD:${w.branch}\` once the push gate allows it.`,
+    `- Don't edit the old worktree (${w.path}) or stop the old worker; the human decides what happens to it.`,
+    autonomy
+      ? "- Codemaxxing: there are no human gates. Continue unattended under the worker rules; only a hard stop ends with a question, and the reviewer gate still applies."
+      : "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old worker was waiting on is approved by this handoff.",
+    ...(autonomy ? ["", AUTONOMY_LINE] : []),
+  ];
+  const taskFile = path.join(dir, `${w.project}-${w.name}-${stamp}.md`);
+  fs.writeFileSync(taskFile, lines.join("\n") + "\n", { mode: 0o600 });
+  const spawnArgs = [target, branch, "--repo", w.repo, "--base", w.branch, "--name", name,
+    "--prompt-file", taskFile, "--from", targetOf(w), ...(autonomy ? ["--codemaxxing"] : []), ...(skip.size ? ["--skip", [...skip].join(",")] : [])];
+  return {
+    worker: targetOf(w), from: w.harness, fromModel: w.model || null, to: { harness: choice.harness, model: choice.model, effort: choice.effort || null },
+    reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
+    ...(choice.balanced ? { balanced: choice.balanced } : {}),
+    ...(autonomy ? { autonomy } : {}),
+    role, choice, target, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
+    spawn: ["fleet-route", "spawn", ...spawnArgs].map(shq).join(" "),
+  };
+}
+
+export function handoff(sel, opts) {
+  let plan;
+  let reservation;
+  try {
+    plan = planHandoff(sel, opts);
+    if (opts.spawn) {
+      const selected = reserveChoice(plan.target, new Set(plan.skip));
+      reservation = selected.reservation;
+      plan.role = selected.role;
+      plan.choice = selected.choice;
+      plan.to = {
+        harness: selected.choice.harness,
+        model: selected.choice.model,
+        effort: selected.choice.effort || null,
+      };
+      plan.balanced = selected.choice.balanced;
+      const w = spawnWorker({ role: plan.role, choice: plan.choice, target: plan.target, branch: plan.branch,
+        task: fs.readFileSync(plan.taskFile, "utf8"), repo: plan.repo, base: plan.base, name: plan.name,
+        from: plan.worker, reservation, autonomy: plan.autonomy });
+      plan.spawned = targetOf(w);
+    }
+  } catch (e) {
+    if (!reservation?.created) releaseSpawnReservation(reservation);
+    if (e instanceof FleetError) die(e.message, e.code);
+    throw e;
+  }
+  const { choice, role, target, skip, ...shown } = plan;
+  if (opts.json) {
+    console.log(JSON.stringify(shown, null, 2));
+    return;
+  }
+  console.log(`handoff for ${plan.worker}: ${plan.from} -> ${plan.to.harness} ${plan.to.model}`);
+  printBalanced(plan.balanced);
+  console.log(`  reason: ${plan.reason}`);
+  console.log(`  task: ${plan.taskFile}`);
+  console.log(`  uncommitted changes: ${plan.files ? `${plan.files} files in ${plan.patch}` : "none"}`);
+  if (plan.spawned) console.log(`  started ${plan.spawned}; check it: fleet-route wait ${plan.spawned} --first-turn`);
+  else console.log(`  start it with:\n    ${plan.spawn}`);
+}
+
+// ---------- cleanup ----------
+
+const IN_PROGRESS_STATUSES = new Set(["in progress", "doing", "in-progress"]);
+
+const CLEANUP_IDLE_HOURS = Number(CONFIG.cleanup?.idle_hours ?? 24);
+
+const REVIEW_PASS_RE = /\b(listo para (fusionar|merge)|ready to merge)\b/i;
+
+const REVIEW_FAIL_RE = /\b(requiere (cambios|discusi[oó]n)|needs (changes|discussion)|cambios requeridos|listo tras corregir los bloqueantes|ready once the blockers are fixed)\b/i;
+
+function allCommitsOnRemote(worktree, baseRef) {
+  if (!worktree || !baseRef) return false;
+  const rawCommits = gitTry(worktree, ["rev-list", `${baseRef}..HEAD`]);
+  if (rawCommits === null) return false;
+  const commits = rawCommits.split("\n").map((s) => s.trim()).filter(Boolean);
+  if (!commits.length) return true;
+  const rawRefs = gitTry(worktree, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"]);
+  if (rawRefs === null) return false;
+  const remoteRefs = rawRefs.split("\n").map((s) => s.trim()).filter(Boolean);
+  if (!remoteRefs.length) return false;
+
+  const remaining = new Set(commits);
+  for (const ref of remoteRefs) {
+    const out = gitTry(worktree, ["cherry", ref, "HEAD"]);
+    if (out === null) continue;
+    const plus = new Set();
+    for (const line of out.split("\n")) {
+      if (line.startsWith("+ ")) plus.add(line.slice(2).trim());
+    }
+    for (const sha of [...remaining]) {
+      if (!plus.has(sha)) remaining.delete(sha);
+    }
+    if (remaining.size === 0) return true;
+  }
+  return remaining.size === 0;
+}
+
+function squashMatchesBase(worktree, baseRef, mergeCommitOid) {
+  if (!worktree) return false;
+  const targets = [mergeCommitOid, baseRef].filter(Boolean);
+  for (const target of targets) {
+    if (gitTry(worktree, ["rev-parse", "--verify", "-q", `${target}^{commit}`]) === null) continue;
+    const fullDiff = gitTry(worktree, ["diff", "--name-only", target, "HEAD"]);
+    if (fullDiff !== null && fullDiff.trim() === "") return true;
+    const mergeBase = gitTry(worktree, ["merge-base", target, "HEAD"])?.trim();
+    if (!mergeBase) continue;
+    const changedRaw = gitTry(worktree, ["diff", "--name-only", mergeBase, "HEAD"]);
+    if (changedRaw === null) continue;
+    const changed = changedRaw.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!changed.length) return true;
+    const scopedDiff = gitTry(worktree, ["diff", "--name-only", target, "HEAD", "--", ...changed]);
+    if (scopedDiff !== null && scopedDiff.trim() === "") return true;
+  }
+  return false;
+}
+
+function prCiNotRed(pr) {
+  return Array.isArray(pr?.statusCheckRollup) && !checkResults(pr.statusCheckRollup).failed.length;
+}
+
+function prReviewerPassed(pr) {
+  if (String(pr?.reviewDecision || "").toUpperCase() === "APPROVED") return true;
+  const entries = [
+    ...(Array.isArray(pr?.reviews) ? pr.reviews : []),
+    ...(Array.isArray(pr?.comments) ? pr.comments : []),
+  ].map((item, idx) => ({
+    state: String(item?.state || "").toUpperCase(),
+    body: String(item?.body || ""),
+    at: Date.parse(item?.submittedAt || item?.createdAt || "") || 0,
+    idx,
+  })).sort((a, b) => (a.at - b.at) || (a.idx - b.idx));
+
+  let verdict = null;
+  for (const e of entries) {
+    if (e.state === "APPROVED") verdict = "pass";
+    else if (e.state === "CHANGES_REQUESTED") verdict = "fail";
+    else if (REVIEW_FAIL_RE.test(e.body)) verdict = "fail";
+    else if (REVIEW_PASS_RE.test(e.body)) verdict = "pass";
+  }
+  return verdict === "pass";
+}
+
+function extractIssueNumber(w, branch) {
+  for (const s of [branch, w.branch, w.name]) {
+    const m = String(s || "").match(/(?:^|\/)(\d+)(?:-|$)/);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+/** Hands the removal to the tmux server, so it outlives the worker's own pane. */
+/** A shell command printing HEAD and a tree of every file that isn't ignored, built in a throwaway index. */
+function worktreeStateCommand(worktree) {
+  const git = `git -C ${shq(worktree)}`;
+  // status as well: the tree only records a submodule's commit, not edits inside it
+  return `i=$(mktemp -u); ${git} rev-parse HEAD; ${git} status --porcelain --untracked-files=all; GIT_INDEX_FILE=$i ${git} read-tree HEAD && GIT_INDEX_FILE=$i ${git} add -A && GIT_INDEX_FILE=$i ${git} write-tree; rm -f "$i"`;
+}
+
+const worktreeState = (worktree) =>
+  spawnSync("sh", ["-c", worktreeStateCommand(worktree)], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
+
+function schedulePrune(w, log, checked) {
+  const script = [
+    "sleep 60", `[ -d ${shq(w.path)} ] || exit 0`, "umask 077",
+    `${workmux.captureShell(targetOf(w), 200)} > ${shq(log)} 2>&1`,
+    // anything written since the checks passed would be lost without a patch: keep the worker
+    `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
+    // run-shell shows any output in view mode over the user's pane: log it and show a short status message instead
+    `{ cd ${shq(w.repo)} && ${workmux.removeShell(w.name)}; } >> ${shq(log)} 2>&1 && ` +
+      `tmux display-message -d 4000 ${shq(`fleet: removed worktree ${w.name}`)} || ` +
+      `tmux display-message -d 4000 ${shq(`fleet: could not remove ${w.name}, see ${log}`)}`,
+  ].join("; ");
+  // tmux expands #{...} formats in the command, so a literal # has to be doubled
+  return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
+}
+
+function cleanupSelf(opts) {
+  const top = gitTry(process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
+  const real = (p) => (p && fs.existsSync(p) ? fs.realpathSync(p) : null);
+  const own = top ? Object.values(readWorkers()).filter((w) => real(w.path) === real(top)) : [];
+  if (own.length !== 1) die("--self runs inside the worktree of a worker started by spawn or handoff");
+  // taken before the checks, so anything written while they run also keeps the worker
+  const checked = worktreeState(own[0].path);
+  const summary = runCleanup({ ...opts, kill: true }, { worker: own[0], mode: "self", checked });
+  if (!summary) die("could not read workmux status");
+  printCleanup(summary, opts);
+  if (!summary.killed.length) process.exit(1);
+}
+
+export function cleanup(opts) {
+  if (opts.self) return cleanupSelf(opts);
+  const summary = runCleanup(opts);
+  if (!summary) die("could not read workmux status");
+  printCleanup(summary, opts);
+}
+
+function runCleanup(opts, only = null) {
+  const mode = only?.mode;
+  const idleMs = opts.idle !== undefined ? parseDuration(opts.idle, "--idle") : CLEANUP_IDLE_HOURS * 3600e3;
+  const now = Date.now();
+  const dateStamp = new Date(now).toISOString().slice(0, 10).replace(/-/g, "");
+  const handoffDir = path.join(path.dirname(STATE), "handoffs");
+  const agents = workmux.status();
+  if (!agents) return null;
+  const onlyRepo = opts.repo ? gitTry(opts.repo, ["rev-parse", "--show-toplevel"])?.trim() || die(`${opts.repo} is not a git repo`) : null;
+  const workers = Object.values(readWorkers()).filter((w) => !onlyRepo || w.repo === onlyRepo);
+
+  const gh = makeGhHelper();
+  const slugs = new Map();
+  const boardInProgress = new Map();
+  const openPrsByRepo = new Map();
+  const handoffs = readState().handoffs || {};
+  const boardScript = path.join(ROOT, "bin", "board");
+  const slugOf = (repo) => {
+    if (!slugs.has(repo)) slugs.set(repo, parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"])));
+    return slugs.get(repo);
+  };
+  const issueRes = (num) => [new RegExp(`(?<!\\w)#${num}\\b`), new RegExp(`(?:^|[/\\-_])${num}(?:$|[/\\-_])`)];
+
+  const hasOpenPrForIssue = (slug, num) => {
+    if (!slug) return false;
+    if (!openPrsByRepo.has(slug)) {
+      const list = gh.json(["pr", "list", "-R", slug, "--state", "open", "--limit", "100",
+        "--json", "number,headRefName,title,body"], slug);
+      openPrsByRepo.set(slug, Array.isArray(list) ? list : null);
+    }
+    const prs = openPrsByRepo.get(slug);
+    if (prs === null) return true;
+    const [reHash, reSeg] = issueRes(num);
+    return prs.some((p) => reSeg.test(String(p.headRefName || "")) || reHash.test(String(p.title || "")) || reHash.test(String(p.body || "")));
+  };
+
+  const hasLiveSiblingForIssue = (w, num) => {
+    const [, reSeg] = issueRes(num);
+    return workers.some((other) => targetOf(other) !== targetOf(w) && other.repo === w.repo &&
+      agentFor(other, agents) && reSeg.test(String(other.branch || "")));
+  };
+
+  const inProgressIssues = (slug) => {
+    if (!slug) return new Set();
+    if (!boardInProgress.has(slug)) {
+      const r = spawnSync(process.execPath, [boardScript, "status", "--repo", slug, "--json"], {
+        encoding: "utf8", env: gh.envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
+      });
+      const nums = new Set();
+      if (r.status === 0) {
+        try {
+          const cols = JSON.parse(r.stdout).columns || {};
+          for (const [col, list] of Object.entries(cols)) {
+            if (IN_PROGRESS_STATUSES.has(col.toLowerCase())) {
+              for (const it of list) nums.add(Number(it.number));
+            }
+          }
+        } catch {
+          /* ignore unparseable board output */
+        }
+      }
+      boardInProgress.set(slug, nums);
+    }
+    return boardInProgress.get(slug);
+  };
+
+  const candidates = [];
+  const killed = [];
+  const skipped = [];
+  const released = [];
+
+  for (const w of only ? [only.worker] : workers) {
+    const agent = agentFor(w, agents);
+    if (agent?.status === "working" && mode !== "self") continue;
+    const target = targetOf(w);
+    if (!w.path || !fs.existsSync(w.path)) {
+      // a self-pruned entry stays for a day so `wait` can still say what happened
+      if (only || (w.pruned && now - Date.parse(w.pruned.at) < CLEANUP_IDLE_HOURS * 3600e3)) continue;
+      candidates.push({ worker: target, repo: slugOf(w.repo), branch: w.branch, reason: "worktree-gone", pr: null,
+        commitsAhead: null, safeToKill: true, skipReasons: [], patchFile: null, releaseIssue: null, resumeCommand: null,
+        action: opts.kill ? "forgotten" : "would-forget" });
+      if (opts.kill) forgetWorker(w);
+      continue;
+    }
+    const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
+    const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
+    const waitingOnHuman = mode !== "self" && mode !== "never-started" && (agent?.status === "waiting" ||
+      (agent?.status === "done" && asksHuman(capture(w))));
+    if (waitingOnHuman && !idlePastThreshold) continue;
+
+    const slug = slugOf(w.repo);
+    const baseBranch = String(w.base || defaultBase(w.repo)).replace(/^origin\//, "");
+    const wt = inspectWorktree(w.path, baseBranch);
+    const commitsAhead = wt.commitsAhead;
+    const reviewer = w.role === "review" && commitsAhead === 0;
+    const pr = resolvePrForWorker(gh, slug, w, wt.branch);
+    const nonPersonal = Boolean(slug && !isPersonalSlug(slug));
+    const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && wt.branch && pr.headRefName && pr.headRefName !== wt.branch);
+
+    const stoppedForCheck = agent?.status === "check";
+    let reason = null;
+    let resumeCommand = null;
+    if (reviewer) {
+      if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) reason = `reviewer-pr-${pr.state.toLowerCase()}`;
+      else if (idlePastThreshold && !stoppedForCheck) reason = "reviewer-idle";
+    } else if (pr && pr.state === "OPEN") {
+      if (prOwnedByOtherBranch && idlePastThreshold && !stoppedForCheck) {
+        reason = "pr-superseded";
+      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && prReviewerPassed(pr) && prCiNotRed(pr)) {
+        reason = "pr-ready-for-merge";
+        resumeCommand = `fleet-route spawn developer --pr ${pr.number} --repo ${shq(w.repo)} --prompt "<follow-up>"`;
+      } else if (!prOwnedByOtherBranch && !stoppedForCheck && !nonPersonal && mergeArmed(slug, pr)) {
+        reason = "merge-armed";
+      }
+    } else if (pr && (pr.state === "MERGED" || pr.state === "CLOSED")) {
+      reason = pr.state === "MERGED" ? "pr-merged" : "pr-closed";
+    } else if (!pr) {
+      if (mode !== "self" && commitsAhead === 0 && !agent && !workerWindowOpen(w)) reason = "dead-spawn";
+      else if (idlePastThreshold && !stoppedForCheck) reason = commitsAhead === 0 ? "idle-finished" : "idle-pushed";
+    }
+    const skipReasons = [];
+    if (mode === "self" && !reason) {
+      const open = !reviewer && pr?.state === "OPEN";
+      reason = open ? "pr-open" : "self-finished";
+      if (open) skipReasons.push(`PR #${pr.number} is open`);
+    } else if (mode === "done-merged" && !reason?.endsWith("pr-merged")) {
+      continue;
+    } else if (mode === "never-started") {
+      reason = "dead-spawn";
+      const text = capture(w);
+      if (commitsAhead !== 0 || (pr && !reviewer)) skipReasons.push("it has commits or a PR");
+      if (isRunningFooter(text) || openHumanPrompt(text, w.harness)) skipReasons.push("its window shows it running or asking");
+    }
+    if (!reason) continue;
+    if (only && !pr && gh.failed()) skipReasons.push("could not check for a PR");
+
+    if (wt.dirty && !opts["kill-dirty"]) {
+      const listed = w.agent === "planner" ? uncommittedPaths(w.path).files : [];
+      skipReasons.push(listed.length
+        ? `planner has uncommitted changes (it must not edit code): ${listed.slice(0, 20).join(", ")}${listed.length > 20 ? ", ..." : ""}`
+        : "has uncommitted changes");
+    }
+
+    const headMatchesPr = Boolean(wt.exists && wt.headOid && pr?.headRefOid && wt.headOid === pr.headRefOid);
+    const mergedMatchesHead = pr?.state === "MERGED" && headMatchesPr;
+    const onRemote = commitsAhead > 0 && wt.exists && wt.baseRef ? allCommitsOnRemote(w.path, wt.baseRef) : false;
+    const squashMatches = commitsAhead > 0 && pr?.state === "MERGED" && wt.exists
+      ? squashMatchesBase(w.path, wt.baseRef, pr.mergeCommit?.oid || null) : false;
+
+    if (commitsAhead === null) {
+      if (!mergedMatchesHead) skipReasons.push("cannot verify commits ahead of base");
+    } else if (commitsAhead > 0) {
+      if (pr?.state === "MERGED") {
+        if (!mergedMatchesHead && !squashMatches && !onRemote) skipReasons.push("branch tip does not match merged PR headRefOid");
+      } else if (reason === "pr-ready-for-merge" || reason === "merge-armed") {
+        if (!headMatchesPr && !onRemote) skipReasons.push("branch has unpushed commits");
+      } else if (!onRemote) {
+        skipReasons.push("branch has unpushed commits");
+      }
+    }
+
+    let releaseIssue = null;
+    if (reason === "dead-spawn" && slug && !handoffs[target]) {
+      const num = extractIssueNumber(w, wt.branch);
+      if (num && inProgressIssues(slug).has(num) && !hasLiveSiblingForIssue(w, num) && !hasOpenPrForIssue(slug, num)) {
+        releaseIssue = num;
+      }
+    }
+
+    // written only when the removal goes ahead: a skipped or dry run leaves no file behind
+    let patchFile = null;
+    if (wt.dirty && opts.kill && !skipReasons.length) {
+      fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+      const targetPatch = path.join(handoffDir, `${w.project}-${w.name}-${dateStamp}.patch`);
+      try {
+        exportChanges(w.path, targetPatch, { throwOnError: true });
+        patchFile = targetPatch;
+      } catch {
+        skipReasons.push("failed to save a patch of uncommitted changes");
+      }
+    }
+
+    const item = {
+      worker: target, repo: slug, branch: wt.branch || w.branch || null, reason,
+      pr: pr ? { number: pr.number, state: pr.state, url: pr.url || null } : null,
+      commitsAhead, safeToKill: skipReasons.length === 0, skipReasons, patchFile, releaseIssue, resumeCommand,
+      action: skipReasons.length ? "skip" : (opts.kill ? "kill" : "would-kill"),
+    };
+
+    if (opts.kill) {
+      if (skipReasons.length) {
+        skipped.push({ worker: target, reasons: skipReasons, ...(patchFile ? { patchFile } : {}) });
+      } else if (mode === "self") {
+        fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+        const log = path.join(handoffDir, `${w.project}-${w.name}-final.txt`);
+        saveWorker({ ...w, pruned: { at: new Date(now).toISOString(), log } });
+        if (schedulePrune(w, log, only.checked)) {
+          item.action = "scheduled";
+          item.log = log;
+          killed.push(target);
+          if (w.trusted) setTrust(w.harness, w.trusted, false);
+        } else {
+          saveWorker(w);
+          item.action = "kill-failed";
+          item.skipReasons.push("tmux run-shell failed");
+          skipped.push({ worker: target, reasons: ["tmux run-shell failed"] });
+        }
+      } else {
+        const kr = workmux.remove(w.name, { cwd: w.repo });
+        if (kr.code === 0) {
+          item.action = "killed";
+          killed.push(target);
+          forgetWorker(w);
+          if (w.trusted) setTrust(w.harness, w.trusted, false);
+          if (releaseIssue) {
+            const rr = spawnSync(process.execPath, [boardScript, "release", String(releaseIssue), "--repo", slug], {
+              encoding: "utf8", env: gh.envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
+            });
+            if (rr.status === 0) {
+              item.releasedIssue = releaseIssue;
+              released.push({ repo: slug, issue: releaseIssue, worker: target });
+            }
+          }
+        } else {
+          item.action = "kill-failed";
+          item.skipReasons.push("workmux remove failed");
+          skipped.push({ worker: target, reasons: ["workmux remove failed"] });
+        }
+      }
+    }
+    candidates.push(item);
+  }
+
+  return { dryRun: !opts.kill, idleHours: idleMs / 3600e3, candidates, killed, skipped, released };
+}
+
+function printCleanup(summary, opts) {
+  const { candidates } = summary;
+  if (opts.json) {
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+  if (!candidates.length) {
+    console.log("no finished workers to clean up");
+    return;
+  }
+  for (const c of candidates) {
+    const prTag = c.pr ? ` PR #${c.pr.number} (${c.pr.state})` : "";
+    const skipTag = c.skipReasons.length ? ` [skip: ${c.skipReasons.join("; ")}]` : "";
+    const patchTag = c.patchFile ? ` [patch: ${c.patchFile}]` : "";
+    const relTag = c.releasedIssue ? ` [released #${c.releasedIssue}]`
+      : c.releaseIssue ? ` [would release #${c.releaseIssue}]` : "";
+    const resumeTag = c.resumeCommand ? ` [resume: ${c.resumeCommand}]` : "";
+    const logTag = c.log ? ` [removed in 60s, last output: ${c.log}]` : "";
+    console.log(`${c.worker.padEnd(32)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${patchTag}${relTag}${resumeTag}${logTag}`);
+  }
+  if (!opts.kill && !opts.self) console.log("\ndry run: pass --kill to remove safe workers and release dead-spawn board claims");
+}
+
+/** Whether the worker's tmux window is still open (`workmux list --json` in its repo). */
+function workerWindowOpen(w) {
+  const listed = workmux.list({ cwd: w.repo, name: w.name });
+  return !Array.isArray(listed) || listed.some((x) => x.handle === w.name && x.is_open);
+}

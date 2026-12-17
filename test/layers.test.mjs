@@ -15,3 +15,15 @@ test("only bin/lib/workmux.mjs runs the workmux CLI", () => {
     .map((file) => path.relative(BIN, file));
   assert.deepEqual(callers, [path.join("lib", "workmux.mjs")]);
 });
+
+const read = (name) => fs.readFileSync(path.join(BIN, name), "utf8");
+
+test("the router says nothing about workmux", () => {
+  for (const name of ["fleet-route", "lib/router.mjs"]) assert.doesNotMatch(read(name), /workmux/i, name);
+});
+
+test("routing and merging reach workers without importing the worker runtime or the workmux adapter", () => {
+  for (const name of ["lib/router.mjs", "lib/merge.mjs"]) {
+    assert.doesNotMatch(read(name), /from\s+["']\.\/(runtime|workmux)\.mjs["']/, name);
+  }
+});
