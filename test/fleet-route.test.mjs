@@ -99,6 +99,13 @@ if (a[0] === "auth" && a[1] === "token") {
   if (fx.failPrList) process.exit(1);
   const head = a.includes("--head") ? a[a.indexOf("--head") + 1] : null;
   out((fx.prs || []).filter((p) => !head || p.headRefName === head));
+} else if (a[0] === "run" && a[1] === "list") {
+  if (fx.failRunList) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  out(fx.runList || []);
+} else if (a[0] === "api" && a[1].includes("/code-scanning/")) {
+  if (fx.scanError) { process.stderr.write(fx.scanError + "\\n"); process.exit(1); }
+  if (a[1].includes("/analyses")) out([{ created_at: fx.analysedAt || "2026-01-01T00:00:00Z" }]);
+  else out((fx.alerts || []).map((x) => JSON.stringify(x) + "\\n").join(""));
 } else if (a[0] === "api" && a[1] === "user") {
   out((fx.user || "KKogaa") + "\\n");
 } else if (a[0] === "api" && a[1] === "graphql") {
@@ -110,7 +117,7 @@ if (a[0] === "auth" && a[1] === "token") {
 } else if (a[0] === "api" && a[1].startsWith("repos/")) {
   const [, , , kind, ...rest] = a[1].split("?")[0].split("/");
   const flows = fx.workflows || {};
-  if (!kind) out(fx.repo || { allow_auto_merge: false });
+  if (!kind) out({ default_branch: "main", ...(fx.repo || { allow_auto_merge: false }) });
   else if (kind === "git") out({ object: { sha: fx.refSha || "" } });
   else if (kind === "branches") out(fx.branch || { protected: false });
   else if (kind === "commits") out({ check_runs: fx.checkRuns || [] });
@@ -231,6 +238,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
       path.join(rules, "worker-rules.md"));
     script = path.join(dir, "repo", "bin", "fleet-route.mjs");
     fs.copyFileSync(SCRIPT, script);
+    fs.copyFileSync(path.join(path.dirname(SCRIPT), "board"), path.join(dir, "repo", "bin", "board"));
     fs.cpSync(path.join(path.dirname(SCRIPT), "lib"), path.join(dir, "repo", "bin", "lib"), { recursive: true });
   }
   const run = (...args) => {
@@ -3102,5 +3110,107 @@ test("foreman-cycle answers with the error when the issue or PR list cannot be r
     const { first, issue } = parkLoop({ gh });
     assert.equal(first.answer.reason, `backlog empty; ${error}`);
     assert.equal(issue().comments.length, 0);
+  }
+});
+
+const ciRun = (workflowName, conclusion, extra = {}) => ({
+  workflowName, conclusion, status: conclusion ? "completed" : "in_progress", event: "push", createdAt: "2026-03-01T00:00:00Z",
+  url: `https://github.com/KKogaa/proj/actions/runs/${workflowName.length}`, ...extra,
+});
+
+const scanAlert = (number, severity, extra = {}) => ({
+  number, html_url: `https://github.com/KKogaa/proj/security/code-scanning/${number}`,
+  rule: { id: `js/rule-${number}`, severity, ...extra },
+  most_recent_instance: { location: { path: "src/a.js", start_line: number } },
+});
+
+const RED = [ciRun("Run tests", "failure")];
+const ALERTS = [scanAlert(4, "warning"), scanAlert(9, "error"), scanAlert(5, "error")];
+
+function signalRun({ gh = {}, input = {}, ...opts } = {}) {
+  const r = foreman("idle", { gh, input: { parked: [], ...input }, ...opts });
+  assert.equal(r.code, 0, r.err);
+  return r;
+}
+
+const writes = (t) => t.ghCalls().filter(({ args }) => ["create", "edit", "comment"].includes(args[1]) || args.includes("-X"));
+
+test("foreman-cycle turns a red default branch into one ci:<workflow> bug fix with the run link", () => {
+  const { answer, t } = signalRun({ gh: { runList: RED, alerts: ALERTS } });
+  assert.equal(answer.item, "ci:Run tests");
+  assert.equal(answer.reason, "ci-main: Run tests failure");
+  for (const part of ["Bug fix", RED[0].url, "spawn developer fix/ci-run-tests --codemaxxing", "never create issues"]) {
+    assert.ok(answer.prompt.includes(part), part);
+  }
+  assert.ok(answer.policy_state.started["ci:Run tests"]);
+  assert.deepEqual(writes(t), []);
+});
+
+test("foreman-cycle judges each workflow by its latest finished default-branch run", () => {
+  const green = (runList) => signalRun({ gh: { runList } }).answer.action;
+  assert.equal(green([ciRun("t", "success"), ciRun("t", "failure")]), "idle");
+  assert.equal(green([ciRun("t", ""), ciRun("t", "failure")]), "idle");
+  assert.equal(green([ciRun("t", "failure", { event: "pull_request" }), ciRun("u", "failure", { event: "dynamic" })]), "idle");
+  assert.equal(green([ciRun("t", "cancelled"), ciRun("t", "failure")]), "dispatch");
+});
+
+test("foreman-cycle never has two fixes of one workflow in flight, and skips a parked signal without touching GitHub", () => {
+  for (const held of [{ in_flight: ["ci:Run tests"] }, { parked: ["ci:Run tests", "alert:5"] }]) {
+    const { answer, t } = signalRun({ gh: { runList: RED, alerts: ALERTS }, input: { orchestrators: [], ...held } });
+    assert.equal(answer.item, held.parked ? "alert:9" : "alert:5");
+    assert.equal(answer.unpark, undefined);
+    assert.deepEqual(writes(t), []);
+    assert.ok(!t.ghCalls().some(({ args }) => args[0] === "issue"));
+  }
+});
+
+test("foreman-cycle dispatches the worst alert at or above min_severity, with rule and location", () => {
+  const { answer } = signalRun({ gh: { alerts: ALERTS } });
+  assert.equal(answer.item, "alert:5");
+  assert.equal(answer.reason, "code-scanning: error #5 js/rule-5");
+  for (const part of ["js/rule-5", "src/a.js:5", "fix/alert-5"]) assert.ok(answer.prompt.includes(part), part);
+  assert.equal(signalRun({ gh: { alerts: [scanAlert(4, "warning")] } }).answer.action, "idle");
+  const high = scanAlert(4, "warning", { security_severity_level: "high" });
+  assert.equal(signalRun({ gh: { alerts: [high] } }).answer.item, "alert:4");
+  const config = (m) => { m.foreman.signals.min_severity = "warning"; };
+  assert.equal(signalRun({ gh: { alerts: [scanAlert(4, "warning")] }, config }).answer.item, "alert:4");
+});
+
+test("foreman-cycle keeps the order board, ci-main, code-scanning and leaves out unlisted sources", () => {
+  const gh = { runList: RED, alerts: ALERTS };
+  assert.equal(signalRun({ gh, items: [story(3)] }).answer.item, "KKogaa/proj#3");
+  const only = (...sources) => signalRun({ gh, items: [story(3)], config: (m) => { m.foreman.sources = sources; } }).answer;
+  assert.equal(only("code-scanning", "ci-main").item, "ci:Run tests");
+  assert.equal(only("board", "code-scanning").item, "KKogaa/proj#3");
+  assert.equal(only("code-scanning").item, "alert:5");
+  assert.equal(only("board").item, "KKogaa/proj#3");
+  assert.equal(signalRun({ gh, config: (m) => { m.foreman.sources = ["board"]; } }).answer.action, "idle");
+});
+
+test("foreman-cycle reports the outcome of a signal item from its branch", () => {
+  const outcomes = (prs) => signalRun({ gh: { prs }, input: { orchestrators: [], in_flight: ["ci:Run tests"] } }).answer.outcomes;
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests" })]).map((o) => o.result), ["merged"]);
+  assert.deepEqual(outcomes([loopPr(9, "MERGED", { headRefName: "fix/ci-run-tests-e2e" })]).map((o) => o.result), ["failed"]);
+});
+
+test("foreman-cycle waits for new evidence before redoing a merged signal fix", () => {
+  const merged = (headRefName) => [loopPr(9, "MERGED", { headRefName, mergedAt: "2026-04-01T00:00:00Z" })];
+  const action = (gh) => signalRun({ gh }).answer.action;
+  assert.equal(action({ runList: RED, prs: merged("fix/ci-run-tests") }), "idle");
+  const later = [ciRun("Run tests", "failure", { createdAt: "2026-04-02T00:00:00Z" })];
+  assert.equal(action({ runList: later, prs: merged("fix/ci-run-tests") }), "dispatch");
+  const alerts = [scanAlert(5, "error")];
+  assert.equal(action({ alerts, prs: merged("fix/alert-5") }), "idle");
+  assert.equal(action({ alerts, prs: merged("fix/alert-5"), analysedAt: "2026-04-02T00:00:00Z" }), "dispatch");
+});
+
+test("foreman-cycle treats a repo without code scanning as clean and fails on other read errors", () => {
+  assert.equal(signalRun({ gh: { scanError: "gh: no analysis found (HTTP 404)" } }).answer.action, "idle");
+  const failures = [{ gh: { scanError: "gh: HTTP 502" } }, { gh: { failRunList: true } },
+    { config: (m) => { m.foreman.sources = ["ci"]; } }, { gh: { alerts: ALERTS }, config: (m) => { m.foreman.signals.min_severity = "bad"; } }];
+  for (const opts of failures) {
+    const r = foreman("idle", opts);
+    assert.notEqual(r.code, 0);
+    assert.equal(r.out, "");
   }
 });
