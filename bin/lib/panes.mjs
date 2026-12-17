@@ -60,7 +60,6 @@ export function openAgyDialog(text) {
 const FINAL_REPORT = /^(?:[●⏺•✦]\s*)?(?:\*\*)?Final report:/;
 const NEXT_TURN = /^(?:[●⏺]|[>❯]\s)/;
 
-/** Whether the last message above the input box is a worker's final report. */
 export function finalReport(text) {
   const lines = aboveInputBox(String(text || "").split("\n").map((l) => l.trim()));
   const report = lines.findLastIndex((l) => FINAL_REPORT.test(l));

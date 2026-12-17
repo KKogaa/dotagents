@@ -47,6 +47,8 @@ export const agentFor = (w, agents) => (agents || []).find((a) => a.worktree ===
 
 const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
+const toWholeSeconds = (ms) => Math.floor(ms / 1000) * 1000;
+
 function reserveChoice(target, skip) {
   const releaseLock = acquireSpawnLock();
   try {
@@ -554,7 +556,7 @@ export function waitFor(sel, opts) {
     sleep(backoffMs);
     const sendErr = sendContinue(w);
     if (sendErr) report(w, sendErr, overallStart, opts, attempt + 1);
-    attemptStart = Math.floor(Date.now() / 1000) * 1000;
+    attemptStart = toWholeSeconds(Date.now());
   }
 }
 
@@ -573,9 +575,8 @@ function sent(w, window) {
   return agent?.status === "working" ? followTurn(w, window) : { ...settle(w, agent), agent };
 }
 
-/** A send can return before the new turn starts, so only a turn that ended after it removes the worker. */
-function pruneAfterSend(w, res, sentAt) {
-  const endedSince = agentAt(res.agent) >= Math.floor(sentAt / 1000) * 1000;
+function pruneIfTurnEndedSinceSend(w, res, sentAt) {
+  const endedSince = agentAt(res.agent) >= toWholeSeconds(sentAt);
   return res.done && endedSince && reportsFinished(w, res.agent, capture(w)) ? pruneAfterWait(w, res, false) : res;
 }
 
@@ -610,7 +611,7 @@ export function sendCmd(sel, text, opts) {
   if (r.code === 0 || r.code === 124) recordGate(w, null);
   const handle = SEND_EXITS[r.code];
   const res = handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 };
-  report(w, r.code === 0 ? pruneAfterSend(w, res, window.start) : res, window.start, opts);
+  report(w, r.code === 0 ? pruneIfTurnEndedSinceSend(w, res, window.start) : res, window.start, opts);
 }
 
 // ---------- approve / deny ----------
@@ -908,7 +909,6 @@ function schedulePrune(w, log, checked) {
   return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
 }
 
-/** Where a removed worker's last output goes, so it can still be read. */
 function finalLog(w) {
   const dir = path.join(path.dirname(STATE), "handoffs");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
