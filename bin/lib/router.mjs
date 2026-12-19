@@ -59,7 +59,7 @@ export function poolOf(harness, model) {
 }
 
 /** Mark keys that block a candidate: the whole harness, and its pool when it has one. */
-function markKeys(harness, model) {
+export function markKeys(harness, model) {
   const pool = poolOf(harness, model);
   return pool ? [harness, `${harness}:${pool}`] : [harness];
 }
@@ -300,21 +300,27 @@ let quotaCache;
 export function toktopQuota(now = Date.now()) {
   if (quotaCache) return quotaCache;
   const setting = process.env.FLEET_ROUTE_TOKTOP || "";
-  if (QUOTA.source !== "toktop" || setting === "off") return (quotaCache = { ok: false, why: "off", rows: [] });
+  if (QUOTA.source !== "toktop" || setting === "off") return (quotaCache = { ok: false, why: "off", rows: [], disabled: new Set() });
   const bin = setting && setting !== "offline" ? setting : "toktop";
   const args = ["quota", "--json", ...(setting === "offline" ? ["--offline"] : [])];
   const r = spawnSync(bin, args, { encoding: "utf8", timeout: 60e3, stdio: ["ignore", "pipe", "pipe"] });
-  if (r.error?.code === "ENOENT") return (quotaCache = { ok: false, why: "toktop not installed", rows: [] });
-  if (r.error || r.status !== 0) return (quotaCache = { ok: false, why: "toktop quota failed", rows: [] });
+  if (r.error?.code === "ENOENT") return (quotaCache = { ok: false, why: "toktop not installed", rows: [], disabled: new Set() });
+  if (r.error || r.status !== 0) return (quotaCache = { ok: false, why: "toktop quota failed", rows: [], disabled: new Set() });
   let report;
   try {
     report = JSON.parse(r.stdout);
   } catch {
-    return (quotaCache = { ok: false, why: "toktop quota printed no JSON", rows: [] });
+    return (quotaCache = { ok: false, why: "toktop quota printed no JSON", rows: [], disabled: new Set() });
   }
   const maxAge = QUOTA.max_age_minutes * 60e3;
+  const disabled = new Set();
+  for (const q of report.quotas || []) {
+    if (!q?.disabled) continue;
+    const key = quotaKey(q);
+    if (key && q.window) disabled.add(`${key}:${q.window}`);
+  }
   const rows = (report.quotas || []).flatMap((q) => parseQuotaRow(q, now, maxAge));
-  return (quotaCache = { ok: true, why: null, rows });
+  return (quotaCache = { ok: true, why: null, rows, disabled });
 }
 
 export const windowName = (w) => ({ five_hour: "5h", weekly: "weekly" })[w] || w;
@@ -613,17 +619,17 @@ function balance(allowed, status) {
   return { pick: winner.c, balanced };
 }
 
-export function choose(target, skip, source) {
+export function choose(target, skip, source, { withUsage = true } = {}) {
   const bad = disallowed();
   if (bad.length) die(`fleet-models.json uses models outside "allowed": ${bad.join(", ")}`);
   const [role, def] = roleFor(target);
-  const status = harnessStatus(source);
+  const status = harnessStatus(source, { withUsage });
   const checked = def.candidates.map((c) => ({ c, skipped: skipReason(c, status, skip) }));
   const allowed = checked.filter((x) => !x.skipped).map((x) => x.c);
   const { pick: c, balanced } = allowed.length ? balance(allowed, status) : {};
   const ahead = c ? checked.slice(0, def.candidates.indexOf(c)) : checked;
   const tried = ahead.filter((x) => x.skipped).map((x) => ({ ...x.c, skipped: x.skipped }));
-  if (!c) return { role, choice: null, tried };
+  if (!c) return { role, choice: null, tried, status };
   const pool = poolOf(c.harness, c.model);
   const s = status[c.harness];
   const pickInfo = candidateQuota(c, status);
@@ -635,7 +641,7 @@ export function choose(target, skip, source) {
     ...(warnings.length ? { warnings } : {}),
     ...(balanced ? { balanced } : {}),
   };
-  return { role, choice, tried };
+  return { role, choice, tried, status };
 }
 
 export const splitList = (s) => String(s || "").split(",").filter(Boolean);

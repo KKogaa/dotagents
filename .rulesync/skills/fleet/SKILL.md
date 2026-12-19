@@ -181,6 +181,7 @@ Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 
 | Role | Agents | First choice | Then |
 |---|---|---|---|
+| `orchestrator` | foreman orchestrator | agy `gemini-helium-high` | Claude Code `sonnet` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `plan` | product-owner, tech-lead, planner | agy `gemini-helium-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `review` | reviewer | agy `gemini-helium-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `implement` | developer | agy `gemini-helium-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |

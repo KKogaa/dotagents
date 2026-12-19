@@ -36,15 +36,17 @@
 //       (--project picks the board when the repo has none or several linked), skipping in-flight
 //       and parked items, else `idle` "backlog empty". Reports in-flight items as merged, failed
 //       or gated (from their PRs and the `wait` classification of their workers). First checks
-//       the quota of `foreman.quota.harness`: `pause_until` the reset once a window grew
-//       `slice_pct` since foreman first saw it (in-flight items reserved) or reached
-//       `ceiling_pct` (in-flight items, or the harness's live workers if more, reserved), or for
-//       `cycle_interval_seconds` without a reading. Gives each parked item of a KKogaa repo the
-//       `needs-decision` label and one comment with its attempts and PRs, and lists it under
-//       `unpark` once the label is removed; a failed label or comment is added to `reason`.
-//       Stateless: only policy_state is kept. Unknown
-//       version, a board, gh or worker status failure or `ceiling_pct` not below
-//       `quota.block_at_used_pct`: non-zero, no stdout.
+//       the quota of each candidate in `foreman.quota.role` (or legacy `foreman.quota.harness`),
+//       failing over to the next eligible harness/pool when one hits `slice_pct`, `ceiling_pct`
+//       (per-key `limits.<harness|harness:pool>` overrides supported), a toktop block, an active
+//       mark, or lacks a reading; emits optional `harness`, `model`, and `effort` on `dispatch`
+//       and `idle`. Returns `pause_until` the soonest reset across installed, signed-in candidates
+//       only when none is eligible (or for `cycle_interval_seconds` without a known reset). Gives
+//       each parked item of a KKogaa repo the `needs-decision` label and one comment with its
+//       attempts and PRs, and lists it under `unpark` once the label is removed; a failed label or
+//       comment is added to `reason`. Stateless: only policy_state is kept. Unknown version, a
+//       board, gh or worker status failure or a `ceiling_pct` not below that key's
+//       `block_at_used_pct`: non-zero, no stdout.
 //   fleet-route permissions [--json]
 //       Permission settings per harness (modes and counts only, never values).
 //   fleet-route roles

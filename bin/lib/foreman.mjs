@@ -8,7 +8,8 @@ import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, PERSONAL_OWNER } from "./git.mjs";
 import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
 import {
-  QUOTA, WINDOW_SECONDS, liveWorkerCounts, quotaFor, toktopQuota, windowName,
+  KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, liveWorkerCounts,
+  markActive, markKeys, poolOf, quotaFor, toktopQuota, windowName,
 } from "./router.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
 
@@ -25,31 +26,103 @@ const ITEM_RE = /^([^/\s#]+\/[^/\s#]+)#(\d+)$/;
 const PARK_LABEL = "needs-decision";
 const PARK_MARKER = "<!-- foreman-parked -->";
 
-function foremanPreCheck(input, outcomes) {
-  const { harness, slice_pct, ceiling_pct, cycle_interval_seconds } = FOREMAN.quota || {};
-  if (!(slice_pct > 0 && cycle_interval_seconds > 0)) {
-    die("config error: foreman.quota needs a positive slice_pct and cycle_interval_seconds");
+function candidateKey(c) {
+  const pool = c.model ? poolOf(c.harness, c.model) : null;
+  return pool ? `${c.harness}:${pool}` : c.harness;
+}
+
+function resolveForemanConfig(quotaCfg) {
+  if (!quotaCfg.role) {
+    if (!quotaCfg.harness) die("config error: foreman.quota needs a role or harness");
+    return { legacyMode: true, legacyHarness: quotaCfg.harness, candidates: [{ harness: quotaCfg.harness, model: null, effort: null }] };
   }
-  if (!(ceiling_pct < QUOTA.block_at_used_pct)) {
-    die(`config error: foreman.quota.ceiling_pct (${ceiling_pct}) must be below quota.block_at_used_pct (${QUOTA.block_at_used_pct})`);
+  const roleDef = CONFIG.roles?.[quotaCfg.role];
+  if (!roleDef || !Array.isArray(roleDef.candidates) || !roleDef.candidates.length) {
+    die(`config error: foreman.quota.role "${quotaCfg.role}" has no candidates`);
   }
-  const now = Date.now();
-  const retryAt = now + cycle_interval_seconds * 1000;
-  const pause = (until, reason) => ({ action: "pause_until", until: new Date(until).toISOString(), reason });
-  const live = liveWorkerCounts(readState(), SOURCE);
-  const { rows } = quotaFor(harness, 1);
-  const unread = Object.keys(WINDOW_SECONDS).filter((w) => !rows.some((q) => q.window === w && q.used_pct !== null));
+  return { legacyMode: false, legacyHarness: null, candidates: roleDef.candidates };
+}
+
+function limitsFor(quotaCfg, key) {
+  const harness = key.split(":")[0];
+  const override = { ...quotaCfg.limits?.[harness], ...quotaCfg.limits?.[key] };
+  return {
+    slice_pct: override.slice_pct ?? quotaCfg.slice_pct,
+    ceiling_pct: override.ceiling_pct ?? quotaCfg.ceiling_pct,
+    cycle_interval_seconds: quotaCfg.cycle_interval_seconds,
+  };
+}
+
+function validateForemanLimits(quotaCfg, keys) {
+  for (const key of keys) {
+    const lim = limitsFor(quotaCfg, key);
+    if (!(lim.slice_pct > 0 && lim.cycle_interval_seconds > 0)) {
+      die("config error: foreman.quota needs a positive slice_pct and cycle_interval_seconds");
+    }
+    const blockAt = blockAtFor(key);
+    if (!(lim.ceiling_pct < blockAt)) {
+      die(`config error: foreman.quota.ceiling_pct (${lim.ceiling_pct}) for ${key} must be below block_at_used_pct (${blockAt})`);
+    }
+  }
+}
+
+function priorQuotaMap(rawQuota, legacyHarness) {
+  if (!rawQuota || typeof rawQuota !== "object") return {};
+  const isFlat = Object.values(rawQuota).some((v) => v && typeof v === "object" && typeof v.baseline_pct === "number");
+  if (!isFlat) return rawQuota;
+  return legacyHarness ? { [legacyHarness]: rawQuota } : {};
+}
+
+function itemKey(item, input) {
+  const orch = input.orchestrators.find((o) => o.item === item && o.harness);
+  if (orch) {
+    const harness = KIND_HARNESS[orch.harness] || orch.harness;
+    return candidateKey({ harness, model: orch.model || null });
+  }
+  const assigned = input.policy_state?.assignments?.[item];
+  if (assigned?.harness) {
+    const harness = KIND_HARNESS[assigned.harness] || assigned.harness;
+    return assigned.pool ? `${harness}:${assigned.pool}` : candidateKey({ harness, model: assigned.model || null });
+  }
+  return null;
+}
+
+function inFlightCounts(input, outcomes) {
+  const finished = new Set(outcomes.filter((o) => o.result !== "gated").map((o) => o.item));
+  const byKey = {};
+  let unknown = 0;
+  for (const item of input.in_flight) {
+    if (finished.has(item)) continue;
+    const key = itemKey(item, input);
+    if (key) byKey[key] = (byKey[key] || 0) + 1;
+    else unknown += 1;
+  }
+  return { byKey, unknown };
+}
+
+function expectedWindowsFor(key, rows, disabled) {
+  const knownKeys = Object.keys(WINDOW_SECONDS);
+  if (rows.length && rows.every((q) => !knownKeys.includes(q.window))) {
+    return [...new Set(rows.map((q) => q.window))];
+  }
+  return knownKeys.filter((w) => !disabled.has(`${key}:${w}`));
+}
+
+function evaluateKey(key, { quotaCfg, live, counts, prior, now, retryAt, disabled }) {
+  const lim = limitsFor(quotaCfg, key);
+  const { rows } = quotaFor(key, 1);
+  const expected = expectedWindowsFor(key, rows, disabled);
+  const unread = expected.filter((w) => !rows.some((q) => q.window === w && q.used_pct !== null));
   if (unread.length || !rows.length) {
     const why = toktopQuota().why || (unread.length ? `no ${unread.map(windowName).join(" or ")} reading` : "no reading");
-    return { pause: pause(retryAt, `quota unknown for ${harness} (${why})`) };
+    return { state: "unknown", readyAt: retryAt, why, short: `quota unknown (${why})`, windows: prior[key] ?? null };
   }
-  const finished = new Set(outcomes.filter((o) => o.result !== "gated").map((o) => o.item));
-  const running = input.in_flight.filter((i) => !finished.has(i)).length;
+  const running = (counts.byKey[key] || 0) + counts.unknown;
   const reserved = running * QUOTA.reserve_pct_per_worker;
-  const busy = Math.max(live[harness] || 0, running) * QUOTA.reserve_pct_per_worker;
+  const busy = Math.max(live[key] || 0, running) * QUOTA.reserve_pct_per_worker;
   const windows = Object.fromEntries(rows.filter((q) => q.used_pct !== null).map((q) => {
     const name = windowName(q.window);
-    const last = input.policy_state?.quota?.[name];
+    const last = prior[key]?.[name];
     const sameWindow = last && !(Date.parse(last.resets_at) <= now) && q.used_pct >= last.baseline_pct;
     const baseline = sameWindow ? last.baseline_pct : q.used_pct;
     return [name, { resets_at: q.resets_at ?? (sameWindow ? last.resets_at : null), baseline_pct: baseline,
@@ -57,14 +130,136 @@ function foremanPreCheck(input, outcomes) {
   }));
   const over = Object.entries(windows).flatMap(([name, w]) => {
     const until = Date.parse(w.resets_at) || retryAt;
-    if (w.used_pct + busy >= ceiling_pct) {
-      return [{ until, reason: `quota ceiling reached (${name}: ${Math.round(w.used_pct + busy)}/${ceiling_pct})` }];
+    if (w.used_pct + busy >= lim.ceiling_pct) {
+      return [{ until, reason: `quota ceiling reached (${name}: ${Math.round(w.used_pct + busy)}/${lim.ceiling_pct})`,
+        short: `${name} ${Math.round(w.used_pct + busy)}/${lim.ceiling_pct}` }];
     }
     const spent = w.spent_pct + reserved;
-    return spent >= slice_pct ? [{ until, reason: `quota slice reached (${name}: +${Math.round(spent)}/${slice_pct})` }] : [];
+    if (spent >= lim.slice_pct) {
+      return [{ until, reason: `quota slice reached (${name}: +${Math.round(spent)}/${lim.slice_pct})`,
+        short: `${name} +${Math.round(spent)}/${lim.slice_pct}` }];
+    }
+    return [];
   });
-  if (!over.length) return { windows };
-  return { windows, pause: pause(Math.max(...over.map((o) => o.until)), over.map((o) => o.reason).join("; ")) };
+  if (!over.length) return { state: "ok", windows };
+  return {
+    state: "over",
+    readyAt: Math.max(...over.map((o) => o.until)),
+    why: over.map((o) => o.reason).join("; "),
+    short: over.map((o) => o.short).join(", "),
+    windows,
+  };
+}
+
+function candidateReadyAt(c, evals, status, marks, retryAt, now) {
+  const hs = status[c.harness];
+  if (!hs?.installed || !hs?.authorized) return null;
+  const blockers = [];
+  const k = candidateKey(c);
+  const ev = evals[k];
+  if (ev?.state === "over") blockers.push(ev.readyAt);
+  if (ev?.state === "unknown") blockers.push(retryAt);
+  const blockAt = blockAtFor(k);
+  const pool = poolOf(c.harness, c.model);
+  const rows = pool ? (hs.pools?.[pool]?.quota || []) : (hs.quota || []);
+  for (const q of rows) {
+    if (typeof q.used_pct === "number" && q.used_pct >= blockAt) {
+      blockers.push(Date.parse(q.resets_at) || retryAt);
+    }
+  }
+  for (const mk of markKeys(c.harness, c.model)) {
+    const m = marks[mk];
+    if (!markActive(m, now)) continue;
+    if (m.until === null) return null;
+    blockers.push(Date.parse(m.until));
+  }
+  if (hs.max_concurrent !== null && hs.live_workers >= hs.max_concurrent) {
+    blockers.push(retryAt);
+  }
+  return blockers.length ? Math.max(...blockers) : null;
+}
+
+function skipSummary(tried, evals) {
+  const seen = new Set();
+  const parts = [];
+  for (const t of tried) {
+    const k = candidateKey(t);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const ev = evals[k];
+    const why = t.skipped === "skipped" && ev?.short ? ev.short : t.skipped;
+    parts.push(`${k}: ${why}`);
+  }
+  return parts;
+}
+
+function pauseSummary(candidates, evals, status) {
+  const seen = new Set();
+  const parts = [];
+  for (const c of candidates) {
+    const k = candidateKey(c);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const hs = status[c.harness];
+    const pool = poolOf(c.harness, c.model);
+    const ev = evals[k];
+    let why = ev?.short;
+    if (!hs?.installed) why = "not installed";
+    else if (!hs?.authorized) why = "not signed in";
+    else if (!why || ev?.state === "ok") {
+      why = pool && hs.pools?.[pool] && !hs.pools[pool].available
+        ? hs.pools[pool].reasons.join("; ")
+        : (hs.reasons || []).join("; ") || "unavailable";
+    }
+    parts.push(`${k} (${why})`);
+  }
+  return parts.join("; ");
+}
+
+function formatDispatchTag(choice, tried, evals) {
+  const model = `${choice.harness} ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
+  const notes = [];
+  const skipped = skipSummary(tried, evals);
+  if (skipped.length) notes.push(`skipped ${skipped.join(", ")}`);
+  if (choice.balanced?.from?.harness) notes.push(`balanced from ${choice.balanced.from.harness}`);
+  return `[${model}${notes.length ? `; ${notes.join("; ")}` : ""}]`;
+}
+
+function foremanPreCheck(input, outcomes) {
+  const quotaCfg = FOREMAN.quota || {};
+  const { legacyMode, legacyHarness, candidates } = resolveForemanConfig(quotaCfg);
+  const keys = [...new Set(candidates.map(candidateKey))];
+  validateForemanLimits(quotaCfg, keys);
+  const now = Date.now();
+  const retryAt = now + quotaCfg.cycle_interval_seconds * 1000;
+  const pause = (until, reason) => ({ action: "pause_until", until: new Date(until).toISOString(), reason });
+  const state = readState();
+  const live = liveWorkerCounts(state, SOURCE);
+  const counts = inFlightCounts(input, outcomes);
+  const disabled = toktopQuota().disabled || new Set();
+  const prior = priorQuotaMap(input.policy_state?.quota, legacyHarness || "claude-code");
+  const evals = Object.fromEntries(keys.map((k) => [k, evaluateKey(k, { quotaCfg, live, counts, prior, now, retryAt, disabled })]));
+  if (legacyMode) {
+    const k = keys[0];
+    const ev = evals[k];
+    if (ev.state === "unknown") return { pause: pause(retryAt, `quota unknown for ${k} (${ev.why})`) };
+    if (ev.state === "over") return { windows: ev.windows, pause: pause(ev.readyAt, ev.why) };
+    return { windows: ev.windows };
+  }
+  const nextQuota = { ...prior };
+  for (const k of keys) {
+    if (evals[k].windows) nextQuota[k] = evals[k].windows;
+  }
+  const foremanSkip = new Set(keys.filter((k) => evals[k].state === "over" || evals[k].state === "unknown"));
+  const { choice, tried, status } = choose(quotaCfg.role, foremanSkip, SOURCE, { withUsage: false });
+  if (!choice) {
+    const marks = state.marks || {};
+    const readyAts = candidates.map((c) => candidateReadyAt(c, evals, status, marks, retryAt, now)).filter((t) => t !== null);
+    const until = readyAts.length ? Math.min(...readyAts) : retryAt;
+    return { windows: nextQuota, pause: pause(until, `all harnesses unavailable: ${pauseSummary(candidates, evals, status)}`) };
+  }
+  const spec = { harness: choice.harness, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) };
+  return { windows: nextQuota, choice, spec, tag: formatDispatchTag(choice, tried, evals) };
 }
 
 function readForemanInput() {
@@ -312,10 +507,22 @@ export function foremanCycle(opts) {
   const park = foremanParked(input, { gh, outcomes, dispatchedAt });
   const decision = quota.pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project });
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
-  if (decision.action === "dispatch") started[decision.item] = new Date().toISOString();
-  console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, reason: [decision.reason, ...park.errors].join("; "),
+  const priorAssignments = input.policy_state?.assignments || {};
+  const assignments = Object.fromEntries(input.in_flight.filter((i) => priorAssignments[i]).map((i) => [i, priorAssignments[i]]));
+  if (decision.action === "dispatch") {
+    started[decision.item] = new Date().toISOString();
+    if (quota.choice) {
+      const pool = poolOf(quota.choice.harness, quota.choice.model);
+      assignments[decision.item] = { harness: quota.choice.harness, model: quota.choice.model, ...(pool ? { pool } : {}) };
+    }
+  }
+  const hasAssignments = Object.keys(assignments).length > 0 || input.policy_state?.assignments !== undefined;
+  const specFields = !quota.pause && quota.spec ? quota.spec : {};
+  const reasonParts = [decision.action === "dispatch" && quota.tag ? `${decision.reason} ${quota.tag}` : decision.reason, ...park.errors];
+  console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: reasonParts.join("; "),
     ...(outcomes.length ? { outcomes } : {}), ...(park.unpark.length ? { unpark: park.unpark } : {}),
-    policy_state: { ...input.policy_state, started, ...park.state, ...(quota.windows ? { quota: quota.windows } : {}) } }));
+    policy_state: { ...input.policy_state, started, ...(hasAssignments ? { assignments } : {}), ...park.state,
+      ...(quota.windows ? { quota: quota.windows } : {}) } }));
 }
 
 // ---------- permissions ----------
