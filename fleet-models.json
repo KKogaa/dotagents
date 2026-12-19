@@ -26,7 +26,15 @@
     "pr_list_limit": 200,
     "sources": ["board", "ci-main", "code-scanning"],
     "signals": { "min_severity": "error", "run_list_limit": 100 },
-    "quota": { "harness": "claude-code", "slice_pct": 30, "ceiling_pct": 60, "cycle_interval_seconds": 600 }
+    "quota": {
+      "role": "orchestrator",
+      "slice_pct": 30,
+      "ceiling_pct": 60,
+      "cycle_interval_seconds": 600,
+      "limits": {
+        "agy": { "ceiling_pct": 85 }
+      }
+    }
   },
   "workmux": {
     "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), how many times it retries an unreadable status (`status_read_max_retries`), and how it reads workers' terminal output (`workmux capture`): `quota_lines`, `quota_patterns` and `rate_limit_patterns` distinguish quota errors (window/plan/credit exhaustion) from transient request-rate errors (429, concurrency, rate limit reached for requests); `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read. `subagent_wait` covers a worker that shows done while a subagent it started still runs: when the last sentence of those lines matches `patterns`, wait keeps waiting, since the harness wakes the worker with the result, and sends `prompt` once if the turn is still like that after `grace_seconds`.",
@@ -147,6 +155,17 @@
     }
   },
   "roles": {
+    "orchestrator": {
+      "description": "Foreman supervisor orchestrator (codemaxxing): fails over by quota.",
+      "agents": [],
+      "candidates": [
+        { "harness": "agy", "model": "gemini-helium-high" },
+        { "harness": "claude-code", "model": "sonnet", "effort": "high" },
+        { "harness": "agy", "model": "claude-opus-5-5-high" },
+        { "harness": "copilot", "model": "auto", "balance": false },
+        { "harness": "opencode", "model": "zai-coding-plan/glm-5.4", "balance": false }
+      ]
+    },
     "plan": {
       "description": "Planning, architecture and discovery: product-owner, tech-lead, planner.",
       "agents": ["product-owner", "tech-lead", "planner"],

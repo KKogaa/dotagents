@@ -2912,7 +2912,10 @@ test("foreman-cycle dispatches the top Ready/Todo story by priority then size, s
   assert.equal(r.code, 0, r.err);
   assert.equal(r.answer.action, "dispatch");
   assert.equal(r.answer.item, "KKogaa/proj#3");
-  assert.equal(r.answer.reason, "board: P0 S #3");
+  assert.match(r.answer.reason, /^board: P0 S #3 \[claude-code sonnet\/high; skipped agy:gemini:/);
+  assert.equal(r.answer.harness, "claude-code");
+  assert.equal(r.answer.model, "sonnet");
+  assert.equal(r.answer.effort, "high");
   assert.equal(r.answer.outcomes, undefined);
   assert.ok(Date.parse(r.answer.policy_state.started["KKogaa/proj#3"]));
   const { prompt } = r.answer;
@@ -2933,7 +2936,9 @@ test("foreman-cycle is idle with 'backlog empty' when nothing is eligible", () =
   const r = foreman("idle", { items: [story(7), story(8, { labels: ["epic"] })] });
   assert.equal(r.code, 0, r.err);
   const { policy_state, ...answer } = r.answer;
-  assert.deepEqual(answer, { v: 1, action: "idle", reason: "backlog empty" });
+  assert.deepEqual(answer, {
+    v: 1, action: "idle", reason: "backlog empty", harness: "claude-code", model: "sonnet", effort: "high",
+  });
   assert.deepEqual(policy_state.started, {});
 });
 
@@ -3054,13 +3059,16 @@ test("cleanup --self prints no dry run footer while it schedules the removal", (
   assert.doesNotMatch(r.out, /dry run/);
 });
 
+const legacyQuotaConfig = (m) => {
+  m.foreman.quota = { harness: "claude-code", slice_pct: 30, ceiling_pct: 60, cycle_interval_seconds: 600 };
+};
 const resets = iso(3600e3);
 const baseline = (pct, resetsAt = resets) => ({ quota: {
   "5h": { resets_at: resetsAt, baseline_pct: pct }, weekly: { resets_at: resetsAt, baseline_pct: pct },
 } });
-const quotaRun = (fiveHour, weekly, { state = {}, inFlight = [], ...opts } = {}) => {
+const quotaRun = (fiveHour, weekly, { state = {}, inFlight = [], config = legacyQuotaConfig, ...opts } = {}) => {
   const r = foreman("dispatch", {
-    items: [story(3)], toktop: claudeQuota(fiveHour, weekly, { resets_at: resets }),
+    items: [story(3)], toktop: claudeQuota(fiveHour, weekly, { resets_at: resets }), config,
     input: { orchestrators: [], in_flight: inFlight, policy_state: state }, ...opts,
   });
   assert.equal(r.code, 0, r.err);
@@ -3097,7 +3105,7 @@ test("foreman-cycle reserves quota for each in-flight worker", () => {
   const gh = { prs: [] };
   const running = inFlight.map((item) => ({ window: item, item, state: "running" }));
   const r = foreman("dispatch", {
-    gh, items: [story(3)], toktop: claudeQuota(32, 10, { resets_at: resets }),
+    gh, items: [story(3)], toktop: claudeQuota(32, 10, { resets_at: resets }), config: legacyQuotaConfig,
     input: { orchestrators: running, in_flight: inFlight, policy_state: baseline(10) },
   });
   assert.equal(r.answer.reason, "quota slice reached (5h: +32/30)");
@@ -3120,7 +3128,10 @@ test("foreman-cycle fails closed without a quota reading and keeps the baseline"
 });
 
 test("foreman-cycle exits non-zero when its ceiling is not below the block", () => {
-  const r = foreman("dispatch", { items: [story(3)], config: (m) => { m.foreman.quota.ceiling_pct = 80; } });
+  const r = foreman("dispatch", {
+    items: [story(3)],
+    config: (m) => { legacyQuotaConfig(m); m.foreman.quota.ceiling_pct = 80; },
+  });
   assert.notEqual(r.code, 0);
   assert.equal(r.out, "");
   assert.match(r.err, /config error: foreman\.quota\.ceiling_pct \(80\)/);
@@ -3139,7 +3150,7 @@ test("foreman-cycle counts other live workers against the ceiling but not agains
 test("foreman-cycle reserves nothing for an item that has finished", () => {
   const r = foreman("outcomes", {
     gh: { prs: [loopPr(9, "MERGED")] }, items: [story(3)], toktop: claudeQuota(10, 56, { resets_at: resets }),
-    input: { orchestrators: [], policy_state: baseline(10) },
+    config: legacyQuotaConfig, input: { orchestrators: [], policy_state: baseline(10) },
   });
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.answer.outcomes.map((o) => o.result), ["merged"]);
@@ -3267,7 +3278,7 @@ const writes = (t) => t.ghCalls().filter(({ args }) => ["create", "edit", "comme
 test("foreman-cycle turns a red default branch into one ci:<workflow> bug fix with the run link", () => {
   const { answer, t } = signalRun({ gh: { runList: RED, alerts: ALERTS } });
   assert.equal(answer.item, "ci:Run tests");
-  assert.equal(answer.reason, "ci-main: Run tests failure");
+  assert.match(answer.reason, /^ci-main: Run tests failure \[claude-code sonnet\/high; skipped agy:gemini:/);
   for (const part of ["Bug fix", RED[0].url, "spawn developer fix/ci-run-tests-t", "never create issues"]) {
     assert.ok(answer.prompt.includes(part), part);
   }
@@ -3296,7 +3307,7 @@ test("foreman-cycle never has two fixes of one workflow in flight, and skips a p
 test("foreman-cycle dispatches the worst alert at or above min_severity, with rule and location", () => {
   const { answer } = signalRun({ gh: { alerts: ALERTS } });
   assert.equal(answer.item, "alert:5");
-  assert.equal(answer.reason, "code-scanning: error #5 js/rule-5");
+  assert.match(answer.reason, /^code-scanning: error #5 js\/rule-5 \[claude-code sonnet\/high; skipped agy:gemini:/);
   for (const part of ["js/rule-5", "src/a.js:5", "fix/alert-5-t"]) assert.ok(answer.prompt.includes(part), part);
   assert.equal(signalRun({ gh: { alerts: [scanAlert(4, "warning")] } }).answer.action, "idle");
   const high = scanAlert(4, "warning", { security_severity_level: "high" });
@@ -3346,4 +3357,185 @@ test("foreman-cycle treats a repo without code scanning as clean and fails on ot
     assert.notEqual(r.code, 0);
     assert.equal(r.out, "");
   }
+});
+
+const agyQuota = (group, fiveHour, weekly, extra = {}) => [
+  quota("agy", group, "five_hour", fiveHour, extra),
+  quota("agy", group, "weekly", weekly, extra),
+];
+
+const opencodeQuota = (fiveHour, weekly, extra = {}) => [
+  quota("opencode", "all", "five_hour", fiveHour, { resets_at: null, ...extra }),
+  quota("opencode", "all", "weekly", weekly, extra),
+];
+
+test("foreman-cycle selects from roles.orchestrator and rejects disallowed models", () => {
+  const toktop = [
+    ...agyQuota("Gemini Models", 10, 20, { resets_at: resets }),
+    ...claudeQuota(5, 10, { resets_at: resets }),
+    ...opencodeQuota(0, 0, { resets_at: resets }),
+  ];
+  const r = foreman("dispatch", { items: [story(3)], toktop });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.action, "dispatch");
+  assert.equal(r.answer.harness, "agy");
+  assert.equal(r.answer.model, "gemini-helium-high");
+  assert.equal(r.answer.effort, undefined);
+  assert.equal(r.answer.reason, "board: P1 M #3 [agy gemini-helium-high]");
+
+  const bad = foreman("dispatch", {
+    items: [story(3)], toktop,
+    config: (m) => { m.roles.orchestrator.candidates[0].model = "gemini-disallowed-1"; },
+  });
+  assert.notEqual(bad.code, 0);
+  assert.equal(bad.out, "");
+  assert.match(bad.err, /outside "allowed"/);
+});
+
+test("foreman-cycle fails over across harnesses and isolates agy pools", () => {
+  const geminiOver = [
+    ...agyQuota("Gemini Models", 10, 86, { resets_at: resets }),
+    ...claudeQuota(10, 61, { resets_at: resets }),
+    quota("agy", "Claude Models", "five_hour", 0, { disabled: true, resets_at: resets }),
+    quota("agy", "Claude Models", "weekly", 12, { resets_at: resets }),
+    ...opencodeQuota(0, 0, { resets_at: resets }),
+  ];
+  const toClaudePool = foreman("dispatch", {
+    items: [story(3)], toktop: geminiOver, input: { orchestrators: [], in_flight: [] },
+  });
+  assert.equal(toClaudePool.code, 0, toClaudePool.err);
+  assert.equal(toClaudePool.answer.harness, "agy");
+  assert.equal(toClaudePool.answer.model, "claude-opus-5-5-high");
+  assert.equal(toClaudePool.answer.effort, undefined);
+  assert.match(toClaudePool.answer.reason, /skipped agy:gemini: weekly 86\/85, claude-code: weekly 61\/60/);
+
+  const toOpencode = [
+    ...agyQuota("Gemini Models", 10, 86, { resets_at: resets }),
+    ...claudeQuota(10, 61, { resets_at: resets }),
+    quota("agy", "Claude Models", "five_hour", 0, { disabled: true, resets_at: resets }),
+    quota("agy", "Claude Models", "weekly", 86, { resets_at: resets }),
+    ...opencodeQuota(0, 5, { resets_at: resets }),
+  ];
+  const oc = foreman("dispatch", {
+    items: [story(3)], toktop: toOpencode, input: { orchestrators: [], in_flight: [] },
+  });
+  assert.equal(oc.code, 0, oc.err);
+  assert.equal(oc.answer.harness, "opencode");
+  assert.equal(oc.answer.model, "zai-coding-plan/glm-5.4");
+  assert.equal(oc.answer.effort, undefined);
+});
+
+test("foreman-cycle pauses until soonest key reset (latest blocker per key) and ignores signed-out copilot", () => {
+  const t1 = iso(1800e3);
+  const t2 = iso(3600e3);
+  const t3 = iso(7200e3);
+  const toktop = [
+    quota("agy", "Gemini Models", "five_hour", 86, { resets_at: t1 }),
+    quota("agy", "Gemini Models", "weekly", 86, { resets_at: t3 }),
+    quota("claude-code", "all", "five_hour", 61, { resets_at: t1 }),
+    quota("claude-code", "all", "weekly", 61, { resets_at: t2 }),
+    quota("agy", "Claude Models", "five_hour", 0, { disabled: true, resets_at: t1 }),
+    quota("agy", "Claude Models", "weekly", 86, { resets_at: t3 }),
+    quota("opencode", "all", "five_hour", 5, { resets_at: null }),
+    quota("opencode", "all", "weekly", 61, { resets_at: t3 }),
+  ];
+  const r = foreman("dispatch", { items: [story(3)], toktop });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.action, "pause_until");
+  assert.equal(r.answer.until, t2);
+  assert.equal(r.answer.harness, undefined);
+  assert.match(r.answer.reason, /^all harnesses unavailable:/);
+  assert.match(r.answer.reason, /claude-code \(/);
+  assert.match(r.answer.reason, /copilot \(not signed in\)/);
+  assert.match(r.answer.reason, /opencode \(/);
+});
+
+test("foreman-cycle validates per-key ceiling_pct against blockAtFor(key)", () => {
+  const toktop = [...agyQuota("Gemini Models", 10, 84, { resets_at: resets })];
+  const ok = foreman("dispatch", { items: [story(3)], toktop, input: { orchestrators: [], in_flight: [] } });
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.answer.action, "dispatch", JSON.stringify(ok.answer));
+  assert.equal(ok.answer.harness, "agy");
+
+  const badAgy = foreman("dispatch", {
+    items: [story(3)], toktop,
+    config: (m) => { m.foreman.quota.limits.agy.ceiling_pct = 95; },
+  });
+  assert.notEqual(badAgy.code, 0);
+  assert.equal(badAgy.out, "");
+  assert.match(badAgy.err, /ceiling_pct \(95\) for agy:gemini must be below block_at_used_pct \(95\)/);
+});
+
+test("foreman-cycle handles disabled windows, missing enabled windows, and copilot monthly rows", () => {
+  const copilotMonthly = [
+    quota("copilot", "all", "monthly", 20, { resets_at: resets }),
+  ];
+  const copilotRes = foreman("dispatch", {
+    items: [story(3)], toktop: copilotMonthly,
+    config: (m) => { m.roles.orchestrator.candidates = [{ harness: "copilot", model: "auto" }]; },
+  });
+  assert.equal(copilotRes.code, 0, copilotRes.err);
+  assert.equal(copilotRes.answer.action, "pause_until");
+  assert.match(copilotRes.answer.reason, /copilot \(not signed in\)/);
+
+  const claudeMissingWeekly = [quota("claude-code", "all", "five_hour", 5, { resets_at: resets })];
+  const missing = foreman("dispatch", {
+    items: [story(3)], toktop: claudeMissingWeekly,
+    config: (m) => { m.roles.orchestrator.candidates = [{ harness: "claude-code", model: "sonnet", effort: "high" }]; },
+  });
+  assert.equal(missing.code, 0, missing.err);
+  assert.equal(missing.answer.action, "pause_until");
+  assert.match(missing.answer.reason, /claude-code \(quota unknown \(no weekly reading\)\)/);
+});
+
+test("foreman-cycle reserves in-flight quota per harness and migrates flat baseline & assignments", () => {
+  const inFlight = ["KKogaa/proj#8", "KKogaa/proj#9"];
+  const toktop = [
+    ...agyQuota("Gemini Models", 10, 86, { resets_at: resets }),
+    ...claudeQuota(10, 52, { resets_at: resets }),
+    quota("agy", "Claude Models", "five_hour", 0, { disabled: true, resets_at: resets }),
+    quota("agy", "Claude Models", "weekly", 86, { resets_at: resets }),
+    ...opencodeQuota(0, 58, { resets_at: resets }),
+  ];
+  const r = foreman("dispatch", {
+    gh: { prs: [] }, items: [story(3)], toktop,
+    input: {
+      orchestrators: [
+        { window: "o8", item: "KKogaa/proj#8", state: "running", harness: "claude", model: "sonnet" },
+        { window: "o9", item: "KKogaa/proj#9", state: "running" },
+      ],
+      in_flight: inFlight,
+      policy_state: {
+        ...baseline(52),
+        assignments: { "KKogaa/proj#9": { harness: "claude-code", model: "sonnet" } },
+      },
+    },
+  });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.action, "dispatch");
+  assert.equal(r.answer.harness, "opencode");
+  assert.equal(r.answer.policy_state.quota["claude-code"].weekly.baseline_pct, 52);
+  assert.equal(r.answer.policy_state.quota["claude-code"].weekly.reserved_pct, 10);
+  assert.equal(r.answer.policy_state.quota.opencode.weekly.reserved_pct, 0);
+  assert.deepEqual(r.answer.policy_state.assignments["KKogaa/proj#3"], { harness: "opencode", model: "zai-coding-plan/glm-5.4" });
+  assert.deepEqual(r.answer.policy_state.assignments["KKogaa/proj#9"], { harness: "claude-code", model: "sonnet" });
+
+  const unknownToktop = [
+    ...agyQuota("Gemini Models", 10, 86, { resets_at: resets }),
+    ...claudeQuota(10, 56, { resets_at: resets }),
+    quota("agy", "Claude Models", "five_hour", 0, { disabled: true, resets_at: resets }),
+    quota("agy", "Claude Models", "weekly", 86, { resets_at: resets }),
+    ...opencodeQuota(0, 58, { resets_at: resets }),
+  ];
+  const unknownItem = foreman("dispatch", {
+    gh: { prs: [] }, items: [story(3)], toktop: unknownToktop,
+    input: {
+      orchestrators: [{ window: "o8", item: "KKogaa/proj#8", state: "running" }],
+      in_flight: ["KKogaa/proj#8"],
+      policy_state: {},
+    },
+  });
+  assert.equal(unknownItem.code, 0, unknownItem.err);
+  assert.equal(unknownItem.answer.action, "pause_until");
+  assert.equal(unknownItem.answer.policy_state.quota.opencode.weekly.reserved_pct, 5);
 });
