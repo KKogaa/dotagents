@@ -288,7 +288,7 @@ list:
 
 ```bash
 fleet-route roles                          # the table
-fleet-route pick developer --agent-cmd     # agy --dangerously-skip-permissions --model gemini-4-neon-medium (for workmux add -a)
+fleet-route pick developer --agent-cmd     # agy --dangerously-skip-permissions --model gemini-helium-medium (for workmux add -a)
 fleet-route usage                          # quota left (toktop) and tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors

@@ -331,7 +331,7 @@ test("--until needs an explicit zone and is stored in UTC", () => {
 test("pick --agent-cmd prints the harness CLI with the candidate's model and effort for workmux add -a", () => {
   const t = setup();
   assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd").out.trim(),
-    "agy --dangerously-skip-permissions --model gemini-4-neon-medium");
+    "agy --dangerously-skip-permissions --model gemini-helium-medium");
   assert.equal(t.run("pick", "developer", "--no-sync", "--agent-cmd", "--skip", "agy").out.trim(),
     "claude --autocompact 200k --model sonnet --effort medium");
   const json = JSON.parse(t.run("pick", "reviewer", "--no-sync", "--json", "--skip", "agy").out);
@@ -490,18 +490,18 @@ test("spawn starts a workmux worker on the picked harness from origin/develop, w
   git(repo, "update-ref", "refs/remotes/origin/develop", "HEAD");
   const r = t.runIn(repo, "spawn", "developer", "feat/7-login", "--prompt", "Implement story #7", "--no-sync");
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /proj:feat-7-login: developer on agy gemini-4-neon-medium/);
+  assert.match(r.out, /proj:feat-7-login: developer on agy gemini-helium-medium/);
   const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
   const arg = (f) => add.args[add.args.indexOf(f) + 1];
   assert.deepEqual([add.args[1], arg("--name"), arg("-a"), arg("--base")],
-    ["feat/7-login", "feat-7-login", "agy --dangerously-skip-permissions --model gemini-4-neon-medium", "origin/develop"]);
+    ["feat/7-login", "feat-7-login", "agy --dangerously-skip-permissions --model gemini-helium-medium", "origin/develop"]);
   assert.ok(add.args.includes("-b"));
   const prompt = fs.readFileSync(arg("-P"), "utf8");
   assert.match(prompt, /Act directly as the `developer` agent/);
   assert.match(prompt, /## Task\n\nImplement story #7/);
   const w = t.state().workers["proj:feat-7-login"];
   assert.deepEqual([w.harness, w.model, w.role, w.agent, w.repo, w.path],
-    ["agy", "gemini-4-neon-medium", "implement", "developer", fs.realpathSync(repo), path.join(fs.realpathSync(repo) + "__worktrees", "feat-7-login")]);
+    ["agy", "gemini-helium-medium", "implement", "developer", fs.realpathSync(repo), path.join(fs.realpathSync(repo) + "__worktrees", "feat-7-login")]);
 
   const pr = t.runIn(repo, "spawn", "reviewer", "--pr", "12", "--prompt", "Review PR #12", "--no-sync", "--skip", "agy", "--json");
   assert.equal(pr.code, 0, pr.err);
@@ -651,7 +651,7 @@ test("spawn passes supported workmux cost metadata and omits the label when unsu
   assert.equal(r.code, 0, r.err);
   const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--help") && !c.args.includes("--dry-run"));
   const metas = add.args.flatMap((arg, i) => arg === "--meta" ? [add.args[i + 1]] : []);
-  assert.deepEqual(metas, ["agent=developer", "harness=agy", "model=gemini-4-neon-medium"]);
+  assert.deepEqual(metas, ["agent=developer", "harness=agy", "model=gemini-helium-medium"]);
   assert.ok(!add.args.includes("--label"));
 });
 
@@ -798,7 +798,7 @@ test("spawn starts no Claude Code worker over an invalid ~/.claude.json", () => 
 });
 
 test("wait settles on done and waiting, and doesn't trust agy's done when its output asks the human", () => {
-  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet"), "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet"), "proj:a1": worker("a1", "agy", "gemini-helium-medium") };
   const done = setup({ agents: [agent("c1", "claude", "done")], captures: { "proj:c1": "All done." } }, { workers });
   assert.equal(done.run("wait", "c1", "--any").code, 0);
 
@@ -894,7 +894,7 @@ test("wait reports a Copilot question form as a question, not a permission dialo
 });
 
 test("wait reports agy's file access dialog as waiting, and not a pane that moved past it", () => {
-  const workers = { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
+  const workers = { "proj:a1": worker("a1", "agy", "gemini-helium-medium") };
   const dialog = [
     "● Read(/repo__worktrees/a1/.git)",
     "───────────────",
@@ -986,7 +986,7 @@ test("wait ignores a transient startup waiting status until the first turn start
 });
 
 test("wait is bounded and reports a usage limit with its own code", () => {
-  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet"), "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
+  const workers = { "proj:c1": worker("c1", "claude-code", "sonnet"), "proj:a1": worker("a1", "agy", "gemini-helium-medium") };
   const busy = setup({ agents: [agent("c1", "claude", "working")], captures: { "proj:c1": "thinking" } }, { workers });
   const started = Date.now();
   assert.equal(busy.run("wait", "c1", "--timeout", "2s", "--interval", "1s").code, 5);
@@ -1004,7 +1004,7 @@ test("wait is bounded and reports a usage limit with its own code", () => {
 });
 
 test("wait --first-turn passes once the worker is working, and fails when it never reports a status", () => {
-  const workers = { "proj:w1": worker("w1", "agy", "gemini-4-neon-medium") };
+  const workers = { "proj:w1": worker("w1", "agy", "gemini-helium-medium") };
   const ok = setup({ agents: [agent("w1", "agy", "working")], captures: { "proj:w1": "reading files" } }, { workers });
   const r = ok.run("wait", "w1", "--first-turn");
   assert.equal(r.code, 0, r.out + r.err);
@@ -1020,7 +1020,7 @@ test("wait --first-turn passes once the worker is working, and fails when it nev
 });
 
 test("send maps workmux send's outcome and applies the agy gate check", () => {
-  const workers = { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") };
+  const workers = { "proj:a1": worker("a1", "agy", "gemini-helium-medium") };
   const asks = setup({ agents: [agent("a1", "agy", "done")], captures: { "proj:a1": "Plan:\n1. x\nDo you approve this plan?" } }, { workers });
   const r = asks.run("send", "a1", "yes, push");
   assert.equal(r.code, 2);
@@ -1438,7 +1438,7 @@ test("handoff refuses a worker that is still working", () => {
 
 test("handoff from agy Gemini moves to agy Claude, using the model the worker was spawned with", () => {
   const t = setup({ agents: [agent("a1", "agy", "done")], captures: { "proj:a1": "stopped" } },
-    { workers: { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium") } });
+    { workers: { "proj:a1": worker("a1", "agy", "gemini-helium-medium") } });
   t.run("mark", "claude-code", "exhausted", "--for", "1d");
   const plan = JSON.parse(t.run("handoff", "a1", "--json").out);
   assert.deepEqual([plan.to.harness, plan.to.model], ["agy", "claude-opus-5-5-medium"]);
@@ -1484,7 +1484,7 @@ test("toktop quota on a harness without pools blocks the harness", () => {
 test("toktop quota past the threshold is picked but flagged", () => {
   const t = setup({}, { toktop: [quota("agy", "Gemini Models", "weekly", 75)] });
   const r = JSON.parse(t.run("pick", "developer", "--json", "--no-sync").out);
-  assert.equal(r.model, "gemini-4-neon-medium");
+  assert.equal(r.model, "gemini-helium-medium");
   assert.deepEqual(r.warnings.map((w) => w.split(",")[0]), ["toktop: weekly quota 75% used"]);
   assert.match(t.run("pick", "developer", "--no-sync").out, /note: toktop: weekly quota 75% used/);
 });
@@ -1496,12 +1496,12 @@ test("stale, failed, old or already-reset toktop readings are ignored", () => {
     quota("agy", "Gemini Models", "weekly", 100, { fetched_at: iso(-3 * 3600e3) }),
     quota("agy", "Gemini Models", "five_hour", 100, { resets_at: iso(-60e3) }),
   ] });
-  assert.equal(JSON.parse(t.run("pick", "plan", "--json", "--no-sync").out).model, "gemini-4-neon-high");
+  assert.equal(JSON.parse(t.run("pick", "plan", "--json", "--no-sync").out).model, "gemini-helium-high");
 });
 
 test("without toktop, routing falls back to marks and usage says why", () => {
   const t = setup();
-  assert.equal(JSON.parse(t.run("pick", "plan", "--json", "--no-sync").out).model, "gemini-4-neon-high");
+  assert.equal(JSON.parse(t.run("pick", "plan", "--json", "--no-sync").out).model, "gemini-helium-high");
   assert.match(t.run("usage").out, /quota left: not read \(off\)/);
 });
 
@@ -1572,7 +1572,7 @@ test("balancing moves past an over-pace preferred candidate and explains the pic
   assert.equal(r.balanced.to.model, "claude-opus-5-5-medium");
   assert.ok(Math.abs(r.balanced.to.projected_pct - (40 / 0.7)) < 0.5);
   assert.match(r.balanced.reason, /claude-code sonnet \(weekly 70% used, 70% gone, 1\.00x pace, proj 100%; soft 80%\) -> agy claude-opus-5-5-medium \(weekly 40% used, 70% gone, 0\.57x pace, proj 57%\)/);
-  assert.deepEqual(r.skipped.map((s) => s.model), ["gemini-4-neon-medium"]);
+  assert.deepEqual(r.skipped.map((s) => s.model), ["gemini-helium-medium"]);
   assert.match(t.run("pick", "developer", "--no-sync").out, /balanced: claude-code sonnet \(weekly 70% used, 70% gone, 1\.00x pace, proj 100%; soft 80%\)/);
   const usageOut = t.run("usage").out;
   assert.match(usageOut, /^claude-code: available, 0\/4 workers, 70% used, proj 100%$/m);
@@ -1661,7 +1661,7 @@ test("handoff says when it balanced, in text and --json, and records it on the n
   const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj"), { branch: "feat/a1" }));
   fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
   fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
-    marks: {}, workers: { "proj:a1": worker("a1", "agy", "gemini-4-neon-medium", { repo, path: repo, branch: "feat/a1" }) },
+    marks: {}, workers: { "proj:a1": worker("a1", "agy", "gemini-helium-medium", { repo, path: repo, branch: "feat/a1" }) },
   }));
   assert.match(t.run("handoff", "a1", "--no-sync").out, /^  balanced: claude-code sonnet \(weekly 70% used, 70% gone/m);
   const plan = JSON.parse(t.run("handoff", "a1", "--json", "--spawn", "--no-sync").out);
@@ -1800,7 +1800,7 @@ test("agy usage counts Claude models and groups them by pool", () => {
   const logs = path.join(t.home, ".gemini", "antigravity-cli", "brain", "c1", ".system_generated", "logs");
   fs.mkdirSync(logs, { recursive: true });
   const line = (model, out) => JSON.stringify({ type: "PLANNER_RESPONSE", created_at: iso(-60e3), model, input_tokens: 10, output_tokens: out });
-  fs.writeFileSync(path.join(logs, "transcript.jsonl"), [line("claude-opus-5-5-medium", 100), line("gemini-4-neon-high", 40)].join("\n"));
+  fs.writeFileSync(path.join(logs, "transcript.jsonl"), [line("claude-opus-5-5-medium", 100), line("gemini-helium-high", 40)].join("\n"));
   const w = JSON.parse(t.run("usage", "--json").out).agy.windows["5h"];
   assert.equal(w.output_tokens, 140);
   assert.deepEqual([w.by_pool.claude.output_tokens, w.by_pool.gemini.output_tokens], [100, 40]);
@@ -1828,7 +1828,7 @@ function workerRepo(t, name, branch, { commits = 1, dirty = false, untracked = f
   if (dirty) fs.writeFileSync(path.join(wt, "f0.txt"), "dirty\n");
   if (untracked) fs.writeFileSync(path.join(wt, "notes.txt"), "new work\n");
   const real = fs.realpathSync(wt);
-  return { headOid, w: worker(name, "agy", "gemini-4-neon-medium", { repo: real, path: real, branch, base, ...extra }) };
+  return { headOid, w: worker(name, "agy", "gemini-helium-medium", { repo: real, path: real, branch, base, ...extra }) };
 }
 
 test("cleanup dry-runs by default, uses the KKogaa token for personal repos, and --kill removes only safe workers", () => {
@@ -1935,8 +1935,8 @@ test("cleanup closes a non-personal open PR that passed review with no failed ch
 
 test("per-harness concurrency cap skips capped harnesses, exits 3 when none remain, and shows in usage", () => {
   const workers = {
-    "proj:a1": worker("a1", "agy", "gemini-4-neon-medium"),
-    "proj:a2": worker("a2", "agy", "gemini-4-neon-medium"),
+    "proj:a1": worker("a1", "agy", "gemini-helium-medium"),
+    "proj:a2": worker("a2", "agy", "gemini-helium-medium"),
     "proj:a3": worker("a3", "agy", "claude-opus-5-5-medium"),
     "proj:c1": worker("c1", "claude-code", "sonnet"),
     "proj:c2": worker("c2", "claude-code", "sonnet"),
@@ -1978,7 +1978,7 @@ test("per-harness concurrency cap skips capped harnesses, exits 3 when none rema
   }, { workers });
   const none = allCapped.run("pick", "developer", "--no-sync");
   assert.equal(none.code, 3);
-  assert.match(none.err, /agy gemini-4-neon-medium: at concurrency cap \(3\/3\)/);
+  assert.match(none.err, /agy gemini-helium-medium: at concurrency cap \(3\/3\)/);
   assert.match(none.err, /claude-code sonnet: at concurrency cap \(4\/4\)/);
   assert.match(none.err, /opencode zai-coding-plan\/glm-5\.4: at concurrency cap \(2\/2\)/);
 
