@@ -59,8 +59,8 @@ Then the **profile** and the **project config**:
   an "Applies to" line naming a folder prefix and a GitHub owner.
   Pick the one whose prefix contains the repo; in a worktree whose path no prefix
   matches (such as `<repo>__worktrees/`), pick by `origin`'s owner. If none
-  matches or the two disagree, ask. It sets the GitHub account (and the `GH_TOKEN`
-  prefix if `gh` needs another account), base branch, branch name and PR format.
+  matches or the two disagree, ask. It sets the GitHub account (scripts and the
+  runtime set the identity for it), base branch, branch name and PR format.
 - **Project config**: `.claude/fleet.md` in the repo and in each parent folder up to
   your home directory (a worker's worktree sits next to its repo, so this reaches the
   workspace folder). Read every one found, outermost first. It is fleet's
@@ -90,8 +90,7 @@ repo; add `--project owner/number` if there are several, `--json` for parsing):
 ~/.aiglobal/bin/board status
 ```
 
-If several `gh` accounts are logged in, prefix commands with
-`GH_TOKEN=$(gh auth token -u <login>)` for the account that owns the repo. If the
+Scripts and the runtime set the GitHub identity for the repo owner. If the
 board needs the `project` scope, ask the human to run
 `gh auth refresh -h github.com -s project` themselves. If there's no Project, work
 from the issue alone and skip the card moves.
@@ -397,7 +396,6 @@ changes small, root-cause focused, and backed by behavioral tests.
     # Resolve each fixed thread
     gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}' -f id=<thread-id>
     ```
-    Prefix with `GH_TOKEN=$(gh auth token -u KKogaa)` in personal projects.
 - **Move to Done**: the task is complete when the full local checks pass, their
   evidence is in the PR body, the review passes (**Ready to merge**) and all confirmed findings are resolved (and their PR
   threads resolved). CI is not part of Done:

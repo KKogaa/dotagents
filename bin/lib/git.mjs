@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { die } from "./cli.mjs";
 
-export function gitTry(cwd, args) {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
+export function gitTry(cwd, args, env = {}) {
+  const r = spawnSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8", env: { ...process.env, ...env }, timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
+  });
   return r.status === 0 ? r.stdout : null;
 }
 
@@ -120,9 +122,10 @@ export function makeGhHelper() {
     const token = tokenCache.get(PERSONAL_OWNER);
     return token ? { ...process.env, GH_TOKEN: token } : process.env;
   };
-  const json = (args, slug) => {
+  const json = (args, slug, opts = {}) => {
     const r = spawnSync("gh", args, {
       encoding: "utf8", env: envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
     });
     try {
       if (!r.error && r.status === 0) return JSON.parse(r.stdout);
@@ -204,7 +207,10 @@ export function checkResults(rollup) {
   };
 }
 
-export function ghCall(gh, args, slug) {
-  const r = spawnSync("gh", args, { encoding: "utf8", env: gh.envFor(slug), timeout: 30000, maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] });
+export function ghCall(gh, args, slug, opts = {}) {
+  const r = spawnSync("gh", args, {
+    encoding: "utf8", env: gh.envFor(slug), timeout: 30000, maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"],
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+  });
   return { ok: !r.error && r.status === 0, out: r.stdout || "", err: (r.stderr || r.error?.message || "").trim() };
 }

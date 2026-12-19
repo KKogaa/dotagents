@@ -54,9 +54,8 @@ this conversation and this prompt direct the review.
    branch's open PR; else the current branch against its base if it has commits on
    top; else list the open PRs and ask which (if there's only one, say so and review
    it).
-2. **A pull request** (`<owner>/<repo>` from `git remote get-url origin`; if several
-   `gh` accounts are logged in, prefix `gh` with `GH_TOKEN=$(gh auth token -u <login>)`
-   for the repo's owner). Batch independent read-only calls in parallel in the same turn:
+2. **A pull request** (`<owner>/<repo>` from `git remote get-url origin`; scripts and
+   workmux set the GitHub identity for the repo owner). Batch independent read-only calls in parallel in the same turn:
    ```bash
    gh pr view <n> -R <owner>/<repo> --json number,title,body,url,baseRefName,headRefName,headRefOid,isCrossRepository,closingIssuesReferences,author
    gh api repos/<owner>/<repo>/pulls/<n>/files --paginate --jq '.[] | {filename, status, additions, deletions, previous_filename}'

@@ -5,11 +5,7 @@ Applies to repos whose `origin` remote is owned by `KKogaa` (check with
 
 ## GitHub account
 
-Personal repos belong to `KKogaa`. If the active `gh` account is a different (e.g. work) account, it can't push here. Don't switch accounts globally; prefix every `gh` command with the personal token:
-
-```bash
-GH_TOKEN=$(gh auth token -u KKogaa) gh pr create ...
-```
+Personal repos belong to `KKogaa`. Scripts and workmux set the GitHub identity for `KKogaa` repos automatically; don't switch accounts globally or prefix commands with a token.
 
 If `git push` over HTTPS fails with a 403, run `gh auth setup-git` once. A repo with no `origin` remote has nowhere to open a PR: stop at the commit and tell the user.
 

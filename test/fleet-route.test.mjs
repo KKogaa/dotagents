@@ -95,7 +95,7 @@ const FAKE_GH = `#!/usr/bin/env node
 const fs = require("fs");
 const fx = JSON.parse(fs.readFileSync(process.env.FAKE_GH_FIXTURE, "utf8"));
 const a = process.argv.slice(2);
-fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args: a, hasToken: !!process.env.GH_TOKEN }) + "\\n");
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args: a, hasToken: !!process.env.GH_TOKEN, cwd: process.cwd() }) + "\\n");
 const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
 if (a[0] === "auth" && a[1] === "token") {
   const u = a[a.indexOf("-u") + 1];
@@ -249,6 +249,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     script = path.join(dir, "repo", "bin", "fleet-route.mjs");
     fs.copyFileSync(SCRIPT, script);
     fs.copyFileSync(path.join(path.dirname(SCRIPT), "board"), path.join(dir, "repo", "bin", "board"));
+    fs.copyFileSync(path.join(path.dirname(SCRIPT), "fleet-merge"), path.join(dir, "repo", "bin", "fleet-merge"));
     fs.cpSync(path.join(path.dirname(SCRIPT), "lib"), path.join(dir, "repo", "bin", "lib"), { recursive: true });
   }
   const run = (...args) => {
@@ -2886,6 +2887,56 @@ test("codemaxxing merge: a gone worker gets a developer --pr fixer, at most merg
   assert.equal(m.entry().fixAttempts, 2);
   assert.match(m.ledger(), /started codemaxxing fixer .* \(attempt 1 of 2\)/);
   assert.match(m.ledger(), /2 fixer attempt\(s\) failed: escalate to the human/);
+});
+
+test("watcher script and fixer run from the main repo dir with KKogaa token after the worktree is deleted", () => {
+  const m = mergeSetup({
+    fx: { version: "workmux 0.1.148", recordAdds: true },
+    ghFx: { workflows: { "ci.yml": CI_YML } },
+    toktop: { claude: { "5h": { used_pct: 5 }, weekly: { used_pct: 5 } } },
+  });
+  const wtPath = path.join(m.t.dir, "wt", "w1-worktree");
+  git(m.w.repo, "worktree", "add", "-q", "-b", "feat/w1-wt", wtPath);
+  const realWt = fs.realpathSync(wtPath);
+  const wtHead = git(realWt, "rev-parse", "HEAD");
+  const wtPr = { ...m.prView, headRefName: "feat/w1-wt", headRefOid: wtHead };
+  m.setGh({ prs: [wtPr] });
+  fs.writeFileSync(path.join(m.t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w1": { ...m.w, path: realWt, branch: "feat/w1-wt" } } }));
+
+  inPane(m.t, "%3", { "%3": "1" });
+  const armed = m.t.runIn(realWt, "merge", "7");
+  assert.equal(armed.code, 0, armed.out + armed.err);
+  const script = m.t.tmuxCalls().at(-1)[2];
+  assert.match(script, new RegExp(`^cd ${m.w.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} && exec env `));
+  assert.equal(m.entry().repo, m.w.repo);
+
+  const ghStart = m.t.ghCalls().length;
+  const wmStart = m.t.wmCalls().length;
+  fs.rmSync(realWt, { recursive: true, force: true });
+  assert.equal(fs.existsSync(realWt), false);
+
+  m.setGh({ prs: [{ ...wtPr, statusCheckRollup: [{ ...green, conclusion: "FAILURE" }] }] });
+  const unescaped = script.replaceAll("##", "#");
+  const watched = spawnSync("sh", ["-c", unescaped], {
+    cwd: m.t.dir,
+    env: { ...process.env, ...m.t.env, XDG_STATE_HOME: path.join(m.t.dir, "state") },
+    encoding: "utf8",
+  });
+  const logText = () => fs.existsSync(m.entry().log) ? fs.readFileSync(m.entry().log, "utf8") : "";
+  assert.equal(watched.status, 0, watched.stdout + watched.stderr + logText());
+  assert.match(m.ledger(), /started codemaxxing fixer .* \(attempt 1 of 2\)/);
+  assert.doesNotMatch(m.ledger(), /could not start a fixer|getcwd/);
+
+  const ghAfter = m.t.ghCalls().slice(ghStart).filter((c) => c.args[0] !== "auth");
+  assert.ok(ghAfter.length > 0, "expected gh calls during watcher/fixer run");
+  for (const call of ghAfter) {
+    assert.equal(call.cwd, m.w.repo, `gh ${call.args.join(" ")} ran in ${call.cwd}`);
+    assert.equal(call.hasToken, true, `gh ${call.args.join(" ")} lacked GH_TOKEN`);
+  }
+  const wmAdds = m.t.wmCalls().slice(wmStart).filter((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+  assert.equal(wmAdds.length, 1);
+  assert.equal(wmAdds[0].cwd, m.w.repo);
 });
 
 test("attended merge never starts a fixer, and a closed PR gets none under codemaxxing", () => {
