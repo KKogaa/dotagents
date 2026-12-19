@@ -202,7 +202,8 @@ function actionsDisabledReason(gh, slug, cwd) {
   }
   try {
     return JSON.parse(r.out)?.enabled === false ? `Actions is disabled for ${slug}: ${fix}` : null;
-  } catch {
+  } catch (err) {
+    console.log(`could not parse actions/permissions for ${slug}: ${err.message}`);
     return null;
   }
 }
