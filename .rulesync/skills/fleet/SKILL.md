@@ -211,7 +211,8 @@ mirrors its candidate order (a test keeps them in sync).
   memory. `fleet-route pick` already reads it from toktop (`toktop quota --json`: %
   used and reset time per harness and window, agy split into its Gemini and Claude/GPT
   pools) and skips a harness or pool once a window reaches `quota.block_at_used_pct`
-  (80% in `fleet-models.json`, so the fleet leaves 20% of every window for the human)
+  (80% in `fleet-models.json`, so the fleet leaves 20% of every window for the human;
+  a harness can override it, and agy blocks at 95% with balancing off so Gemini Helium gets used)
   until it resets; a pick past the 70% threshold or with an unknown (`used_pct: null`)
   window carries a `note:` (`warnings` in `--json`). Never route around that reserve by
   marking a harness `ok` or picking a model by hand. Mention that note to

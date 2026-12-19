@@ -316,7 +316,7 @@ percentages: with elapsed share `e = elapsed_pct / 100` (derived from `window_se
 where `quota.elapsed_floor` (default `0.15`) keeps early-window noise from exploding. Before
 projecting, each live `working`/`waiting` fleet worker in workmux adds
 `quota.reserve_pct_per_worker` (default `5`) to every window of its harness/pool so bursts
-spread across harnesses; the hard `block_at_used_pct` (80%) still checks real readings only.
+spread across harnesses; the hard `block_at_used_pct` (80%; agy 95%) still checks real readings only.
 
 A candidate's pressure is the max `projected_pct` over its windows (pool + harness). The
 preferred candidate stays unless its pressure reaches `quota.balance.soft_projected_pct`

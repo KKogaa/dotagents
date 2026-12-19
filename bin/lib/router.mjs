@@ -351,7 +351,12 @@ export function liveWorkerCounts(state, source) {
   return counts;
 }
 
+export function blockAtFor(key) {
+  return numOr(CONFIG.harnesses[String(key).split(":")[0]]?.block_at_used_pct, QUOTA.block_at_used_pct);
+}
+
 export function quotaFor(key, threshold, liveCounts = {}) {
+  const blockAt = blockAtFor(key);
   const live_workers = liveCounts[key] || 0;
   const reserved_pct = live_workers * QUOTA.reserve_pct_per_worker;
   const rows = toktopQuota().rows
@@ -370,9 +375,9 @@ export function quotaFor(key, threshold, liveCounts = {}) {
     reserved_pct,
     partial: unknown.length > 0,
     unknown_windows: unknown.map((q) => q.window),
-    blocks: known.filter((q) => q.used_pct >= QUOTA.block_at_used_pct).map(quotaText),
+    blocks: known.filter((q) => q.used_pct >= blockAt).map(quotaText),
     warnings: [
-      ...known.filter((q) => q.used_pct < QUOTA.block_at_used_pct && q.used_pct >= threshold * 100).map(quotaText),
+      ...known.filter((q) => q.used_pct < blockAt && q.used_pct >= threshold * 100).map(quotaText),
       ...unknown.map(unknownQuotaText),
     ],
   };
@@ -583,7 +588,8 @@ function balance(allowed, status) {
   const cfg = QUOTA.balance;
   if (!cfg) return { pick: preferred };
   const prefInfo = candidateQuota(preferred, status);
-  if (prefInfo.pressure === null || prefInfo.pressure < cfg.soft_projected_pct) return { pick: preferred };
+  const soft = numOr(CONFIG.harnesses[preferred.harness]?.soft_projected_pct, cfg.soft_projected_pct);
+  if (prefInfo.pressure === null || prefInfo.pressure < soft) return { pick: preferred };
   const eligible = later
     .map((c, index) => ({ c, index, info: c.balance === false ? null : candidateQuota(c, status) }))
     .filter(({ info }) => {
@@ -597,7 +603,7 @@ function balance(allowed, status) {
   const winner = [...contenders].sort(compareContenders)[0];
   const byPressure = [...contenders].sort((a, b) => (a.info.pressure - b.info.pressure) || (a.index - b.index))[0];
   const tieBroken = contenders.length > 1 && winner.index !== byPressure.index;
-  const fromText = `${preferred.harness} ${preferred.model} (${windowName(prefInfo.driving.window)} ${formatWindowMetrics(prefInfo.driving)}; soft ${cfg.soft_projected_pct}%)`;
+  const fromText = `${preferred.harness} ${preferred.model} (${windowName(prefInfo.driving.window)} ${formatWindowMetrics(prefInfo.driving)}; soft ${soft}%)`;
   const toText = `${winner.c.harness} ${winner.c.model} (${windowName(winner.info.driving.window)} ${formatWindowMetrics(winner.info.driving)}${tieBroken ? ", resets sooner" : ""})`;
   const balanced = {
     from: summarizeSide(preferred, prefInfo),
