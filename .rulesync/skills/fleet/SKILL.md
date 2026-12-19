@@ -181,9 +181,9 @@ Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 
 | Role | Agents | First choice | Then |
 |---|---|---|---|
-| `plan` | product-owner, tech-lead, planner | agy `gemini-4-neon-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
-| `review` | reviewer | agy `gemini-4-neon-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
-| `implement` | developer | agy `gemini-4-neon-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `plan` | product-owner, tech-lead, planner | agy `gemini-helium-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `review` | reviewer | agy `gemini-helium-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `implement` | developer | agy `gemini-helium-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 | `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 
@@ -199,7 +199,7 @@ repo and instructions from scratch. Continue it with `fleet-worker handoff <work
 
 Each harness entry in the file names its CLI and its model and effort flags, which
 become the worker's command (`copilot-fleet --model auto`, `claude --model opus --effort high`,
-`agy --model gemini-4-neon-medium`). The file is the source of truth; the table above
+`agy --model gemini-helium-medium`). The file is the source of truth; the table above
 mirrors its candidate order (a test keeps them in sync).
 
 - `fleet-route pick <role|agent> --agent-cmd` prints the agent command for
