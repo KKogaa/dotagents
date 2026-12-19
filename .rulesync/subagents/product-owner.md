@@ -171,9 +171,8 @@ and sets up the repo and a walking skeleton. Suggest it.
 
 - Before stage 6, check access: `gh repo view <owner/repo> --json viewerPermission`
   (needs `WRITE` or higher).
-- If several `gh` accounts are logged in (`gh auth status`), use the one that owns
-  the repo by prefixing every command: `GH_TOKEN=$(gh auth token -u <login>) ...`.
-  Don't switch the active account.
+- Scripts and the runtime set the GitHub identity for the repo owner; don't switch the
+  active account.
 - Projects need the `project` scope. If `backlog` says it's missing, ask the human to
   run `gh auth refresh -h github.com -s project` (add `-u <login>` for a non-active
   account) themselves: it opens a browser. Then re-run.

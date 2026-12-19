@@ -180,8 +180,7 @@ Finish with the repo and board links, the ADRs, the follow-ups only the human ca
 
 - `repo-setup check` shows your permission. Settings and protection need ADMIN or
   MAINTAIN.
-- If several `gh` accounts are logged in, use the one that owns the repo by
-  prefixing commands with `GH_TOKEN=$(gh auth token -u <login>)`. Don't switch the
+- Scripts and the runtime set the GitHub identity for the repo owner; don't switch the
   active account.
 - If `~/.aiglobal/bin/repo-setup` doesn't exist, the dotagents repo isn't set up on
   this machine. Do the same steps with `gh` directly and say so.

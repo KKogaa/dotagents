@@ -14,16 +14,16 @@ const WORKER_CLI = path.join(ROOT, "bin", "lib", "worker-cli.mjs");
 const MERGE_CLI = path.join(ROOT, "bin", "fleet-merge");
 
 /** The only way to a worker from here: fleet-worker, as a subprocess. */
-const fleetWorker = (args) => spawnSync(process.execPath, [WORKER_CLI, ...args], { encoding: "utf8" });
+const fleetWorker = (args, opts = {}) => spawnSync(process.execPath, [WORKER_CLI, ...args], { encoding: "utf8", ...opts });
 
-function fleetWorkerJson(args) {
-  const r = fleetWorker([...args, "--json"]);
+function fleetWorkerJson(args, opts = {}) {
+  const r = fleetWorker([...args, "--json"], opts);
   if (r.status === 0) return JSON.parse(r.stdout);
   process.stderr.write(r.stderr);
   process.exit(r.status ?? 1);
 }
 
-const listWorkers = (sel) => fleetWorkerJson(["list", ...(sel ? [sel] : [])]);
+const listWorkers = (sel, opts) => fleetWorkerJson(["list", ...(sel ? [sel] : [])], opts);
 const callerAutonomy = () => fleetWorkerJson(["autonomy"]).autonomy;
 
 const MERGE = { grace_seconds: 90, admin_grace_seconds: 30, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, max_fix_attempts: 2, ...(CONFIG.merge || {}) };
@@ -79,12 +79,13 @@ function listUnder(lines, key) {
   return values.map((v) => v.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
 }
 
-function readPrWorkflows(gh, slug, sha, base) {
-  const list = ghCall(gh, ["api", `repos/${slug}/contents/.github/workflows?ref=${sha}`], slug);
+function readPrWorkflows(gh, slug, sha, base, cwd) {
+  const ghOpts = cwd ? { cwd } : {};
+  const list = ghCall(gh, ["api", `repos/${slug}/contents/.github/workflows?ref=${sha}`], slug, ghOpts);
   if (!list.ok) return /404|not found/i.test(list.err) ? [] : null;
   const found = [];
   for (const f of JSON.parse(list.out).filter((e) => /\.ya?ml$/.test(e.name))) {
-    const file = gh.json(["api", `repos/${slug}/contents/${f.path}?ref=${sha}`], slug);
+    const file = gh.json(["api", `repos/${slug}/contents/${f.path}?ref=${sha}`], slug, ghOpts);
     if (!file) return null;
     const t = workflowTriggers(atob(String(file.content).replace(/\s/g, "")));
     if (t.events.includes("pull_request") && !t.onlyAfterClose) {
@@ -98,8 +99,8 @@ function readPrWorkflows(gh, slug, sha, base) {
   return found;
 }
 
-function requiredChecks(gh, slug, base) {
-  const branch = gh.json(["api", `repos/${slug}/branches/${base}`], slug);
+function requiredChecks(gh, slug, base, cwd) {
+  const branch = gh.json(["api", `repos/${slug}/branches/${base}`], slug, cwd ? { cwd } : {});
   return branch?.protection?.required_status_checks?.contexts || [];
 }
 
@@ -117,20 +118,26 @@ function updateMerge(key, change) {
   }
 }
 
+function mainRepoRoot(dir) {
+  const top = gitTry(dir, ["rev-parse", "--show-toplevel"])?.trim();
+  if (!top) return null;
+  const common = gitTry(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
+  return common ? path.dirname(common) : path.resolve(top);
+}
+
 function mergeTarget(gh, sel, opts) {
   if (/^\d+$/.test(sel)) {
-    const repo = gitTry(opts.repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim() ||
+    const repo = mainRepoRoot(opts.repo || process.cwd()) ||
       die(`${opts.repo || "this folder"} is not a git repo`);
     const slug = parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
-    // the main checkout, not this worktree: it is gone once the worker is cleaned up
-    const common = gitTry(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
-    return { repo: common ? path.dirname(common) : repo, slug, number: Number(sel), worker: null };
+    return { repo, slug, number: Number(sel), worker: null };
   }
   const [worker] = listWorkers(sel);
-  const slug = parseRepoSlug(gitTry(worker.repo, ["remote", "get-url", "origin"]));
+  const repo = mainRepoRoot(worker.repo) || path.resolve(worker.repo);
+  const slug = parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
   const branch = inspectWorktree(worker.path, "main").branch;
   const number = resolvePrForWorker(gh, slug, worker, branch)?.number || die(`no PR found for ${targetOf(worker)}`);
-  return { repo: worker.repo, slug, number, worker };
+  return { repo, slug, number, worker };
 }
 
 /** The worker to tell about this PR: spawned on it, or working on its branch. */
@@ -141,11 +148,11 @@ function workerForPr(slug, number, branch) {
     mine.find((w) => (inspectWorktree(w.path, "main").branch || w.branch) === branch) || null;
 }
 
-function startWatcher(key, token, log) {
+function startWatcher(key, token, log, repo) {
   const env = ["PATH", "HOME", "XDG_STATE_HOME"].filter((k) => process.env[k]).map((k) => `${k}=${shq(process.env[k])}`);
   const command = [process.execPath, MERGE_CLI, "merge-watch", key, token].map(shq);
-  const script = `exec env ${[...env, ...command].join(" ")} >> ${shq(log)} 2>&1`;
-  return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
+  const script = `cd ${shq(repo)} && exec env ${[...env, ...command].join(" ")} >> ${shq(log)} 2>&1`;
+  return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { cwd: repo, timeout: 10000 }).status === 0;
 }
 
 export function merge(sel, opts) {
@@ -153,7 +160,7 @@ export function merge(sel, opts) {
   const target = mergeTarget(gh, sel, opts);
   const { slug, number } = target;
   if (!isPersonalSlug(slug)) die(`merge is only for ${PERSONAL_OWNER} repos (${slug || "no GitHub origin"}); a human merges there`);
-  const pr = gh.json(["pr", "view", String(number), "-R", slug, "--json", MERGE_VIEW_FIELDS], slug) ||
+  const pr = gh.json(["pr", "view", String(number), "-R", slug, "--json", MERGE_VIEW_FIELDS], slug, { cwd: target.repo }) ||
     die(`could not read PR #${number} in ${slug}`);
   const key = mergeKey(slug, number);
   if (pr.state === "MERGED") return console.log(`${key}: already merged`);
@@ -164,21 +171,21 @@ export function merge(sel, opts) {
   if (prior?.status === "armed" && prior.head === pr.headRefOid && watcherAlive(prior)) {
     return console.log(`${key}: already armed (${prior.mode}), log ${prior.log}`);
   }
-  const commitChecks = gh.json(["api", `repos/${slug}/commits/${pr.headRefOid}/check-runs?per_page=100`], slug)?.check_runs || [];
+  const commitChecks = gh.json(["api", `repos/${slug}/commits/${pr.headRefOid}/check-runs?per_page=100`], slug, { cwd: target.repo })?.check_runs || [];
   const { failed } = checkResults([...(pr.statusCheckRollup || []), ...commitChecks]);
   if (failed.length) die(`${key}: CI is red (${failed.join(", ")}): fix it, push and get the review again`);
-  warnDispatchOnlyRepo(gh, slug, pr.headRefOid, pr.baseRefName);
+  warnDispatchOnlyRepo(gh, slug, pr.headRefOid, pr.baseRefName, target.repo);
 
   const worker = target.worker || workerForPr(slug, number, pr.headRefName);
-  const repo = worker?.repo || target.repo;
+  const repo = worker?.repo ? (mainRepoRoot(worker.repo) || path.resolve(worker.repo)) : target.repo;
   // an auto-merge armed for an earlier commit would otherwise stay on
-  if (pr.autoMergeRequest) ghCall(gh, ["pr", "merge", String(number), "-R", slug, "--disable-auto"], slug);
+  if (pr.autoMergeRequest) ghCall(gh, ["pr", "merge", String(number), "-R", slug, "--disable-auto"], slug, { cwd: repo });
 
   // --auto only waits for required checks: without any, GitHub merges while CI is still pending
   let mode = "watch";
-  if (gh.json(["api", `repos/${slug}`], slug)?.allow_auto_merge && requiredChecks(gh, slug, pr.baseRefName).length) {
+  if (gh.json(["api", `repos/${slug}`], slug, { cwd: repo })?.allow_auto_merge && requiredChecks(gh, slug, pr.baseRefName, repo).length) {
     const r = ghCall(gh, ["pr", "merge", String(number), "-R", slug, "--squash", "--auto", "--delete-branch",
-      "--match-head-commit", pr.headRefOid], slug);
+      "--match-head-commit", pr.headRefOid], slug, { cwd: repo });
     if (r.ok) mode = "auto";
     else console.error(`${program}: auto-merge was refused (${r.err.split("\n")[0]}); watching the checks instead`);
   }
@@ -190,7 +197,7 @@ export function merge(sel, opts) {
   updateMerge(key, { slug, pr: number, head: pr.headRefOid, repo, worker: worker ? targetOf(worker) : null, autonomy,
     mode, token, log, pid: null, status: "armed", note: null, armedAt: new Date().toISOString() });
   const how = mode === "auto" ? "auto-merge armed" : "watcher armed";
-  if (!startWatcher(key, token, log)) {
+  if (!startWatcher(key, token, log, repo)) {
     updateMerge(key, { status: mode === "auto" ? "armed" : "failed", note: "tmux run-shell failed" });
     if (mode !== "auto") die(`${key}: could not start the watcher (tmux run-shell failed)`);
     return console.log(`${key}: auto-merge armed, but no watcher (tmux run-shell failed): red CI won't be reported`);
@@ -199,28 +206,31 @@ export function merge(sel, opts) {
 }
 
 function reportUnmerged(gh, m, why) {
-  if (m.mode === "auto") ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--disable-auto"], m.slug);
+  const ghOpts = { cwd: m.repo };
+  const workerOpts = { cwd: m.repo, env: gh.envFor(m.slug) };
+  if (m.mode === "auto") ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--disable-auto"], m.slug, ghOpts);
   const fix = `PR #${m.pr} (${m.slug}) was not merged: ${why}.`;
-  const alive = m.worker ? listWorkers().find((w) => w.target === m.worker)?.alive : false;
+  const alive = m.worker ? listWorkers(undefined, workerOpts).find((w) => w.target === m.worker)?.alive : false;
   const sent = alive && fleetWorker(["notify", m.worker,
-    `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`]).status === 0;
+    `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`], workerOpts).status === 0;
   const next = sent ? `Sent to ${m.worker}.` :
     `Resume with: fleet-worker spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
   const key = mergeKey(m.slug, m.pr);
   updateMerge(key, { status: "failed", note: why });
   noteInLedger(m, `${fix} ${next}`);
-  if (m.autonomy === "codemaxxing" && !alive && why !== "it was closed") spawnMergeFixer(key, m, fix);
+  if (m.autonomy === "codemaxxing" && !alive && why !== "it was closed") spawnMergeFixer(gh, key, m, fix);
 }
 
 /** Codemaxxing: nobody is left to fix an unmerged PR, so start a codemaxxing developer on it (up to merge.max_fix_attempts). */
-function spawnMergeFixer(key, m, fix) {
+function spawnMergeFixer(gh, key, m, fix) {
   const used = readState().merges?.[key]?.fixAttempts || 0;
   if (used >= MERGE.max_fix_attempts) {
     return noteInLedger(m, `PR #${m.pr} (${m.slug}): ${used} fixer attempt(s) failed: escalate to the human.`);
   }
   const r = fleetWorker(["spawn", "developer", "--pr", String(m.pr), "--repo", m.repo, "--name", `pr-${m.pr}-fix${used + 1}`,
     "--codemaxxing", "--no-sync", "--json",
-    "--prompt", `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`]);
+    "--prompt", `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`],
+    { cwd: m.repo, env: gh.envFor(m.slug) });
   if (r.status !== 0) {
     const why = r.stderr.trim().split("\n")[0].replace(/^fleet-worker: /, "");
     return noteInLedger(m, `PR #${m.pr} (${m.slug}): could not start a fixer (${why}): escalate to the human.`);
@@ -236,12 +246,13 @@ function noteInLedger(m, line) {
 
 /** `left` is the merged PR when its branch may still be on GitHub. */
 function finishMerged(gh, m, left) {
+  const ghOpts = { cwd: m.repo };
   // `gh pr merge --auto --delete-branch` leaves the branch behind once GitHub merges it.
   if (left && !left.isCrossRepository) {
-    const ref = gh.json(["api", `repos/${m.slug}/git/ref/heads/${left.headRefName}`], m.slug);
+    const ref = gh.json(["api", `repos/${m.slug}/git/ref/heads/${left.headRefName}`], m.slug, ghOpts);
     // commits pushed after the merge exist only on the branch
     if (ref?.object?.sha === left.headRefOid) {
-      ghCall(gh, ["api", "-X", "DELETE", `repos/${m.slug}/git/refs/heads/${left.headRefName}`], m.slug);
+      ghCall(gh, ["api", "-X", "DELETE", `repos/${m.slug}/git/refs/heads/${left.headRefName}`], m.slug, ghOpts);
     }
   }
   updateMerge(mergeKey(m.slug, m.pr), { status: "merged" });
@@ -252,20 +263,22 @@ function finishMerged(gh, m, left) {
   console.log(`PR #${m.pr} (${m.slug}) merged`);
 }
 
-function startWorkflowsThatNeverRan(gh, slug, branch, ctx, ran) {
+function startWorkflowsThatNeverRan(gh, slug, branch, ctx, ran, cwd) {
+  const ghOpts = cwd ? { cwd } : {};
   for (const f of ctx.workflows.filter((x) => x.dispatchable && !ran(x) && !ctx.dispatched.has(x.path))) {
-    const r = ghCall(gh, ["workflow", "run", f.name, "-R", slug, "--ref", branch], slug);
+    const r = ghCall(gh, ["workflow", "run", f.name, "-R", slug, "--ref", branch], slug, ghOpts);
     console.log(r.ok ? `started ${f.name} on ${branch}` : `could not start ${f.name}: ${r.err.split("\n")[0]}`);
     if (r.ok) ctx.dispatched.add(f.path);
   }
 }
 
-function warnDispatchOnlyRepo(gh, slug, sha, base) {
+function warnDispatchOnlyRepo(gh, slug, sha, base, cwd) {
+  const ghOpts = cwd ? { cwd } : {};
   if (readState().dispatchOnlyWarned?.[slug]) return;
-  const workflows = readPrWorkflows(gh, slug, sha, base);
+  const workflows = readPrWorkflows(gh, slug, sha, base, cwd);
   if (!workflows?.length) return;
-  const prRuns = gh.json(["api", `repos/${slug}/actions/runs?event=pull_request&per_page=1`], slug);
-  const pushRuns = gh.json(["api", `repos/${slug}/actions/runs?event=push&per_page=1`], slug);
+  const prRuns = gh.json(["api", `repos/${slug}/actions/runs?event=pull_request&per_page=1`], slug, ghOpts);
+  const pushRuns = gh.json(["api", `repos/${slug}/actions/runs?event=push&per_page=1`], slug, ghOpts);
   if (!prRuns || !pushRuns) return;
   if ((prRuns.total_count || prRuns.workflow_runs?.length) || (pushRuns.total_count || pushRuns.workflow_runs?.length)) return;
   console.error(`${program}: warning: ${slug} has no push or pull_request Actions runs. If this is a fork, enable workflows in the repo's Actions tab (https://github.com/${slug}/actions) so CI runs automatically on PRs.`);
@@ -279,18 +292,19 @@ function warnDispatchOnlyRepo(gh, slug, sha, base) {
 }
 
 function ciState(gh, m, pr, ctx) {
+  const ghOpts = { cwd: m.repo };
   const rollupChecks = checkResults(pr.statusCheckRollup);
   if (rollupChecks.failed.length) {
     return { failed: rollupChecks.failed, pending: rollupChecks.pending, ready: false, unlinkedRequired: false, succeeded: [] };
   }
-  const commitChecks = gh.json(["api", `repos/${m.slug}/commits/${m.head}/check-runs?per_page=100`], m.slug);
+  const commitChecks = gh.json(["api", `repos/${m.slug}/commits/${m.head}/check-runs?per_page=100`], m.slug, ghOpts);
   if (!commitChecks) return { failed: [], pending: ["GitHub lookup"], ready: false, unlinkedRequired: false, succeeded: [] };
   const checks = checkResults([...(pr.statusCheckRollup || []), ...(commitChecks.check_runs || [])]);
   if (checks.failed.length) {
     return { failed: checks.failed, pending: checks.pending, ready: false, unlinkedRequired: false, succeeded: checks.succeeded };
   }
-  ctx.workflows ??= readPrWorkflows(gh, m.slug, m.head, pr.baseRefName);
-  const listed = gh.json(["api", `repos/${m.slug}/actions/runs?head_sha=${m.head}&per_page=100`], m.slug);
+  ctx.workflows ??= readPrWorkflows(gh, m.slug, m.head, pr.baseRefName, m.repo);
+  const listed = gh.json(["api", `repos/${m.slug}/actions/runs?head_sha=${m.head}&per_page=100`], m.slug, ghOpts);
   if (!ctx.workflows || !listed) {
     return { failed: [], pending: ["GitHub lookup"], ready: false, unlinkedRequired: false, succeeded: checks.succeeded };
   }
@@ -298,7 +312,7 @@ function ciState(gh, m, pr, ctx) {
   const { failed, pending } = checkResults(runs.map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion })));
   const ran = (f) => runs.some((r) => r.path.startsWith(f.path));
   const graceOver = Date.now() - Date.parse(m.armedAt) >= MERGE.grace_seconds * 1000;
-  if (graceOver && !pr.isCrossRepository) startWorkflowsThatNeverRan(gh, m.slug, pr.headRefName, ctx, ran);
+  if (graceOver && !pr.isCrossRepository) startWorkflowsThatNeverRan(gh, m.slug, pr.headRefName, ctx, ran, m.repo);
   const missing = ctx.workflows.filter((f) => (ctx.dispatched.has(f.path) || f.dispatchable) && !ran(f)).map((f) => f.name);
   const unseen = ctx.required.filter((n) => !checks.passed.includes(n));
   const started = !ctx.workflows.some((f) => f.expected) || runs.length > 0;
@@ -327,7 +341,7 @@ function canAdminMerge(m, pr, ctx, ci) {
 
 function tryAdminMerge(gh, m, why) {
   const r = ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--squash", "--admin", "--delete-branch",
-    "--match-head-commit", m.head], m.slug);
+    "--match-head-commit", m.head], m.slug, { cwd: m.repo });
   if (!r.ok) {
     const err = r.err.split("\n")[0];
     console.log(`admin merge failed: ${err}`);
@@ -339,7 +353,8 @@ function tryAdminMerge(gh, m, why) {
 }
 
 function watchFinished(gh, m, ctx) {
-  const pr = gh.json(["pr", "view", String(m.pr), "-R", m.slug, "--json", MERGE_VIEW_FIELDS], m.slug);
+  const ghOpts = { cwd: m.repo };
+  const pr = gh.json(["pr", "view", String(m.pr), "-R", m.slug, "--json", MERGE_VIEW_FIELDS], m.slug, ghOpts);
   const expired = Date.now() - Date.parse(m.armedAt) >= MERGE.timeout_minutes * 60e3;
   if (!pr) {
     if (expired) reportUnmerged(gh, m, "timed out: GitHub could not be read");
@@ -350,14 +365,14 @@ function watchFinished(gh, m, ctx) {
     : pr.headRefOid !== m.head ? "a commit was pushed after the merge was armed"
       : pr.mergeable === "CONFLICTING" ? `it has conflicts with ${pr.baseRefName}` : null;
   if (dead) return reportUnmerged(gh, m, dead), true;
-  ctx.required ??= requiredChecks(gh, m.slug, pr.baseRefName);
+  ctx.required ??= requiredChecks(gh, m.slug, pr.baseRefName, m.repo);
   const ci = ciState(gh, m, pr, ctx);
   if (ci.failed.length) return reportUnmerged(gh, m, `CI is red (${ci.failed.join(", ")})`), true;
   ctx.readyAt = ci.ready ? (ctx.readyAt ?? Date.now()) : null;
   let refused = "";
   if (ci.ready && m.mode === "watch") {
     const r = ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--squash", "--delete-branch",
-      "--match-head-commit", m.head], m.slug);
+      "--match-head-commit", m.head], m.slug, ghOpts);
     if (r.ok) return finishMerged(gh, m, null), true;
     refused = r.err.split("\n")[0];
     console.log(`merge failed: ${refused}`);

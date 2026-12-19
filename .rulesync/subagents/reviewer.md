@@ -132,8 +132,7 @@ checked at merge time, as the profile's merge policy says.
   and there are no unresolved `[Blocker]` or `[Important]`
   findings:
   - When the repo has a GitHub Project and a linked issue, move the card to Done:
-    `~/.aiglobal/bin/board move <issue> done` (prefix with `GH_TOKEN=$(gh auth token -u KKogaa)`
-    in personal projects).
+    `~/.aiglobal/bin/board move <issue> done`.
   - Return the report and clearly mark the gate as **VERIFIED — READY FOR DONE**.
   - What passing unlocks is in the profile's merge policy. The read-only `reviewer` does
     not merge.
