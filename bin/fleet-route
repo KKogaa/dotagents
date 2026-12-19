@@ -57,7 +57,7 @@
 //
 // Quota left comes from `toktop quota --json` (it asks `claude` /usage and `agy` /quota at
 // most every 5 min and caches the answer). A harness or pool whose real quota window reaches
-// `quota.block_at_used_pct` (default 100) is skipped until reset; one past its `threshold` or
+// `quota.block_at_used_pct` (default 100; a harness's own `block_at_used_pct` wins) is skipped until reset; one past its `threshold` or
 // with an unknown (`used_pct: null`) window is picked with a warning. Missing `window_seconds`,
 // `elapsed_pct` and `pace` fields are derived from the window name and `resets_at`. Stale,
 // failed, disabled or old readings are ignored, so without toktop routing works as before.

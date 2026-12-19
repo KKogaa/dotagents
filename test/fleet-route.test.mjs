@@ -1489,6 +1489,22 @@ test("toktop quota past the threshold is picked but flagged", () => {
   assert.match(t.run("pick", "developer", "--no-sync").out, /note: toktop: weekly quota 75% used/);
 });
 
+test("agy blocks at its own block_at_used_pct and is never balanced away", () => {
+  const quotas = [paceQuota("agy", "Gemini Models", "weekly", 85, 70), paceQuota("claude-code", "all", "weekly", 40, 70)];
+  const r = JSON.parse(setup({}, { toktop: quotas }).run("pick", "plan", "--json", "--no-sync").out);
+  assert.equal(r.model, "gemini-helium-high");
+  assert.equal(r.balanced, undefined);
+  assert.match(r.warnings.join(" "), /weekly quota 85% used/);
+
+  const spent = JSON.parse(setup({}, { toktop: [quota("agy", "Gemini Models", "weekly", 95)] }).run("pick", "plan", "--json", "--no-sync").out);
+  assert.equal(spent.harness, "claude-code");
+  assert.match(spent.skipped.find((s) => s.harness === "agy").skipped, /weekly quota 95% used/);
+
+  const global = JSON.parse(setup({}, { toktop: [quota("agy", "Gemini Models", "weekly", 85)], config: (c) => { delete c.harnesses.agy.block_at_used_pct; } })
+    .run("pick", "plan", "--json", "--no-sync").out);
+  assert.equal(global.harness, "claude-code");
+});
+
 test("stale, failed, old or already-reset toktop readings are ignored", () => {
   const t = setup({}, { toktop: [
     quota("agy", "Gemini Models", "weekly", 100, { stale: true }),
@@ -1752,7 +1768,7 @@ test("balancing picks lowest pressure among later candidates and breaks 5-point 
     paceQuota("agy", "Gemini Models", "weekly", 75, 70),
     paceQuota("claude-code", "all", "weekly", 56, 70),
     paceQuota("agy", "Claude and GPT models", "weekly", 35, 70),
-  ] });
+  ], config: (c) => { delete c.harnesses.agy.soft_projected_pct; } });
   const rLow = pickDeveloper(lowestWins);
   assert.equal(rLow.model, "claude-opus-5-5-medium", "picks lowest pressure (50%) over earlier eligible candidate (80%)");
 
@@ -1760,7 +1776,7 @@ test("balancing picks lowest pressure among later candidates and breaks 5-point 
     paceQuota("agy", "Gemini Models", "weekly", 75, 70),
     paceQuota("claude-code", "all", "weekly", 15, 30),
     paceQuota("agy", "Claude and GPT models", "weekly", 42, 80),
-  ] });
+  ], config: (c) => { delete c.harnesses.agy.soft_projected_pct; } });
   const rTie = pickDeveloper(tieBreak);
   assert.equal(rTie.model, "claude-opus-5-5-medium", "52.5% proj resetting in 20% of week beats 50% proj resetting in 70% of week");
   assert.match(rTie.balanced.reason, /resets sooner/);
