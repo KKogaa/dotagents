@@ -308,6 +308,21 @@ armed by `fleet-merge`; non-personal: PR created, reviewer passed, clean) or aba
 
 `spawn` and `handoff` pass `--label "<agent> · <model>/<effort>"` (e.g. `developer · sonnet/medium`; no `/effort` when there is none) to `workmux add`, so the dashboard shows who runs there. Support is detected once per run from `workmux add --help`; older workmux gets no flag.
 
+## Caps ramp up toward the reset (`quota.ramp`)
+
+The caps (`block_at_used_pct` for the router, `ceiling_pct` for the foreman) loosen as a window
+nears its reset, so quota that would expire unused gets spent. The cap checked is the effective
+cap: the configured cap until the window is `ramp_start` percent elapsed (default `50`), then it
+rises linearly to `100 - reserve_pct` once the reset is `full_within` seconds away
+(defaults: `weekly` 86400, `five_hour` 3600). `reserve_pct` (default `5`, or a harness's own
+`reserve_pct`) is always kept: a window at `100 - reserve_pct` or more skips the harness whatever the
+time to reset, and caps above it are clamped to it. The elapsed share is the same `elapsed_pct`
+the balancing uses. A window with no `resets_at`, unknown length or elapsed share keeps the
+configured cap. Once the effective cap is at its maximum the foreman's `slice_pct` stops limiting.
+Config validation still compares the configured values (`ceiling_pct` below `block_at_used_pct`).
+Reasons name both caps (`weekly 62/80 (cap 60, ramped: resets in 30h)`) and `fleet-route usage`
+prints the effective cap per window. Remove `quota.ramp` to turn ramping off.
+
 ## Balancing by pace and live workers (`quota.balance`)
 
 `pick`, `spawn` and `handoff` project each toktop window to reset instead of comparing raw

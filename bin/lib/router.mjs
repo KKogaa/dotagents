@@ -39,6 +39,11 @@ export const QUOTA = {
   elapsed_floor: typeof RAW_QUOTA.elapsed_floor === "number" && Number.isFinite(RAW_QUOTA.elapsed_floor) &&
     RAW_QUOTA.elapsed_floor > 0 && RAW_QUOTA.elapsed_floor <= 1
     ? RAW_QUOTA.elapsed_floor : QUOTA_DEFAULTS.elapsed_floor,
+  ramp: RAW_QUOTA.ramp && typeof RAW_QUOTA.ramp === "object" && !Array.isArray(RAW_QUOTA.ramp) ? {
+    ramp_start: numOr(RAW_QUOTA.ramp.ramp_start, QUOTA_DEFAULTS.ramp.ramp_start),
+    reserve_pct: Math.max(0, numOr(RAW_QUOTA.ramp.reserve_pct, QUOTA_DEFAULTS.ramp.reserve_pct)),
+    full_within: { ...QUOTA_DEFAULTS.ramp.full_within, ...RAW_QUOTA.ramp.full_within },
+  } : null,
   balance: RAW_BALANCE ? {
     soft_projected_pct: numOr(RAW_BALANCE.soft_projected_pct, QUOTA_DEFAULTS.balance.soft_projected_pct),
     min_advantage_pct: numOr(RAW_BALANCE.min_advantage_pct, QUOTA_DEFAULTS.balance.min_advantage_pct),
@@ -325,7 +330,7 @@ export function toktopQuota(now = Date.now()) {
 
 export const windowName = (w) => ({ five_hour: "5h", weekly: "weekly" })[w] || w;
 
-const quotaText = (q) => `toktop: ${windowName(q.window)} quota ${Math.round(q.used_pct)}% used${q.resets_at ? `, resets ${q.resets_at}` : ""}`;
+const quotaText = (q) => `toktop: ${windowName(q.window)} quota ${Math.round(q.used_pct)}% used${q.resets_at ? `, resets ${q.resets_at}` : ""}${q.cap_note ? ` (${q.cap_note})` : ""}`;
 
 const unknownQuotaText = (q) => `toktop: ${windowName(q.window)} quota unknown`;
 
@@ -335,6 +340,32 @@ function projectWindow(used, reserved, elapsedPct, elapsedFloor = QUOTA.elapsed_
   if (elapsedPct === null) return effective;
   const e = Math.min(1, Math.max(0, elapsedPct / 100));
   return effective + (effective / Math.max(e, elapsedFloor)) * (1 - e);
+}
+
+const reserveFor = (key) =>
+  Math.max(0, numOr(CONFIG.harnesses[String(key).split(":")[0]]?.reserve_pct, QUOTA.ramp.reserve_pct));
+
+const resetsInText = (seconds) => (seconds >= 3600 ? `${Math.round(seconds / 3600)}h` : `${Math.max(1, Math.round(seconds / 60))}m`);
+
+/**
+ * The cap a window is checked against: the configured `cap` until the window is `ramp_start`% gone,
+ * then rising linearly to `100 - reserve_pct` once the reset is `full_within` away. A row without
+ * `resets_at`, a known length or an elapsed share keeps the configured cap.
+ */
+export function effectiveCap(key, row, cap) {
+  if (!QUOTA.ramp) return { cap, configured: cap, ramped: false, full: false, note: "" };
+  const max = 100 - reserveFor(key);
+  const fullWithin = QUOTA.ramp.full_within[row.window];
+  const known = row.resets_at && row.elapsed_pct !== null && row.window_seconds && typeof fullWithin === "number";
+  const base = Math.min(cap, max);
+  if (!known) return { cap: base, configured: cap, ramped: false, full: false, note: "" };
+  const start = QUOTA.ramp.ramp_start;
+  const full = 100 * (1 - fullWithin / row.window_seconds);
+  const t = full <= start ? (row.elapsed_pct >= full ? 1 : 0) : Math.min(1, Math.max(0, (row.elapsed_pct - start) / (full - start)));
+  const eff = base + (max - base) * t;
+  const ramped = eff - base >= 0.5;
+  const resetsIn = row.window_seconds * (1 - row.elapsed_pct / 100);
+  return { cap: eff, configured: cap, ramped, full: ramped && eff >= max, note: ramped ? `cap ${cap}, ramped: resets in ${resetsInText(resetsIn)}` : "" };
 }
 
 function addWorkerKeys(counts, w) {
@@ -361,6 +392,11 @@ export function blockAtFor(key) {
   return numOr(CONFIG.harnesses[String(key).split(":")[0]]?.block_at_used_pct, QUOTA.block_at_used_pct);
 }
 
+function capFields(key, q, blockAt) {
+  const e = effectiveCap(key, q, blockAt);
+  return { block_at_used_pct: blockAt, effective_cap_pct: e.cap, ...(e.ramped ? { cap_note: e.note } : {}) };
+}
+
 export function quotaFor(key, threshold, liveCounts = {}) {
   const blockAt = blockAtFor(key);
   const live_workers = liveCounts[key] || 0;
@@ -369,6 +405,7 @@ export function quotaFor(key, threshold, liveCounts = {}) {
     .filter((q) => q.key === key)
     .map((q) => ({
       ...q,
+      ...capFields(key, q, blockAt),
       live_workers,
       reserved_pct,
       projected_pct: projectWindow(q.used_pct, reserved_pct, q.elapsed_pct),
@@ -381,9 +418,9 @@ export function quotaFor(key, threshold, liveCounts = {}) {
     reserved_pct,
     partial: unknown.length > 0,
     unknown_windows: unknown.map((q) => q.window),
-    blocks: known.filter((q) => q.used_pct >= blockAt).map(quotaText),
+    blocks: known.filter((q) => q.used_pct >= q.effective_cap_pct).map(quotaText),
     warnings: [
-      ...known.filter((q) => q.used_pct < blockAt && q.used_pct >= threshold * 100).map(quotaText),
+      ...known.filter((q) => q.used_pct < q.effective_cap_pct && q.used_pct >= threshold * 100).map(quotaText),
       ...unknown.map(unknownQuotaText),
     ],
   };
@@ -949,7 +986,8 @@ function printQuotaLines(rows, indent) {
       continue;
     }
     const reset = q.resets_at ? `, resets ${q.resets_at}` : "";
-    console.log(`${indent}quota ${win} ${formatWindowMetrics(q)}${reset}`);
+    const capText = typeof q.effective_cap_pct === "number" && q.used_pct !== null ? `, cap ${Math.round(q.effective_cap_pct)}%${q.cap_note ? ` (${q.cap_note})` : ""}` : "";
+    console.log(`${indent}quota ${win} ${formatWindowMetrics(q)}${capText}${reset}`);
   }
 }
 
