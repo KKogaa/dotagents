@@ -11,11 +11,13 @@
     "defaults": {
       "reserve_pct_per_worker": 5,
       "elapsed_floor": 0.15,
-      "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 }
+      "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 },
+      "ramp": { "ramp_start": 50, "reserve_pct": 5, "full_within": { "five_hour": 3600, "weekly": 86400 } }
     },
     "reserve_pct_per_worker": 5,
     "elapsed_floor": 0.15,
-    "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 }
+    "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 },
+    "ramp": { "ramp_start": 50, "reserve_pct": 5, "full_within": { "five_hour": 3600, "weekly": 86400 } }
   },
   "merge": { "grace_seconds": 90, "timeout_minutes": 60, "poll_seconds": 30, "max_poll_seconds": 300 },
   "cleanup": {

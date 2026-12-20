@@ -64,6 +64,8 @@
 // `elapsed_pct` and `pace` fields are derived from the window name and `resets_at`. Stale,
 // failed, disabled or old readings are ignored, so without toktop routing works as before.
 // FLEET_ROUTE_TOKTOP=off turns it off, =offline reads toktop's cache only, or names the binary.
+// `quota.ramp` loosens the cap (and the foreman's `ceiling_pct`) as a window nears its reset, always
+// keeping `reserve_pct` (see worker-ops.md); `usage` shows the effective cap per window.
 //
 // State lives in ~/.local/state/dotagents/fleet-route.json (marks and workers); prompts and
 // handoff files in prompts/ and handoffs/ next to it.

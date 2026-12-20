@@ -8,7 +8,7 @@ import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, PERSONAL_OWNER } from "./git.mjs";
 import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
 import {
-  KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, liveWorkerCounts,
+  KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, effectiveCap, liveWorkerCounts,
   markActive, markKeys, poolOf, quotaFor, toktopQuota, windowName,
 } from "./router.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
@@ -130,12 +130,14 @@ function evaluateKey(key, { quotaCfg, live, counts, prior, now, retryAt, disable
   }));
   const over = Object.entries(windows).flatMap(([name, w]) => {
     const until = Date.parse(w.resets_at) || retryAt;
-    if (w.used_pct + busy >= lim.ceiling_pct) {
-      return [{ until, reason: `quota ceiling reached (${name}: ${Math.round(w.used_pct + busy)}/${lim.ceiling_pct})`,
-        short: `${name} ${Math.round(w.used_pct + busy)}/${lim.ceiling_pct}` }];
+    const row = rows.find((q) => windowName(q.window) === name);
+    const cap = effectiveCap(key, row, lim.ceiling_pct);
+    if (w.used_pct + busy >= cap.cap) {
+      const shown = `${Math.round(w.used_pct + busy)}/${Math.round(cap.cap)}${cap.ramped ? ` (${cap.note})` : ""}`;
+      return [{ until, reason: `quota ceiling reached (${name}: ${shown})`, short: `${name} ${shown}` }];
     }
     const spent = w.spent_pct + reserved;
-    if (spent >= lim.slice_pct) {
+    if (!cap.full && spent >= lim.slice_pct) {
       return [{ until, reason: `quota slice reached (${name}: +${Math.round(spent)}/${lim.slice_pct})`,
         short: `${name} +${Math.round(spent)}/${lim.slice_pct}` }];
     }
@@ -163,7 +165,7 @@ function candidateReadyAt(c, evals, status, marks, retryAt, now) {
   const pool = poolOf(c.harness, c.model);
   const rows = pool ? (hs.pools?.[pool]?.quota || []) : (hs.quota || []);
   for (const q of rows) {
-    if (typeof q.used_pct === "number" && q.used_pct >= blockAt) {
+    if (typeof q.used_pct === "number" && q.used_pct >= (q.effective_cap_pct ?? blockAt)) {
       blockers.push(Date.parse(q.resets_at) || retryAt);
     }
   }

@@ -1488,16 +1488,16 @@ test("toktop quota past the threshold is picked but flagged", () => {
 
 test("agy blocks at its own block_at_used_pct and is never balanced away", () => {
   const quotas = [paceQuota("agy", "Gemini Models", "weekly", 85, 70), paceQuota("claude-code", "all", "weekly", 40, 70)];
-  const r = JSON.parse(setup({}, { toktop: quotas }).run("pick", "plan", "--json", "--no-sync").out);
+  const r = JSON.parse(setup({}, { toktop: quotas, config: noRamp }).run("pick", "plan", "--json", "--no-sync").out);
   assert.equal(r.model, "gemini-helium-high");
   assert.equal(r.balanced, undefined);
   assert.match(r.warnings.join(" "), /weekly quota 85% used/);
 
-  const spent = JSON.parse(setup({}, { toktop: [quota("agy", "Gemini Models", "weekly", 95)] }).run("pick", "plan", "--json", "--no-sync").out);
+  const spent = JSON.parse(setup({}, { toktop: [quota("agy", "Gemini Models", "weekly", 95)], config: noRamp }).run("pick", "plan", "--json", "--no-sync").out);
   assert.equal(spent.harness, "claude-code");
   assert.match(spent.skipped.find((s) => s.harness === "agy").skipped, /weekly quota 95% used/);
 
-  const global = JSON.parse(setup({}, { toktop: [quota("agy", "Gemini Models", "weekly", 85)], config: (c) => { delete c.harnesses.agy.block_at_used_pct; } })
+  const global = JSON.parse(setup({}, { toktop: [quota("agy", "Gemini Models", "weekly", 85)], config: (c) => { noRamp(c); delete c.harnesses.agy.block_at_used_pct; } })
     .run("pick", "plan", "--json", "--no-sync").out);
   assert.equal(global.harness, "claude-code");
 });
@@ -1589,7 +1589,7 @@ test("balancing moves past an over-pace preferred candidate and explains the pic
   assert.match(t.run("pick", "developer", "--no-sync").out, /balanced: claude-code sonnet \(weekly 70% used, 70% gone, 1\.00x pace, proj 100%; soft 80%\)/);
   const usageOut = t.run("usage").out;
   assert.match(usageOut, /^claude-code: available, 0\/4 workers, 70% used, proj 100%$/m);
-  assert.match(usageOut, /quota weekly 70% used, 70% gone, 1\.00x pace, proj 100%, resets /);
+  assert.match(usageOut, /quota weekly 70% used, 70% gone, 1\.00x pace, proj 100%, cap 88% \(cap 80, ramped: resets in 50h\), resets /);
 
   const earlyBurn = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 45, claudeElapsed: 25, agyClaude: 45, agyElapsed: 75 }) }));
   assert.equal(earlyBurn.model, "claude-opus-5-5-medium", "45% used early in window (proj 180%) balances even under old 60% rule");
@@ -1801,9 +1801,9 @@ test("balancing never moves to a candidate with no reading or a fallback-only on
 });
 
 test("balancing never picks a candidate at the hard block", () => {
-  const r = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 80 }) }));
+  const r = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 70, agyClaude: 80 }), config: noRamp }));
   assert.equal(r.model, "sonnet");
-  const blocked = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 80, agyClaude: 79 }) }));
+  const blocked = pickDeveloper(setup({}, { toktop: balanceQuotas({ claude: 80, agyClaude: 79 }), config: noRamp }));
   assert.equal(blocked.model, "claude-opus-5-5-medium");
   assert.equal(blocked.balanced, undefined);
 });
@@ -2883,12 +2883,75 @@ const FOREMAN_GH = {
   boardProjects: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }],
 };
 
+const weeklyCap = (elapsed, used = 10, extra = {}) => {
+  const t = setup({}, { toktop: [paceQuota("claude-code", "all", "weekly", used, elapsed, extra)] });
+  const s = JSON.parse(t.run("usage", "--json").out)["claude-code"];
+  return { cap: Math.round(s.quota[0].effective_cap_pct * 100) / 100, available: s.available, reasons: s.reasons };
+};
+
+test("ramp: the router's block cap holds to 50% elapsed, rises linearly, and is 95 within 24h of the weekly reset", () => {
+  assert.equal(weeklyCap(10).cap, 80);
+  assert.equal(weeklyCap(50).cap, 80);
+  const at60 = weeklyCap(60).cap;
+  assert.ok(Math.abs(at60 - (80 + 15 * (10 / (100 * (1 - 24 / 168) - 50)))) < 0.1, String(at60));
+  assert.ok(at60 > 80 && at60 < 95);
+  assert.equal(weeklyCap(95).cap, 95);
+  assert.equal(weeklyCap(100 * (1 - 2 / 168)).cap, 95);
+});
+
+test("ramp: a ramped window stays routable above the configured cap, names both caps, and keeps the reserve", () => {
+  assert.equal(weeklyCap(10, 82).available, false);
+  assert.equal(weeklyCap(95, 82).available, true);
+  const blocked = weeklyCap(95, 95);
+  assert.equal(blocked.available, false);
+  assert.match(blocked.reasons.join(" "), /weekly quota 95% used.*\(cap 80, ramped: resets in 8h\)/);
+  assert.equal(weeklyCap(95, 99).available, false);
+});
+
+test("ramp: windows without resets_at or a known length keep the configured cap", () => {
+  assert.equal(weeklyCap(null, 10).cap, 80);
+  const t = setup({}, { toktop: [quota("claude-code", "all", "weekly", 10, { resets_at: iso(3600e3), window_seconds: null, elapsed_pct: 99 })], config: (c) => { c.quota.window_seconds = {}; } });
+  assert.equal(JSON.parse(t.run("usage", "--json").out)["claude-code"].quota[0].effective_cap_pct, 80);
+});
+
+test("ramp: reserve_pct is settable per harness and full_within per window", () => {
+  assert.equal(weeklyCap(95, 10).cap, 95);
+  const t = setup({}, { toktop: [paceQuota("claude-code", "all", "five_hour", 10, 85)], config: (c) => { c.harnesses["claude-code"].reserve_pct = 10; } });
+  assert.equal(JSON.parse(t.run("usage", "--json").out)["claude-code"].quota[0].effective_cap_pct, 90);
+});
+
+test("usage prints the effective cap per window", () => {
+  const t = setup({}, { toktop: [paceQuota("claude-code", "all", "weekly", 62, 90)] });
+  assert.match(t.run("usage").out, /quota weekly .*cap 95% \(cap 80, ramped: resets in 17h\)/);
+});
+
+test("ramp: the foreman ceiling ramps with the window and the slice stops limiting at the full cap", () => {
+  const run = (elapsed, used, state = {}) => foreman("dispatch", {
+    ramp: true, items: [story(3)], config: legacyQuotaConfig, input: { orchestrators: [], in_flight: [], policy_state: state },
+    toktop: [paceQuota("claude-code", "all", "five_hour", 0, 10), paceQuota("claude-code", "all", "weekly", used, elapsed)],
+  }).answer;
+  const early = run(10, 62);
+  assert.equal(early.action, "pause_until");
+  assert.equal(early.reason, "quota ceiling reached (weekly: 62/60)");
+  assert.equal(run(60, 62).action, "dispatch");
+  const late = run(95, 62);
+  assert.equal(late.action, "dispatch");
+  const spent = { quota: { weekly: { resets_at: iso(8 * 3600e3), baseline_pct: 20 } } };
+  assert.equal(run(60, 62, spent).reason, "quota slice reached (weekly: +42/30)");
+  assert.equal(run(95, 62, spent).action, "dispatch");
+  const reserve = run(95, 96);
+  assert.match(reserve.reason, /^quota ceiling reached \(weekly: 96\/95 \(cap 60, ramped: resets in 8h\)\)$/);
+});
+
+const noRamp = (m) => { delete m.quota.ramp; };
+
 const claudeQuota = (fiveHour, weekly, extra = {}) => [
   quota("claude-code", "all", "five_hour", fiveHour, extra), quota("claude-code", "all", "weekly", weekly, extra),
 ];
 
-function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null } = {}) {
-  const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh }, workers, toktop, config });
+function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false } = {}) {
+  const withConfig = (m) => { if (!ramp) noRamp(m); config?.(m); };
+  const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh }, workers, toktop, config: withConfig });
   const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
   const stdin = { ...JSON.parse(fs.readFileSync(new URL(`./fixtures/foreman/${name}.json`, import.meta.url), "utf8")), repo, ...input };
   const r = t.feed(JSON.stringify(stdin), "foreman-cycle", ...args);
