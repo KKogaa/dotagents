@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  GATE, asksHuman, awaitsSubagent, classifyDialog, finalReport, interrupted, isRunningFooter, openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+  GATE, agyBackgroundTask, asksHuman, awaitsSubagent, classifyDialog, finalReport, interrupted, isRunningFooter, openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
@@ -422,6 +422,9 @@ export function settle(w, agent, text = capture(w)) {
   if (awaitsSubagent(text)) {
     return { outcome: `${w.harness} shows done, but it is waiting on a subagent and wakes with the result: wait again`, code: 5, subagent: true };
   }
+  if (agent.status === "done" && agyBackgroundTask(text, w.harness)) {
+    return { outcome: `${w.harness} shows done, but a background task is still running`, code: 5, backgroundTask: true };
+  }
   return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true, gate: null };
 }
 
@@ -432,7 +435,8 @@ function prunedResult(w) {
 }
 
 const reportsFinished = (w, agent, text) => agent?.status === "done" && finalReport(text) &&
-  !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && !asksHuman(text) && !awaitsSubagent(text);
+  !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && !asksHuman(text) && !awaitsSubagent(text) &&
+  !agyBackgroundTask(text, w.harness);
 
 function pruneMode(w, res, firstTurn) {
   if (firstTurn && res.code === 6) return "never-started";
@@ -487,7 +491,8 @@ function report(w, { outcome, code, cleanup, lastOutput, gate }, start, opts, re
 function timedOut(w, agent) {
   if (agent?.status === "check") return settle(w, agent);
   const text = capture(w);
-  if (openHumanPrompt(text, w.harness) || agent?.status === "waiting" || (agent?.status === "done" && awaitsSubagent(text))) return settle(w, agent, text);
+  if (openHumanPrompt(text, w.harness) || agent?.status === "waiting" ||
+    (agent?.status === "done" && (awaitsSubagent(text) || agyBackgroundTask(text, w.harness)))) return settle(w, agent, text);
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -511,7 +516,7 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
     if (agent) seen = true;
     const text = agent ? capture(w) : null;
     const runningFooter = isRunningFooter(text);
-    if (agent?.status === "working" || runningFooter) sawWorking = true;
+    if (agent?.status === "working" || runningFooter || agyBackgroundTask(text, w.harness)) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
     if (agent && openHumanPrompt(text, w.harness)) return { ...settle(w, agent, text), agent };
@@ -529,6 +534,10 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
       if (firstTurn) return { outcome: "took its first turn (waiting on a subagent)", code: 0, agent };
       const failed = nudgeStalledSubagentWait(w, agent);
       if (failed) return { ...failed, agent };
+      continue;
+    }
+    if (agent?.status === "done" && agyBackgroundTask(text, w.harness)) {
+      if (firstTurn) return { outcome: "took its first turn (running a background task)", code: 0, agent };
       continue;
     }
     if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {

@@ -3049,6 +3049,96 @@ test("foreman-cycle classifies the item's worker as wait does: a gate is reporte
   assert.deepEqual(run("done", SUMMARY), ["failed"]);
 });
 
+const AGY_ORCH_BG_PANE = [
+  "Started the #144 worker. Waiting for it to finish.",
+  "● [06:05:12] fleet-worker wait workmux:fix-144-per-pane-revision-cas --timeout 25m running",
+  "",
+  "─".repeat(100),
+  ">",
+  "─".repeat(100),
+  "? for shortcuts    1 task(s) · auto · Gemini · high",
+].join("\n");
+
+const AGY_WORKER_BG_PANE = [
+  "Running verification tests for #144.",
+  "● [06:05:30] just check && just itest tests/test_agent_state.py running",
+  "",
+  "─".repeat(100),
+  ">",
+  "─".repeat(100),
+  "? for shortcuts    1 task(s) · auto · Gemini · medium",
+].join("\n");
+
+const AGY_WORKER_FINISHED_PANE = [
+  "● [06:05:30] just check && just itest tests/test_agent_state.py running",
+  "Final report: PR #145 opened and Ready to merge. All checks passed.",
+  "",
+  "─".repeat(100),
+  ">",
+  "─".repeat(100),
+  "? for shortcuts    auto · Gemini · medium",
+].join("\n");
+
+test("wait treats agy background tasks as running and leaves other harnesses unchanged", () => {
+  const lineOnly = [
+    "Running checks.",
+    "● [06:05:30] just check running",
+    "─".repeat(100),
+    ">",
+    "─".repeat(100),
+    "? for shortcuts    auto · Gemini · medium",
+  ].join("\n");
+  const footerOnly = [
+    "Waiting for background command.",
+    "─".repeat(100),
+    ">",
+    "─".repeat(100),
+    "? for shortcuts    2 task(s) · auto · Gemini · medium",
+  ].join("\n");
+  for (const screen of [AGY_WORKER_BG_PANE, AGY_ORCH_BG_PANE, lineOnly, footerOnly]) {
+    const r = agyWait(screen);
+    assert.equal(r.code, 5, `${screen}: ${r.out}`);
+    assert.match(r.out, /background task is still running/);
+  }
+  assert.equal(agyWait(AGY_WORKER_FINISHED_PANE).code, 0);
+  const zeroTasks = AGY_WORKER_FINISHED_PANE.replace("auto · Gemini · medium", "0 task(s) · auto · Gemini · medium");
+  assert.equal(agyWait(zeroTasks).code, 0);
+  for (const harness of ["claude-code", "copilot", "opencode"]) {
+    assert.equal(agyWait(AGY_WORKER_BG_PANE, { harness }).code, 0, harness);
+  }
+});
+
+test("foreman-cycle returns no outcome while agy orchestrator or worker runs a background task", () => {
+  const runCase = ({ orchState = "done", orchScreen = null, workerScreen = null, withWorker = true } = {}) => {
+    const t = setup();
+    const wt = repoAt(path.join(t.dir, "wt"), { branch: "fix/6-per-pane-revision-cas" });
+    const w = worker("fix-6-per-pane-revision-cas", "agy", "gemini-helium-medium", {
+      repo: wt, path: wt, branch: "fix/6-per-pane-revision-cas", spawnedAt: "2026-01-02T00:00:00Z",
+    });
+    const agents = [
+      { ...agent("orchestrator-foreman-38", "agy", "done"), window_name: "orchestrator-foreman-38", pane_id: "%38" },
+      ...(withWorker ? [{ ...agent(w.name, "agy", "done"), pane_id: "%39" }] : []),
+    ];
+    const captures = {
+      ...(orchScreen ? { "%38": orchScreen } : {}),
+      ...(withWorker && workerScreen ? { [`proj:${w.name}`]: workerScreen } : {}),
+    };
+    const r = foreman("outcomes", {
+      input: {
+        orchestrators: [{ window: "orchestrator-foreman-38", item: "KKogaa/proj#6", started_at: "2026-01-01T00:00:00Z", state: orchState }],
+      },
+      wm: { agents, captures },
+      workers: withWorker ? { [`proj:${w.name}`]: w } : {},
+    });
+    assert.equal(r.code, 0, r.err);
+    return (r.answer.outcomes || []).map((o) => o.result);
+  };
+  assert.deepEqual(runCase({ orchScreen: AGY_ORCH_BG_PANE, workerScreen: AGY_WORKER_BG_PANE }), []);
+  assert.deepEqual(runCase({ orchScreen: AGY_ORCH_BG_PANE, withWorker: false }), []);
+  assert.deepEqual(runCase({ orchScreen: AGY_WORKER_FINISHED_PANE, workerScreen: AGY_WORKER_BG_PANE }), []);
+  assert.deepEqual(runCase({ orchScreen: AGY_WORKER_FINISHED_PANE, workerScreen: AGY_WORKER_FINISHED_PANE }), ["failed"]);
+});
+
 test("foreman-cycle exits non-zero and prints nothing on an unknown version or a board or gh failure", () => {
   const items = [story(3)];
   const failures = [
