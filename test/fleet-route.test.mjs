@@ -3103,6 +3103,21 @@ test("wait treats agy background tasks as running and leaves other harnesses unc
   assert.equal(agyWait(AGY_WORKER_FINISHED_PANE).code, 0);
   const zeroTasks = AGY_WORKER_FINISHED_PANE.replace("auto · Gemini · medium", "0 task(s) · auto · Gemini · medium");
   assert.equal(agyWait(zeroTasks).code, 0);
+  assert.equal(agyWait("Completed 2 tasks.").code, 0);
+  const quotaWithBg = AGY_WORKER_BG_PANE.replace(
+    "Running verification tests for #144.",
+    "You've hit your limit · resets in 2h",
+  );
+  assert.equal(agyWait(quotaWithBg).code, 4);
+  const asksWithBg = [
+    "● [06:05:30] just check running",
+    "Should I proceed with the push?",
+    "─".repeat(100),
+    ">",
+    "─".repeat(100),
+    "? for shortcuts    1 task(s) · auto · Gemini · medium",
+  ].join("\n");
+  assert.equal(agyWait(asksWithBg).code, 2);
   for (const harness of ["claude-code", "copilot", "opencode"]) {
     assert.equal(agyWait(AGY_WORKER_BG_PANE, { harness }).code, 0, harness);
   }

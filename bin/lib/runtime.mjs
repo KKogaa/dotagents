@@ -537,6 +537,8 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
       continue;
     }
     if (agent?.status === "done" && agyBackgroundTask(text, w.harness)) {
+      const settled = settle(w, agent, text);
+      if (!settled.backgroundTask) return { ...settled, agent };
       if (firstTurn) return { outcome: "took its first turn (running a background task)", code: 0, agent };
       continue;
     }
