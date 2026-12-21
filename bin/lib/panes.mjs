@@ -59,11 +59,32 @@ export function openAgyDialog(text) {
 
 const FINAL_REPORT = /^(?:[●⏺•✦]\s*)?(?:\*\*)?Final report:/;
 const NEXT_TURN = /^(?:[●⏺]|[>❯]\s)/;
+const AGY_BG_LINE = /^[●⏺•]\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s+.*\brunning\s*$/i;
+const AGY_BG_FOOTER = /\b[1-9]\d*\s+task(?:\(s\)|s)?\b/i;
 
 // agy's input box can hold a "> Auto mode: ..." placeholder, which would read as a new turn.
+function agyBoxTop(lines) {
+  return lines.findLastIndex((l, i) => l.startsWith("───") && lines[i + 1]?.startsWith(">") && lines[i + 2]?.startsWith("───"));
+}
+
 function aboveAgyBox(lines) {
-  const top = lines.findLastIndex((l, i) => l.startsWith("───") && lines[i + 1]?.startsWith(">") && lines[i + 2]?.startsWith("───"));
+  const top = agyBoxTop(lines);
   return top < 0 ? lines : lines.slice(0, top);
+}
+
+function agyFooterLines(lines) {
+  const top = agyBoxTop(lines);
+  if (top >= 0) return lines.slice(top + 3).filter(Boolean);
+  return lines.filter(Boolean).slice(-5).filter((l) => /for shortcuts|·/i.test(l));
+}
+
+export function agyBackgroundTask(text, harness) {
+  if (harness !== "agy") return false;
+  const lines = String(text || "").split("\n").map((l) => l.trim());
+  const body = aboveAgyBox(lines);
+  const report = body.findLastIndex((l) => FINAL_REPORT.test(l));
+  if (body.slice(report + 1).some((l) => AGY_BG_LINE.test(l))) return true;
+  return agyFooterLines(lines).some((l) => AGY_BG_FOOTER.test(l));
 }
 
 export function finalReport(text) {

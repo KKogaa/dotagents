@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import * as workmux from "./workmux.mjs";
 import { die } from "./cli.mjs";
-import { ROOT, CONFIG } from "./config.mjs";
+import { ROOT, CONFIG, TERMINAL } from "./config.mjs";
+import { agyBackgroundTask } from "./panes.mjs";
 import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, PERSONAL_OWNER } from "./git.mjs";
 import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
@@ -369,6 +370,17 @@ function workerState(w, agents) {
   return { state: res.done ? "ended" : "running" };
 }
 
+function orchestratorRunning(o, agents) {
+  if (o.state === "running") return true;
+  const agent = o.window && (agents || []).find((a) => a.window_name === o.window || a.worktree === o.window);
+  if (!agent || agent.status !== "done") return false;
+  const harness = KIND_HARNESS[agent.agent_kind] || o.harness;
+  if (harness !== "agy") return false;
+  const target = agent.pane_id || (agent.project && agent.worktree ? `${agent.project}:${agent.worktree}` : o.window);
+  const text = workmux.capture(target, TERMINAL.capture_lines);
+  return text !== null && agyBackgroundTask(text, harness);
+}
+
 function itemOutcome(item, { input, repoSlug, dispatchedAt, prsOf, agents }) {
   const ref = itemRef(item, repoSlug);
   const { slug } = ref;
@@ -382,7 +394,7 @@ function itemOutcome(item, { input, repoSlug, dispatchedAt, prsOf, agents }) {
   const workers = workersForItem(ref, prs, since).map((w) => workerState(w, agents));
   const gated = workers.find((w) => w.state === "gated");
   if (gated) return { item, result: "gated", detail: gated.detail };
-  if (orchestrators.some((o) => o.state === "running") || workers.some((w) => w.state === "running")) return null;
+  if (orchestrators.some((o) => orchestratorRunning(o, agents)) || workers.some((w) => w.state === "running")) return null;
   const open = prs.find((p) => p.state === "OPEN");
   if (open) {
     if (!isPersonalSlug(slug)) return { item, result: "gated", detail: `PR #${open.number} waits for a human to merge it` };
