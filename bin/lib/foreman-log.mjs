@@ -31,13 +31,10 @@ function isFlat(windows) {
 export function quotaUsed(windows) {
   if (!windows) return {};
   const byKey = isFlat(windows) ? { quota: windows } : windows;
-  const used = {};
-  for (const [key, wins] of Object.entries(byKey)) {
-    for (const [name, w] of Object.entries(wins || {})) {
-      if (typeof w?.used_pct === "number") used[`${key}:${name}`] = Math.round(w.used_pct);
-    }
-  }
-  return used;
+  return Object.fromEntries(Object.entries(byKey)
+    .flatMap(([key, wins]) => Object.entries(wins || {}).map(([name, w]) => [`${key}:${name}`, w?.used_pct]))
+    .filter(([, pct]) => typeof pct === "number")
+    .map(([k, pct]) => [k, Math.round(pct)]));
 }
 
 function outcomeRow(o, { repoSlug, proposals }) {
