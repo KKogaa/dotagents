@@ -57,6 +57,9 @@
 //       ended chains by agent, harness, model, effort, kind or config (comma-separated) with
 //       counts and rates above --min-n (default 5); --run prints every row for that run in time
 //       order. Read-only.
+//   fleet-route runs backfill [--dry-run]
+//       Backfill start and outcome rows (source: "backfill", config: null) for runs without an
+//       outcome row, finding each PR by repo and branch. Idempotent; --dry-run writes nothing.
 //   fleet-route roles
 //       The roles, their agents and candidates from fleet-models.json.
 //
@@ -85,6 +88,7 @@ import { CONFIG } from "./lib/config.mjs";
 import { foremanCycle } from "./lib/foreman.mjs";
 import { permissions } from "./lib/permissions.mjs";
 import { mark, pick, sync, usageReport } from "./lib/router.mjs";
+import { runsBackfill } from "./lib/runs-backfill.mjs";
 import { runsReport } from "./lib/runs.mjs";
 import { SOURCE } from "./lib/runtime.mjs";
 
@@ -112,7 +116,7 @@ const commands = {
   sync: () => sync({ dryRun: !!opts["dry-run"], json: !!opts.json }, SOURCE),
   permissions: () => permissions(opts),
   "foreman-cycle": () => foremanCycle(opts),
-  runs: () => runsReport(opts),
+  runs: () => (pos[0] === "backfill" ? runsBackfill(opts) : runsReport(opts)),
   roles: () => {
     for (const [name, r] of Object.entries(CONFIG.roles)) {
       console.log(`${name.padEnd(10)} ${(r.agents || []).join(", ")}`);
