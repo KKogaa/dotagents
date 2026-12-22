@@ -9,7 +9,7 @@ import {
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
-import { readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact } from "./facts.mjs";
+import { MAX_ROW_BYTES, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact } from "./facts.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -17,7 +17,7 @@ import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
 import {
-  poolOf, markActive, quotaFor, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync,
+  poolOf, markActive, quotaFor, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost,
 } from "./router.mjs";
 
 const asSnapshot = (a) => ({
@@ -1305,14 +1305,48 @@ export function stopReasonFor({ handoff, prState, reportSaved, quota, statusEven
   return "unknown";
 }
 
+const costSort = (a, b) => {
+  const aHas = typeof a.cost_usd === "number";
+  const bHas = typeof b.cost_usd === "number";
+  if (aHas && bHas) return b.cost_usd - a.cost_usd;
+  if (aHas) return -1;
+  if (bHas) return 1;
+  return 0;
+};
+
+function costFactFields(runId, cost) {
+  if (cost.missing) return { entries: null, missing: cost.missing };
+  const sorted = [...cost.entries].sort(costSort);
+  const fits = (payload) => Buffer.byteLength(`${JSON.stringify({
+    schema_version: 1, run_id: runId, at: "0000-00-00T00:00:00Z", type: "cost", ...payload,
+  })}\n`) <= MAX_ROW_BYTES;
+  const full = { scope: cost.scope, entries: sorted };
+  if (fits(full)) return full;
+  const kept = [];
+  for (const entry of sorted) {
+    if (!fits({ scope: cost.scope, entries: [...kept, entry], truncated: true })) break;
+    kept.push(entry);
+  }
+  return { scope: cost.scope, entries: kept, truncated: true };
+}
+
 function recordOutcome(w, {
   pr, ghFailed, reason, agent, handoffs, now,
   finalText = null, reportSaved = false,
-  spawnedAt = w.spawnedAt, endedAt = null, target = targetOf(w),
+  spawnedAt = w.spawnedAt, endedAt = null, target = targetOf(w), recordCost = true,
 }) {
   if (!w.runId) return false;
   const { fields, missing } = outcomeFromPr(pr, ghFailed, spawnedAt);
   const lastMs = agentAt(agent) || now;
+  const endTs = endedAt ?? toRfc3339(lastMs);
+  if (recordCost) {
+    const cost = toktopCost(w.path, { since: toRfc3339(spawnedAt), until: endTs });
+    const prevCost = readLatestFacts("cost").get(w.runId);
+    const hasCostEntries = Array.isArray(prevCost?.entries);
+    if (!(hasCostEntries && cost.missing)) {
+      tryAppendFact("cost", w.runId, costFactFields(w.runId, cost));
+    }
+  }
   const quota = Boolean(w.harness && (hasQuotaMark(w.harness, w.model, lastMs) ||
     (finalText && classifyWorker(w, agent && asSnapshot(agent), finalText)?.kind === "quota")));
   const statusEvents = readStatusEvents(w.runId);
@@ -1327,7 +1361,6 @@ function recordOutcome(w, {
     reason,
     hasPr: Boolean(pr),
   });
-  const endTs = endedAt ?? toRfc3339(lastMs);
   tryAppendFact("outcome", w.runId, {
     stop_reason: stopReason,
     ...fields,
@@ -1341,6 +1374,7 @@ function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }
   const outcomes = readLatestFacts("outcome");
   if (!outcomes.size) return;
   const starts = readLatestFacts("start");
+  const costs = readLatestFacts("cost");
   for (const [runId, prev] of outcomes) {
     if (recordedRunIds.has(runId)) continue;
     const needsRefresh = prev.pr_state === "open" || (Array.isArray(prev.missing) && prev.missing.includes("pr"));
@@ -1351,10 +1385,16 @@ function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }
     if (!slug) continue;
     const pr = resolvePrForWorker(gh, slug, { pr: prev.pr, branch: start.branch }, null);
     if (!pr || (pr.state !== "MERGED" && pr.state !== "CLOSED")) continue;
+    const prevCost = costs.get(runId);
+    const hasCostEntries = Array.isArray(prevCost?.entries);
+    const cost = toktopCost(start.worktree_path ?? null, { since: toRfc3339(start.at), until: prev.ended_at ?? null });
     recordOutcome(
-      { runId, harness: start.harness, model: start.model, repo: start.repo, branch: start.branch, spawnedAt: start.at },
-      { pr, ghFailed: false, reason: null, agent: null, handoffs, now, spawnedAt: start.at, endedAt: prev.ended_at ?? null, target: "" },
+      { runId, path: start.worktree_path ?? null, harness: start.harness, model: start.model, repo: start.repo, branch: start.branch, spawnedAt: start.at },
+      { pr, ghFailed: false, reason: null, agent: null, handoffs, now, spawnedAt: start.at, endedAt: prev.ended_at ?? null, target: "", recordCost: false },
     );
+    if (!(hasCostEntries && cost.missing)) {
+      tryAppendFact("cost", runId, costFactFields(runId, cost));
+    }
   }
 }
 
