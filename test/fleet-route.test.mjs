@@ -4907,3 +4907,179 @@ test("fleet-route runs succeeds when no run-data files exist and creates none", 
   assert.equal(fs.existsSync(path.join(t.dir, "state", "workmux", "run-events.jsonl")), false);
   assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "run-facts.jsonl")), false);
 });
+
+test("fleet-route runs --by computes group metrics, exclusions, chains, and --min-n", () => {
+  const t = setup();
+  const baseMs = Date.parse("2026-01-10T10:00:00Z");
+  const at = (offsetHours) => new Date(baseMs + offsetHours * 3600_000).toISOString().replace(/\.\d+Z$/, "Z");
+  const unix = (offsetHours) => Math.floor((baseMs + offsetHours * 3600_000) / 1000);
+
+  const ids = {
+    s1: "6b1f0a00-0000000000000401",
+    s2Root: "6b1f0a00-0000000000000402",
+    s2Child: "6b1f0a00-0000000000000403",
+    s3Fail: "6b1f0a00-0000000000000404",
+    s4Report: "6b1f0a00-0000000000000405",
+    s5Hand: "6b1f0a00-0000000000000406",
+    s6Dead: "6b1f0a00-0000000000000407",
+    s7NoOutcome: "6b1f0a00-0000000000000408",
+    openRun: "6b1f0a00-0000000000000409",
+    agy1: "6b1f0a00-0000000000000410",
+    agy2: "6b1f0a00-0000000000000411",
+  };
+
+  const files = writeRunData(t, {
+    headers: [
+      { id: ids.s1, harness: "claude-code", model: "sonnet", agent: "developer", started_at: unix(0), ended_at: unix(1) },
+      { id: ids.s2Root, harness: "claude-code", model: "sonnet", agent: "developer", started_at: unix(2), ended_at: unix(3) },
+      { id: ids.s2Child, parent_run_id: ids.s2Root, harness: "copilot", model: "auto", agent: "developer", started_at: unix(3), ended_at: unix(5) },
+      { id: ids.s3Fail, harness: "claude-code", model: "sonnet", agent: "developer", started_at: unix(6), ended_at: unix(8) },
+      { id: ids.s4Report, harness: "claude-code", model: "sonnet", agent: "reviewer", started_at: unix(9), ended_at: unix(10) },
+      { id: ids.s5Hand, harness: "claude-code", model: "sonnet", agent: "developer", started_at: unix(11), ended_at: unix(12) },
+      { id: ids.s6Dead, harness: "claude-code", model: "sonnet", agent: "developer", started_at: unix(13), ended_at: unix(14) },
+      { id: ids.s7NoOutcome, harness: "claude-code", model: "sonnet", agent: "developer", started_at: unix(15), ended_at: unix(16) },
+      { id: ids.openRun, harness: "claude-code", model: "sonnet", agent: "developer", started_at: unix(17) },
+      { id: ids.agy1, harness: "agy", model: "gemini", agent: "developer", started_at: unix(18), ended_at: unix(19) },
+      { id: ids.agy2, harness: "agy", model: "gemini", agent: "developer", started_at: unix(20), ended_at: unix(21) },
+    ],
+    events: [
+      { schema_version: 1, run_id: ids.s1, at: at(0), type: "status", from: null, to: "working" },
+      { schema_version: 1, run_id: ids.s1, at: at(0.5), type: "status", from: "working", to: "waiting" },
+      { schema_version: 1, run_id: ids.s1, at: at(1), type: "status", from: "waiting", to: "done" },
+      { schema_version: 1, run_id: ids.s3Fail, at: at(6), type: "status", from: null, to: "working" },
+      { schema_version: 1, run_id: ids.s3Fail, at: at(8), type: "status", from: "working", to: "done" },
+    ],
+    facts: [
+      { schema_version: 1, run_id: ids.s1, at: at(0), type: "start", agent: "developer", harness: "claude-code", model: "sonnet", kind: "feature" },
+      { schema_version: 1, run_id: ids.s1, at: at(0.5), type: "intervention", kind: "send", actor: "orchestrator", text_bytes: 10 },
+      { schema_version: 1, run_id: ids.s1, at: at(1), type: "outcome", stop_reason: "merged", pr: 1, pr_state: "merged", ci: "pass", spawn_to_merge_seconds: 100, ended_at: at(1) },
+      { schema_version: 1, run_id: ids.s1, at: at(1), type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 100, output: 0, cache_read: 0, cache_write: 0, cost_usd: 1.0, sessions: 1 }] },
+
+      { schema_version: 1, run_id: ids.s2Root, at: at(2), type: "start", agent: "developer", harness: "claude-code", model: "sonnet", kind: "feature" },
+      { schema_version: 1, run_id: ids.s2Root, at: at(3), type: "handoff", from_harness: "claude-code", from_model: "sonnet", to_harness: "copilot", to_model: "auto", why: "quota", patch_path: null, files_carried: 1 },
+      { schema_version: 1, run_id: ids.s2Root, at: at(3), type: "outcome", stop_reason: "handoff", pr: null, pr_state: null, ended_at: at(3) },
+      { schema_version: 1, run_id: ids.s2Root, at: at(3), type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 200, output: 0, cache_read: 0, cache_write: 0, cost_usd: 0.5, sessions: 1 }] },
+
+      { schema_version: 1, run_id: ids.s2Child, at: at(3), type: "start", agent: "developer", harness: "copilot", model: "auto", parent_run_id: ids.s2Root, root_run_id: ids.s2Root },
+      { schema_version: 1, run_id: ids.s2Child, at: at(4), type: "intervention", kind: "continue", actor: "auto" },
+      { schema_version: 1, run_id: ids.s2Child, at: at(5), type: "outcome", stop_reason: "merged", pr: 2, pr_state: "merged", ci: "pass", spawn_to_merge_seconds: 200, ended_at: at(5) },
+      { schema_version: 1, run_id: ids.s2Child, at: at(5), type: "cost", scope: "run", entries: [{ harness: "copilot", model: "auto", subagent: null, input: 300, output: 0, cache_read: 0, cache_write: 0, cost_usd: 1.5, sessions: 1 }] },
+
+      { schema_version: 1, run_id: ids.s3Fail, at: at(6), type: "start", agent: "developer", harness: "claude-code", model: "sonnet", kind: "feature" },
+      { schema_version: 1, run_id: ids.s3Fail, at: at(8), type: "outcome", stop_reason: "closed", pr: 3, pr_state: "closed", ci: "fail", spawn_to_merge_seconds: 300, ended_at: at(8) },
+      { schema_version: 1, run_id: ids.s3Fail, at: at(8), type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 400, output: 0, cache_read: 0, cache_write: 0, cost_usd: 2.0, sessions: 1 }] },
+
+      { schema_version: 1, run_id: ids.s4Report, at: at(9), type: "start", agent: "reviewer", harness: "claude-code", model: "sonnet", kind: "report" },
+      { schema_version: 1, run_id: ids.s4Report, at: at(10), type: "outcome", stop_reason: "report-saved", pr: null, pr_state: null, spawn_to_merge_seconds: 400, ended_at: at(10) },
+      { schema_version: 1, run_id: ids.s4Report, at: at(10), type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 600, output: 0, cache_read: 0, cache_write: 0, cost_usd: 0.5, sessions: 1 }] },
+
+      { schema_version: 1, run_id: ids.s5Hand, at: at(12), type: "outcome", stop_reason: "merged", pr: 5, pr_state: "merged", ci: "pass", spawn_to_merge_seconds: 500, ended_at: at(12) },
+      { schema_version: 1, run_id: ids.s5Hand, at: at(12), type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 700, output: 0, cache_read: 0, cache_write: 0, cost_usd: 0.5, sessions: 1 }] },
+
+      { schema_version: 1, run_id: ids.s6Dead, at: at(13), type: "start", agent: "developer", harness: "claude-code", model: "sonnet", kind: "feature" },
+      { schema_version: 1, run_id: ids.s6Dead, at: at(14), type: "outcome", stop_reason: "dead-spawn", pr: null, pr_state: null, spawn_to_merge_seconds: 600, ended_at: at(14) },
+
+      { schema_version: 1, run_id: ids.s7NoOutcome, at: at(15), type: "start", agent: "developer", harness: "claude-code", model: "sonnet", kind: "feature" },
+
+      { schema_version: 1, run_id: ids.agy1, at: at(18), type: "start", agent: "developer", harness: "agy", model: "gemini" },
+      { schema_version: 1, run_id: ids.agy1, at: at(19), type: "outcome", stop_reason: "merged", pr: 10, pr_state: "merged", ci: "pass", ended_at: at(19) },
+      { schema_version: 1, run_id: ids.agy2, at: at(20), type: "start", agent: "developer", harness: "agy", model: "gemini" },
+      { schema_version: 1, run_id: ids.agy2, at: at(21), type: "outcome", stop_reason: "abandoned", pr: null, pr_state: null, ended_at: at(21) },
+    ],
+  });
+
+  const before = snapshotFiles(files);
+  const res = t.run("runs", "--by", "harness,model", "--json");
+  assert.equal(res.code, 0, res.err);
+  const data = JSON.parse(res.out);
+  assert.equal(data.schema_version, 1);
+  assert.deepEqual(data.by, ["harness", "model"]);
+  assert.equal(data.min_n, 5);
+  assert.deepEqual(data.summary, {
+    from: at(0),
+    to: at(20),
+    total_runs: 9,
+    missing_outcome: 1,
+    missing_cost: 4,
+  });
+
+  assert.equal(data.groups.length, 2);
+  const sonnet = data.groups[0];
+  assert.equal(sonnet.group, "claude-code / sonnet");
+  assert.equal(sonnet.runs, 7);
+  assert.equal(sonnet.too_few_runs, false);
+  assert.deepEqual(sonnet.excluded, { report: 1, hand_spawned: 1, dead_spawn: 1 });
+  assert.equal(sonnet.eligible_for_success, 3);
+  assert.equal(sonnet.successes, 2);
+  assert.equal(sonnet.success_rate, 0.6667);
+  assert.equal(sonnet.merged_prs, 3);
+  assert.equal(sonnet.cycle_median_seconds, 500);
+  assert.equal(sonnet.cycle_p90_seconds, 3800);
+  assert.equal(sonnet.cost_median_usd, 1);
+  assert.equal(sonnet.cost_per_merged_pr_usd, 2);
+  assert.equal(sonnet.tokens_median, 500);
+  assert.equal(sonnet.interventions_per_run, 0.2857);
+  assert.equal(sonnet.handoffs_per_run, 0.1429);
+  assert.equal(sonnet.waiting_share, 0.1667);
+
+  const agy = data.groups[1];
+  assert.equal(agy.group, "agy / gemini");
+  assert.equal(agy.runs, 2);
+  assert.equal(agy.too_few_runs, true);
+  assert.equal(agy.success_rate, null);
+  assert.equal(agy.cycle_median_seconds, null);
+  assert.equal(agy.cost_median_usd, null);
+
+  const textRes = t.run("runs", "--by", "harness,model");
+  assert.equal(textRes.code, 0, textRes.err);
+  assert.match(textRes.out, /Summary: 2026-01-10T10:00Z to 2026-01-11T06:00Z \| total runs: 9 \| missing outcome: 1 \| missing cost: 4/);
+  assert.match(textRes.out, /GROUP\s+RUNS\s+REPORT\s+HAND\s+DEAD\s+SUCCESS\s+CYCLE MED\s+CYCLE P90\s+COST MED\s+\$\/MERGED\s+TOK MED\s+INT\/RUN\s+HO\/RUN\s+WAIT%/);
+  assert.match(textRes.out, /claude-code \/ sonnet\s+7\s+1\s+1\s+1\s+67%\s+8m20s\s+1h3m\s+\$1\.00\s+\$2\.00\s+500\s+0\.29\s+0\.14\s+17%/);
+  assert.match(textRes.out, /agy \/ gemini\s+2\s+0\s+0\s+0\s+too few runs/);
+
+  const min2 = JSON.parse(t.run("runs", "--by", "harness,model", "--min-n", "2", "--json").out);
+  assert.equal(min2.min_n, 2);
+  assert.equal(min2.groups[1].too_few_runs, false);
+  assert.equal(min2.groups[1].success_rate, 0.5);
+
+  const badBy = t.run("runs", "--by", "bogus");
+  assert.notEqual(badBy.code, 0);
+  const missingBy = t.run("runs", "--by");
+  assert.notEqual(missingBy.code, 0);
+  const badMin = t.run("runs", "--by", "harness", "--min-n", "0");
+  assert.notEqual(badMin.code, 0);
+
+  assert.deepEqual(snapshotFiles(files), before, "fleet-route runs --by must be read-only");
+});
+
+test("fleet-route runs --by config groups by commit and workmux version in time order", () => {
+  const t = setup();
+  const c1 = "6b1f0a00-0000000000000501";
+  const c2 = "6b1f0a00-0000000000000502";
+  const c3 = "6b1f0a00-0000000000000503";
+  const c4 = "6b1f0a00-0000000000000504";
+
+  writeRunData(t, {
+    headers: [
+      { id: c1, workmux_version: "0.1.100", started_at: Date.parse("2026-01-01T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-01T11:00:00Z") / 1000 },
+      { id: c2, workmux_version: "0.1.100", started_at: Date.parse("2026-01-05T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-05T11:00:00Z") / 1000 },
+      { id: c3, workmux_version: "0.1.200", started_at: Date.parse("2026-01-06T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-06T11:00:00Z") / 1000 },
+      { id: c4, workmux_version: "0.1.200", started_at: Date.parse("2026-01-07T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-07T11:00:00Z") / 1000 },
+    ],
+    facts: [
+      { schema_version: 1, run_id: c1, at: "2026-01-01T10:00:00Z", type: "start", harness: "claude-code", model: "sonnet", config: { commit: "aaaaaaa111", workmux_version: "workmux 0.1.100" } },
+      { schema_version: 1, run_id: c2, at: "2026-01-05T10:00:00Z", type: "start", harness: "claude-code", model: "sonnet", config: { commit: "bbbbbbb222", workmux_version: "workmux 0.1.100" } },
+      { schema_version: 1, run_id: c3, at: "2026-01-06T10:00:00Z", type: "start", harness: "claude-code", model: "sonnet", config: { commit: "bbbbbbb222", workmux_version: "workmux 0.1.200" } },
+      { schema_version: 1, run_id: c4, at: "2026-01-07T10:00:00Z", type: "start", harness: "claude-code", model: "sonnet", config: { commit: "bbbbbbb222", workmux_version: "0.1.200" } },
+    ],
+  });
+
+  const res = t.run("runs", "--by", "config", "--json");
+  assert.equal(res.code, 0, res.err);
+  const data = JSON.parse(res.out);
+  assert.deepEqual(data.groups.map((g) => [g.group, g.runs]), [
+    ["aaaaaaa (0.1.100)", 1],
+    ["bbbbbbb (0.1.100)", 1],
+    ["bbbbbbb (0.1.200)", 2],
+  ]);
+});
