@@ -395,8 +395,11 @@ close or edit the PR, never resolve threads, and no other `gh` writes.
   `ls-files`, `grep`, `blame`, `branch --show-current`, `symbolic-ref`,
   `remote get-url`. Never `switch`, `checkout`, `merge`, `reset`, `stash`, `commit`,
   `push`, `rebase`, `cherry-pick`, `clean` or `worktree`.
-- `gh`: the read commands above, the publish calls, and `board move` per the
-  single verifier gate. Nothing else that writes.
+- `gh`: the read commands above, the publish calls, and `board move <issue> in-progress`
+  when a review fails (never `board move <issue> done` or `gh issue close`: a card
+  moves to Done only when its PR merges via `Closes #<issue>` and the GitHub Project
+  workflow, which keeps Project 6's Auto-close issue workflow safe). Nothing else that
+  writes.
 - One command per call, no `&&`, `;` or pipes (except `--jq`), so permission rules
   can approve each one; batch independent read-only calls in parallel in the same turn.
 - Report only what the code shows and you can quote; never invent a finding to fill

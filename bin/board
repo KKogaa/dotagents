@@ -7,7 +7,7 @@
 //   board ready                       every ready, unblocked story (for a parallel wave)
 //   board next                        the next story to work on
 //   board claim <issue>               assign yourself, move to In Progress
-//   board move <issue> <status>       todo | in-progress | in-review | done | <name>
+//   board move <issue> <status> [--force]  todo | in-progress | in-review | done | <name>
 //   board release <issue>             unassign yourself, move back to Todo
 //   board stale [--release]           In Progress stories with no open PR, branch, or live fleet worker
 //
@@ -271,11 +271,33 @@ function cmdClaim(repo, project, num, opts) {
   out(opts, { claimed: Number(num), assignee: login, status: r.status, url: it.url }, `claimed #${num} as @${login}, moved to "${r.status}"\n${it.url}`);
 }
 
+function linkedPrs(repo, num) {
+  const prs = gh(["pr", "list", "-R", repo, "--state", "all", "--limit", "100",
+    "--json", "number,state,mergedAt,headRefName,title,body"], { json: true }) || [];
+  return prs.filter((p) =>
+    matchesIssueNum(p.headRefName, num) || matchesIssueNum(p.title, num) || matchesIssueNum(p.body, num));
+}
+
 function cmdMove(repo, project, num, status, opts) {
   if (!status) die("move needs <issue> <status>");
   const it = findItem(project, repo, num);
+  const target = statusOption(project, status);
+  const done = statusOption(project, "done");
+  let override = "";
+  if (target && done && target.id === done.id) {
+    const prs = linkedPrs(repo, num);
+    const open = prs.filter((p) => p.state === "OPEN");
+    const merged = prs.filter((p) => p.state === "MERGED" || p.mergedAt);
+    const closedUnmerged = prs.filter((p) => p.state === "CLOSED" && !p.mergedAt);
+    const blocking = open.length ? open : (merged.length ? [] : closedUnmerged);
+    if (blocking.length) {
+      const desc = blocking.map((p) => `#${p.number} (${p.state === "OPEN" ? "open" : "closed without merging"})`).join(", ");
+      if (!opts.force) die(`refusing to move #${num} to Done while linked PR ${desc} is not merged (use --force to override)`);
+      override = ` (forced past unmerged PR ${desc})`;
+    }
+  }
   const r = setStatus(project, it, status);
-  out(opts, { issue: Number(num), status: r.status }, `#${num} -> "${r.status}"${r.note}`);
+  out(opts, { issue: Number(num), status: r.status, ...(override ? { forced: true } : {}) }, `#${num} -> "${r.status}"${r.note}${override}`);
 }
 
 const isInProgress = (project, it) => {
@@ -382,7 +404,9 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release|stale> [args] 
                               dependencies closed; P0 first, then smallest
                               (exit code 2 when nothing is ready)
   claim <issue> [--force]     assign yourself and move to In Progress
-  move <issue> <status>       todo | in-progress | in-review | done | <column name>
+  move <issue> <status> [--force]  todo | in-progress | in-review | done | <column name>
+                              (refuses "done" if a linked PR is open or closed
+                              without merging unless --force is passed)
   release <issue>             unassign yourself and move back to Todo
   stale [--release]           In Progress stories with no open PR, no remote branch
                               matching the issue number, and no live fleet worker;
