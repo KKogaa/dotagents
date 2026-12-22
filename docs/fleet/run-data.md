@@ -71,7 +71,7 @@ This applies to `run-events.jsonl` and `run-facts.jsonl`.
 | Enum | Values |
 |---|---|
 | status (workmux) | `working`, `waiting`, `check`, `done` |
-| stop reason | `merged`, `closed`, `handoff`, `quota`, `dead-spawn`, `abandoned`, `report-saved`, `unknown` |
+| stop reason | `handoff`, `merged`, `closed`, `report-saved`, `quota`, `dead-spawn`, `abandoned`, `unknown` |
 | handoff reason | `quota`, `stuck`, `wrong-model`, `other`, `unspecified` |
 | intervention kind | `send`, `continue`, `gate` |
 | gate type | `approval`, `permission`, `question`, `plan` |
@@ -84,16 +84,17 @@ This applies to `run-events.jsonl` and `run-facts.jsonl`.
 
 ### Stop reason rules
 
-The first rule that matches, in this order, is the run's `stop_reason`:
+The rule order is fixed. The first rule that matches, in this order, is the run's
+`stop_reason` (an outcome row is always written, falling back to `unknown`):
 
 | Order | Value | Matches when |
 |---|---|---|
 | 1 | `handoff` | the run was handed to another worker |
 | 2 | `merged` | its PR was merged |
 | 3 | `closed` | its PR was closed without merging |
-| 4 | `report-saved` | it is a report run and its report was saved |
+| 4 | `report-saved` | it is a report run (`kind: "report"`) and its report was saved |
 | 5 | `quota` | a quota mark was active for its pool at the last activity, or the final capture shows quota text, even if the status is `done` |
-| 6 | `dead-spawn` | it never reached `working` and used zero tokens (without status events: zero tokens and no PR) |
+| 6 | `dead-spawn` | status events in `run-events.jsonl` exist and it never reached `working` with zero tokens (without status events: zero tokens and no PR; when cost is missing, falls back to cleanup's `dead-spawn` detection) |
 | 7 | `abandoned` | it has no PR |
 | 8 | `unknown` | anything else |
 

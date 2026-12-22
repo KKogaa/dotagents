@@ -4,6 +4,7 @@ import { program } from "./cli.mjs";
 import { STATE } from "./state.mjs";
 
 const FACTS = path.join(path.dirname(STATE), "run-facts.jsonl");
+const RUN_EVENTS = path.join(path.dirname(path.dirname(STATE)), "workmux", "run-events.jsonl");
 const MAX_ROW_BYTES = 4096;
 
 export function tryAppendFact(type, runId, fields) {
@@ -38,4 +39,40 @@ export function readLatestFacts(type) {
     if (row && row.type === type && typeof row.run_id === "string") latest.set(row.run_id, row);
   }
   return latest;
+}
+
+function parseJsonLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
+export function readStatusEvents(runId) {
+  const events = [];
+  let text;
+  try {
+    text = fs.readFileSync(RUN_EVENTS, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return events;
+    throw e;
+  }
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    const row = parseJsonLine(line);
+    if (row && row.type === "status" && row.run_id === runId) events.push(row);
+  }
+  return events;
+}
+
+export function tokensForRun(runId) {
+  const cost = readLatestFacts("cost").get(runId);
+  if (!cost || !Array.isArray(cost.entries)) return null;
+  let total = 0;
+  for (const e of cost.entries) {
+    total += (Number(e.input) || 0) + (Number(e.output) || 0) +
+      (Number(e.cache_read) || 0) + (Number(e.cache_write) || 0);
+  }
+  return total;
 }

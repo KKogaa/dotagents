@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { STOP_REASON_ORDER, stopReasonFor } from "../bin/lib/runtime.mjs";
 
 const tempDirs = [];
 after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
@@ -4218,4 +4219,146 @@ test("cleanup --self writes an outcome row before scheduling removal", () => {
   assert.equal(row.stop_reason, "merged");
   assert.equal(row.pr, 99);
   assert.equal(row.spawn_to_merge_seconds, 1800);
+});
+
+test("stopReasonFor enforces the fixed rule order and covers every rule", () => {
+  assert.deepEqual(STOP_REASON_ORDER, [
+    "handoff", "merged", "closed", "report-saved", "quota", "dead-spawn", "abandoned", "unknown",
+  ]);
+
+  const all = {
+    handoff: true,
+    prState: "merged",
+    reportSaved: true,
+    quota: true,
+    statusEvents: [{ type: "status", to: "waiting" }],
+    tokens: 0,
+    reason: "dead-spawn",
+    hasPr: false,
+  };
+  assert.equal(stopReasonFor(all), "handoff");
+  assert.equal(stopReasonFor({ ...all, handoff: false }), "merged");
+  assert.equal(stopReasonFor({ ...all, handoff: false, prState: "closed" }), "closed");
+  assert.equal(stopReasonFor({ ...all, handoff: false, prState: null }), "report-saved");
+  assert.equal(stopReasonFor({ ...all, handoff: false, prState: null, reportSaved: false }), "quota");
+  assert.equal(stopReasonFor({ ...all, handoff: false, prState: null, reportSaved: false, quota: false }), "dead-spawn");
+  assert.equal(stopReasonFor({ ...all, handoff: false, prState: null, reportSaved: false, quota: false, tokens: 100 }), "abandoned");
+  assert.equal(stopReasonFor({ ...all, handoff: false, prState: null, reportSaved: false, quota: false, tokens: 100, hasPr: true }), "unknown");
+
+  assert.equal(stopReasonFor({ statusEvents: [{ type: "status", to: "waiting" }], tokens: 0, hasPr: true }), "dead-spawn");
+  assert.equal(stopReasonFor({ statusEvents: [{ type: "status", to: "working" }], tokens: 0, hasPr: false }), "abandoned");
+  assert.equal(stopReasonFor({ statusEvents: [], tokens: 0, hasPr: false }), "dead-spawn");
+  assert.equal(stopReasonFor({ statusEvents: [], tokens: 0, hasPr: true }), "unknown");
+  assert.equal(stopReasonFor({ statusEvents: [], tokens: null, reason: "dead-spawn", hasPr: false }), "dead-spawn");
+  assert.equal(stopReasonFor({ statusEvents: [], tokens: null, reason: "idle-finished", hasPr: false }), "abandoned");
+  assert.equal(stopReasonFor({ hasPr: true }), "unknown");
+});
+
+test("cleanup assigns coded stop reasons for handoff, report-saved, quota, dead-spawn, and unknown", () => {
+  const paneQuota = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 30h.\n";
+  const paneDone = "Done.\n\nFinal report:\nAll checks passed.\n";
+  const t = setup({
+    agents: [
+      agent("w-report", "opencode", "done", { updated_ts: ts(-26 * 3600e3) }),
+      agent("w-quota-mark", "agy", "done", { updated_ts: ts(-26 * 3600e3) }),
+      agent("w-quota-text", "claude-code", "done", { updated_ts: ts(-26 * 3600e3) }),
+    ],
+    list: [
+      { handle: "w-dead-ev", is_open: true },
+      { handle: "w-worked", is_open: true },
+      { handle: "w-dead-fb", is_open: true },
+      { handle: "w-open", is_open: true },
+    ],
+    captures: {
+      "proj:w-report": paneDone,
+      "proj:w-quota-mark": paneDone,
+      "proj:w-quota-text": paneQuota,
+    },
+  }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+
+  const oldAt = iso(-27 * 3600e3);
+  const wHandoff = workerRepo(t, "w-handoff", "feat/20-h", { runId: "6b1f0a00-0000000000000021", spawnedAt: oldAt });
+  const wReport = workerRepo(t, "w-report", "feat/20-r", {
+    commits: 0, harness: "opencode", model: "zai-coding-plan/glm-5.4",
+    runId: "6b1f0a00-0000000000000022", spawnedAt: oldAt, kind: "report",
+  });
+  const wQuotaMark = workerRepo(t, "w-quota-mark", "feat/20-qm", {
+    commits: 0, harness: "agy", model: "gemini-3-pro",
+    runId: "6b1f0a00-0000000000000023", spawnedAt: oldAt,
+  });
+  const wQuotaText = workerRepo(t, "w-quota-text", "feat/20-qt", {
+    commits: 0, harness: "claude-code", model: "sonnet",
+    runId: "6b1f0a00-0000000000000024", spawnedAt: oldAt,
+  });
+  const wDeadEv = workerRepo(t, "w-dead-ev", "feat/20-de", {
+    commits: 0, harness: "copilot", model: "auto",
+    runId: "6b1f0a00-0000000000000025", spawnedAt: oldAt,
+  });
+  const wWorked = workerRepo(t, "w-worked", "feat/20-wk", {
+    commits: 0, harness: "copilot", model: "auto",
+    runId: "6b1f0a00-0000000000000026", spawnedAt: oldAt,
+  });
+  const wDeadFb = workerRepo(t, "w-dead-fb", "feat/20-df", {
+    commits: 0, harness: "copilot", model: "auto",
+    runId: "6b1f0a00-0000000000000027", spawnedAt: oldAt,
+  });
+  const wOpen = workerRepo(t, "w-open", "feat/20-op", {
+    commits: 1, harness: "copilot", model: "auto",
+    runId: "6b1f0a00-0000000000000028", spawnedAt: oldAt, pr: 202,
+  });
+  git(wOpen.w.path, "update-ref", "refs/remotes/origin/feat/20-op", wOpen.headOid);
+
+  const workers = Object.fromEntries(
+    [wHandoff, wReport, wQuotaMark, wQuotaText, wDeadEv, wWorked, wDeadFb, wOpen].map((x) => [`proj:${x.w.name}`, x.w]),
+  );
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: { "agy:gemini": { until: iso(3600e3), source: "manual" } },
+    handoffs: { "proj:w-handoff": { to: "proj:w-handoff-2", at: iso(-3600e3) } },
+    workers,
+  }));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [
+      {
+        number: 201, state: "MERGED", headRefName: "feat/20-h", headRefOid: wHandoff.headOid,
+        createdAt: oldAt, mergedAt: iso(-25 * 3600e3), closedAt: iso(-25 * 3600e3),
+        reviewDecision: "APPROVED", mergeCommit: { oid: "h201" }, statusCheckRollup: [], commits: [], files: [],
+      },
+      {
+        number: 202, state: "OPEN", headRefName: "feat/20-op-other", headRefOid: wOpen.headOid,
+        createdAt: oldAt, mergedAt: null, closedAt: null,
+        reviewDecision: null, mergeCommit: null, statusCheckRollup: [], commits: [], files: [],
+      },
+    ],
+  }));
+  const workmuxStateDir = path.join(t.dir, "state", "workmux");
+  fs.mkdirSync(workmuxStateDir, { recursive: true });
+  fs.writeFileSync(path.join(workmuxStateDir, "run-events.jsonl"), [
+    JSON.stringify({ schema_version: 1, run_id: wDeadEv.w.runId, at: oldAt, type: "status", from: null, to: "waiting" }),
+    JSON.stringify({ schema_version: 1, run_id: wWorked.w.runId, at: oldAt, type: "status", from: null, to: "working" }),
+    "{not-json",
+    "",
+  ].join("\n"));
+  fs.writeFileSync(factsFile(t), [
+    JSON.stringify({ schema_version: 1, run_id: wDeadEv.w.runId, at: oldAt, type: "cost", scope: "run", entries: [] }),
+    JSON.stringify({ schema_version: 1, run_id: wWorked.w.runId, at: oldAt, type: "cost", scope: "run", entries: [] }),
+    JSON.stringify({ schema_version: 1, run_id: wDeadFb.w.runId, at: oldAt, type: "cost", scope: "run", entries: [] }),
+    "",
+  ].join("\n"));
+
+  const r = t.run("cleanup", "--kill");
+  assert.equal(r.code, 0, r.err);
+
+  const byRun = Object.fromEntries(
+    facts(t).filter((row) => row.type === "outcome").map((row) => [row.run_id, row]),
+  );
+  assert.equal(byRun[wHandoff.w.runId].stop_reason, "handoff");
+  assert.equal(byRun[wReport.w.runId].stop_reason, "report-saved");
+  assert.equal(byRun[wQuotaMark.w.runId].stop_reason, "quota");
+  assert.equal(byRun[wQuotaText.w.runId].stop_reason, "quota");
+  assert.equal(byRun[wDeadEv.w.runId].stop_reason, "dead-spawn");
+  assert.equal(byRun[wWorked.w.runId].stop_reason, "abandoned");
+  assert.equal(byRun[wDeadFb.w.runId].stop_reason, "dead-spawn");
+  assert.equal(byRun[wOpen.w.runId].stop_reason, "unknown");
 });
