@@ -3218,10 +3218,15 @@ const claudeQuota = (fiveHour, weekly, extra = {}) => [
   quota("claude-code", "all", "five_hour", fiveHour, extra), quota("claude-code", "all", "weekly", weekly, extra),
 ];
 
-function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false } = {}) {
+function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false, facts = [] } = {}) {
   const withConfig = (m) => { if (!ramp) noRamp(m); config?.(m); };
   const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh }, workers, toktop, config: withConfig });
   const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
+  const factRows = typeof facts === "function" ? facts(repo) : facts;
+  if (factRows.length) {
+    fs.mkdirSync(path.dirname(factsFile(t)), { recursive: true });
+    fs.appendFileSync(factsFile(t), factRows.map((r) => JSON.stringify({ schema_version: 1, ...r })).join("\n") + "\n");
+  }
   const stdin = { ...JSON.parse(fs.readFileSync(new URL(`./fixtures/foreman/${name}.json`, import.meta.url), "utf8")), repo, ...input };
   const r = t.feed(JSON.stringify(stdin), "foreman-cycle", ...args);
   assert.ok(!r.out.includes(SECRET) && !r.err.includes(SECRET));
@@ -3525,6 +3530,52 @@ test("foreman-cycle records a per-window baseline and pauses until the reset onc
   assert.equal(spent.reason, "quota slice reached (5h: +31/30)");
   assert.equal(spent.policy_state.quota["5h"].spent_pct, 31);
   assert.equal(quotaRun(39, 20, { state: first.policy_state }).action, "dispatch");
+});
+
+const budgetConfig = (usd) => (m) => { legacyQuotaConfig(m); if (usd !== undefined) m.foreman.budget = { usd_per_day: usd }; };
+const runFacts = (id, repo, ageMs, usd, extra = {}) => [
+  { run_id: id, at: new Date(Date.now() - ageMs).toISOString(), type: "start", repo },
+  ...(usd === undefined ? [] : [{ run_id: id, at: new Date(Date.now() - ageMs).toISOString(), type: "cost", entries: [{ cost_usd: usd, ...extra }] }]),
+];
+const budgetRun = (usd, facts = []) => foreman("dispatch", { items: [story(3)], config: budgetConfig(usd),
+  input: { orchestrators: [], in_flight: [] }, facts }).answer;
+const nextMidnight = () => { const d = new Date(); d.setHours(24, 0, 0, 0); return d.toISOString(); };
+
+test("foreman-cycle pauses until the next local midnight once today's runs reach the daily budget", () => {
+  const a = budgetRun(5, (repo) => [...runFacts("a1-0000000000000001", repo, 1000, 3), ...runFacts("a2-0000000000000002", repo, 2000, 2.5)]);
+  assert.equal(a.action, "pause_until");
+  assert.equal(a.until, nextMidnight());
+  assert.equal(a.reason, "daily budget reached ($5.50 of $5.00 today)");
+});
+
+test("foreman-cycle counts only priced runs and says the total is partial", () => {
+  const a = budgetRun(2, (repo) => [...runFacts("a1-0000000000000001", repo, 1000, 2.5), ...runFacts("a2-0000000000000002", repo, 2000)]);
+  assert.equal(a.action, "pause_until");
+  assert.equal(a.reason, "daily budget reached ($2.50 of $2.00 today; total is partial, 1 of 2 runs have no price)");
+  const under = budgetRun(2, (repo) => [...runFacts("a1-0000000000000001", repo, 1000, 1), ...runFacts("a2-0000000000000002", repo, 2000)]);
+  assert.equal(under.action, "dispatch");
+});
+
+test("foreman-cycle ignores yesterday's runs, other repos' runs and a budget under the limit", () => {
+  const a = budgetRun(5, (repo) => [...runFacts("a1-0000000000000001", repo, 48 * 3600e3, 9), ...runFacts("a2-0000000000000002", "/elsewhere", 1000, 9),
+    ...runFacts("a3-0000000000000003", repo, 1000, 4.99)]);
+  assert.equal(a.action, "dispatch");
+});
+
+test("foreman-cycle skips the budget check when none is configured", () => {
+  const a = budgetRun(undefined, (repo) => runFacts("a1-0000000000000001", repo, 1000, 999));
+  assert.equal(a.action, "dispatch");
+});
+
+test("foreman-cycle rejects a budget that is not a positive number", () => {
+  const r = foreman("dispatch", { items: [story(3)], config: budgetConfig(0), input: { orchestrators: [], in_flight: [] } });
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /foreman\.budget\.usd_per_day must be a positive number/);
+});
+
+test("foreman-cycle takes a new budget day after midnight", () => {
+  const a = budgetRun(5, (repo) => runFacts("a1-0000000000000001", repo, 25 * 3600e3, 50));
+  assert.equal(a.action, "dispatch");
 });
 
 test("foreman-cycle takes a new baseline once a window has reset", () => {

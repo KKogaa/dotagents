@@ -7,6 +7,7 @@ import { ROOT, CONFIG, TERMINAL } from "./config.mjs";
 import { agyBackgroundTask } from "./panes.mjs";
 import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, PERSONAL_OWNER } from "./git.mjs";
+import { readLatestFacts } from "./facts.mjs";
 import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
 import {
   KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, effectiveCap, liveWorkerCounts,
@@ -260,6 +261,43 @@ function foremanPreCheck(input, outcomes) {
   }
   const spec = { harness: choice.harness, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) };
   return { windows: nextQuota, choice, spec, tag: formatDispatchTag(choice, tried, evals) };
+}
+
+function startOfLocalDay(now) {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function budgetLimit() {
+  const raw = FOREMAN.budget?.usd_per_day;
+  if (raw === undefined) return null;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) die("config error: foreman.budget.usd_per_day must be a positive number");
+  return raw;
+}
+
+function runCostToday(run, cost) {
+  const entries = Array.isArray(cost?.entries) ? cost.entries : null;
+  const priced = (entries || []).filter((e) => typeof e?.cost_usd === "number");
+  return { usd: priced.reduce((sum, e) => sum + e.cost_usd, 0), partial: !entries || priced.length < entries.length };
+}
+
+function foremanBudgetPause(input, now) {
+  const limit = budgetLimit();
+  if (limit === null) return null;
+  const dayStart = startOfLocalDay(now);
+  const repo = path.resolve(input.repo);
+  const costs = readLatestFacts("cost");
+  const runs = [...readLatestFacts("start").values()]
+    .filter((s) => s.repo && path.resolve(s.repo) === repo && Date.parse(s.at) >= dayStart.getTime())
+    .map((s) => runCostToday(s, costs.get(s.run_id)));
+  const spent = runs.reduce((sum, r) => sum + r.usd, 0);
+  if (spent < limit) return null;
+  const unpriced = runs.filter((r) => r.partial).length;
+  const partial = unpriced ? `; total is partial, ${unpriced} of ${runs.length} runs have no price` : "";
+  const midnight = new Date(dayStart);
+  midnight.setDate(midnight.getDate() + 1);
+  return { until: midnight.getTime(), reason: `daily budget reached ($${spent.toFixed(2)} of $${limit.toFixed(2)} today${partial})` };
 }
 
 function readForemanInput() {
@@ -530,6 +568,12 @@ function reconcileBoard({ slug, gh, project }) {
   return [];
 }
 
+function mergePauses(quotaPause, budget) {
+  const until = Math.max(budget.until, Date.parse(quotaPause?.until) || 0);
+  const reason = [budget.reason, quotaPause?.reason].filter(Boolean).join("; ");
+  return { action: "pause_until", until: new Date(until).toISOString(), reason };
+}
+
 export function foremanCycle(opts) {
   const input = readForemanInput();
   const slug = parseRepoSlug(gitTry(input.repo, ["remote", "get-url", "origin"])) ||
@@ -541,7 +585,9 @@ export function foremanCycle(opts) {
   const outcomes = foremanOutcomes(input, { repoSlug: slug, prsOf, dispatchedAt });
   const quota = foremanPreCheck(input, outcomes);
   const park = foremanParked(input, { gh, outcomes, dispatchedAt });
-  const decision = quota.pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project });
+  const budget = foremanBudgetPause(input, Date.now());
+  const pause = budget ? mergePauses(quota.pause, budget) : quota.pause;
+  const decision = pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project });
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
   const priorAssignments = input.policy_state?.assignments || {};
   const assignments = Object.fromEntries(input.in_flight.filter((i) => priorAssignments[i]).map((i) => [i, priorAssignments[i]]));
@@ -553,7 +599,7 @@ export function foremanCycle(opts) {
     }
   }
   const hasAssignments = Object.keys(assignments).length > 0 || input.policy_state?.assignments !== undefined;
-  const specFields = !quota.pause && quota.spec ? quota.spec : {};
+  const specFields = !pause && quota.spec ? quota.spec : {};
   const reasonParts = [decision.action === "dispatch" && quota.tag ? `${decision.reason} ${quota.tag}` : decision.reason,
     ...reconciled, ...park.errors];
   console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: reasonParts.join("; "),
