@@ -36,6 +36,14 @@ function toRfc3339FromUnix(sec) {
   return typeof sec === "number" && Number.isFinite(sec) ? toRfc3339(sec * 1000) : null;
 }
 
+function parseJsonLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
 function readRunHeaders(filePath) {
   let text;
   try {
@@ -48,12 +56,7 @@ function readRunHeaders(filePath) {
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
+    const parsed = parseJsonLine(trimmed);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.id === "string" && parsed.id) {
       headers.push(parsed);
     }
@@ -199,7 +202,7 @@ function makeSlugResolver() {
 }
 
 function resolvePrCached(gh, prCache, slug, branch, cleanupPr) {
-  if (!slug || !branch || DEFAULT_BASE_BRANCHES.has(branch)) {
+  if (!slug || (!cleanupPr && (!branch || DEFAULT_BASE_BRANCHES.has(branch)))) {
     return { pr: null, ghFailed: false };
   }
   const key = `${slug}\0${cleanupPr ?? ""}\0${branch}`;

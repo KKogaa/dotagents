@@ -108,6 +108,7 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
   const r3 = "6b1f0a00-0000000000000003";
   const r4 = "6b1f0a00-0000000000000004";
   const r5 = "6b1f0a00-0000000000000005";
+  const r6 = "6b1f0a00-0000000000000006";
 
   const pr1 = {
     number: 11,
@@ -141,6 +142,7 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
     byNumber: {
       "KKogaa/demo#11": pr1,
       "KKogaa/demo#12": pr2,
+      "KKogaa/demo#16": { ...pr1, number: 16 },
     },
   });
 
@@ -172,11 +174,19 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
       agent: "developer", harness: "claude-code", model: "sonnet",
       started_at: Date.parse("2026-01-13T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-13T11:00:00Z") / 1000,
     },
+    {
+      id: r6, repo, branch: "main", worktree_path: repo,
+      agent: "developer", harness: "claude-code", model: "sonnet",
+      started_at: Date.parse("2026-01-14T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-14T11:00:00Z") / 1000,
+    },
   ]);
 
   fs.writeFileSync(
     t.cleanupLogPath,
-    `demo:feat-two pr-closed killed PR #12 (CLOSED) [run: ${r2}]\n`,
+    [
+      `demo:feat-two pr-closed killed PR #12 (CLOSED) [run: ${r2}]`,
+      `demo:main pr-merged killed PR #16 (MERGED) [run: ${r6}]`,
+    ].join("\n") + "\n",
   );
 
   t.writeJsonl(t.factsPath, [
@@ -199,12 +209,12 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
   const beforeFacts = fs.readFileSync(t.factsPath, "utf8");
   const dry = t.run("runs", "backfill", "--dry-run");
   assert.equal(dry.code, 0, dry.err);
-  assert.match(dry.out, /would write rows for 4 run\(s\) \(2 with PR, 2 with no PR found\)/i);
+  assert.match(dry.out, /would write rows for 5 run\(s\) \(3 with PR, 2 with no PR found\)/i);
   assert.equal(fs.readFileSync(t.factsPath, "utf8"), beforeFacts, "dry-run must not write");
 
   const first = t.run("runs", "backfill");
   assert.equal(first.code, 0, first.err);
-  assert.match(first.out, /wrote rows for 4 run\(s\) \(2 with PR, 2 with no PR found\)/i);
+  assert.match(first.out, /wrote rows for 5 run\(s\) \(3 with PR, 2 with no PR found\)/i);
 
   const facts = t.readJsonl(t.factsPath);
   const byRunAndType = (id, type) => facts.filter((f) => f.run_id === id && f.type === type);
@@ -250,6 +260,11 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
 
   assert.equal(byRunAndType(r5, "outcome").length, 1, "run with outcome must not be touched");
 
+  const r6Out = byRunAndType(r6, "outcome");
+  assert.equal(r6Out.length, 1);
+  assert.equal(r6Out[0].pr, 16, "cleanup.log PR must be resolved even on default branch");
+  assert.equal(r6Out[0].stop_reason, "merged");
+
   for (const line of fs.readFileSync(t.factsPath, "utf8").trim().split("\n")) {
     assert.ok(Buffer.byteLength(`${line}\n`) <= 4096, "every fact row must be <= 4096 bytes");
   }
@@ -265,5 +280,5 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
   const grouped = JSON.parse(groupedRes.out);
   const unknownGroup = grouped.groups.find((g) => g.group === "unknown config");
   assert.ok(unknownGroup, `expected "unknown config" group in ${JSON.stringify(grouped.groups.map((g) => g.group))}`);
-  assert.equal(unknownGroup.runs, 3);
+  assert.equal(unknownGroup.runs, 4);
 });
