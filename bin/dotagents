@@ -648,11 +648,6 @@ export function installCleanupTimer(opts) {
   }
 }
 
-function workmuxSupportsWatchdog() {
-  const r = spawnSync("workmux", ["foreman", "watchdog", "--help"], { encoding: "utf8" });
-  return !r.error && r.status === 0;
-}
-
 function checkWatchdogTimer({ ok, warn, say }) {
   if (process.env.DOTAGENTS_NO_WATCHDOG === "1") {
     say("skip", "workmux watchdog timer disabled (DOTAGENTS_NO_WATCHDOG=1)");
@@ -663,11 +658,11 @@ function checkWatchdogTimer({ ok, warn, say }) {
     return;
   }
   if (process.platform !== "linux") return;
-  if (!workmuxSupportsWatchdog()) {
+  if (!workmux.supportsWatchdog()) {
     say("skip", "watchdog: needs a newer workmux");
     return;
   }
-  const r = spawnSync("workmux", ["foreman", "watchdog", "status"], { encoding: "utf8" });
+  const r = workmux.watchdog("status");
   if (r.error || r.status !== 0) {
     const detail = (r.stderr || r.stdout || r.error?.message || `exit ${r.status}`).trim();
     warn(`workmux watchdog timer status unavailable (${detail}): workmux foreman watchdog install`);
@@ -708,11 +703,11 @@ export function installWatchdogTimer(opts) {
     console.log("skipped workmux watchdog timer: workmux not on PATH");
     return;
   }
-  if (!workmuxSupportsWatchdog()) {
+  if (!workmux.supportsWatchdog()) {
     console.log("watchdog: needs a newer workmux");
     return;
   }
-  const r = spawnSync("workmux", ["foreman", "watchdog", "install"], { encoding: "utf8" });
+  const r = workmux.watchdog("install");
   if (r.error || r.status !== 0) {
     const detail = (r.stderr || r.stdout || r.error?.message || `exit ${r.status}`).trim();
     console.log(`workmux watchdog timer: install failed (${detail}); run \`workmux foreman watchdog install\` to retry`);
