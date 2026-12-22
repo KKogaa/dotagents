@@ -126,6 +126,7 @@ function emptyRunBucket(runId) {
     outcome: null,
     cost: null,
     interventions: [],
+    reviews: new Map(),
     statusEvents: [],
   };
 }
@@ -151,6 +152,9 @@ function applyFact(bucket, row) {
       return;
     case "intervention":
       bucket.interventions.push(row);
+      return;
+    case "review":
+      bucket.reviews.set(row.round, row);
       return;
     default:
       return;
@@ -233,8 +237,15 @@ function normalizeWorkmuxVersion(raw) {
   return raw.trim().replace(/^workmux\s+/, "");
 }
 
+function reviewTotals(reviews) {
+  return {
+    review_rounds: reviews.size || null,
+    blockers: sumNullable([...reviews.values()].map((r) => r.findings?.blocker)),
+  };
+}
+
 function summarizeRun(bucket) {
-  const { header, start, handoff, outcome, cost, interventions, statusEvents } = bucket;
+  const { header, start, handoff, outcome, cost, interventions, reviews, statusEvents } = bucket;
   const startedAt = start?.at || toIsoFromUnix(header?.started_at) || null;
   const startedMs = parseIsoMs(startedAt);
   const endedAt = outcome?.ended_at || toIsoFromUnix(header?.ended_at) || outcome?.merged_at || null;
@@ -242,6 +253,8 @@ function summarizeRun(bucket) {
   const spawnToMerge = typeof outcome?.spawn_to_merge_seconds === "number"
     ? outcome.spawn_to_merge_seconds
     : (startedMs !== null && endedMs !== null ? Math.max(0, Math.round((endedMs - startedMs) / 1000)) : null);
+  const agent = start?.agent ?? header?.agent ?? null;
+  const ownReviews = agent === "reviewer" ? new Map() : reviews;
   const origin = start ? "fleet" : (header ? "hand-spawned" : "unknown");
   const statusSeconds = computeStatusSeconds(statusEvents, endedMs);
   const { tokens, cost_usd } = computeCostTotals(cost);
@@ -250,7 +263,7 @@ function summarizeRun(bucket) {
     run_id: bucket.runId,
     origin,
     started_at: startedAt,
-    agent: start?.agent ?? header?.agent ?? null,
+    agent,
     harness: start?.harness ?? header?.harness ?? null,
     model: start?.model ?? header?.model ?? null,
     effort: start?.effort ?? header?.effort ?? null,
@@ -269,6 +282,8 @@ function summarizeRun(bucket) {
     handoffs: handoff ? 1 : 0,
     tokens,
     cost_usd,
+    ...reviewTotals(ownReviews),
+    _reviews: ownReviews,
     _startedMs: startedMs,
     _endedMs: endedMs,
     _hasOutcome: outcome !== null,
@@ -351,6 +366,7 @@ function collapseChains(runs) {
       handoffs: members.reduce((sum, m) => sum + m.handoffs, 0),
       tokens: sumNullable(members.map((m) => m.tokens)),
       cost_usd: sumNullable(members.map((m) => m.cost_usd), true),
+      ...reviewTotals(new Map(members.flatMap((m) => [...m._reviews]))),
       chain_run_ids: members.map((m) => m.run_id),
       _startedMs: root._startedMs,
       _endedMs: last._endedMs,
@@ -374,6 +390,7 @@ function stripInternal(run) {
     _parentRunId,
     _rootRunId,
     _spawnCwds,
+    _reviews,
     ...publicRow
   } = run;
   return publicRow;
@@ -460,6 +477,10 @@ function computeWaitingShare(runs) {
   return total > 0 ? roundTo(waiting / total, 4) : null;
 }
 
+function mean(values) {
+  return values.length ? roundTo(values.reduce((sum, v) => sum + v, 0) / values.length, 4) : null;
+}
+
 function summarizeGroup(entry, minN) {
   const { label, keys, runs } = entry;
   const totalRuns = runs.length;
@@ -505,6 +526,8 @@ function summarizeGroup(entry, minN) {
       interventions_per_run: null,
       handoffs_per_run: null,
       waiting_share: null,
+      review_rounds_per_run: null,
+      blockers_per_run: null,
     };
   }
 
@@ -518,6 +541,8 @@ function summarizeGroup(entry, minN) {
   const tokMed = median(tokens);
   const totalInterventions = runs.reduce((sum, r) => sum + r.interventions, 0);
   const totalHandoffs = runs.reduce((sum, r) => sum + r.handoffs, 0);
+  const rounds = finiteNumbers(runs.map((r) => r.review_rounds));
+  const blockers = finiteNumbers(runs.map((r) => r.blockers));
 
   return {
     ...base,
@@ -530,6 +555,8 @@ function summarizeGroup(entry, minN) {
     interventions_per_run: roundTo(totalInterventions / totalRuns, 4),
     handoffs_per_run: roundTo(totalHandoffs / totalRuns, 4),
     waiting_share: computeWaitingShare(runs),
+    review_rounds_per_run: mean(rounds),
+    blockers_per_run: mean(blockers),
   };
 }
 
@@ -611,6 +638,7 @@ function printGroupedTable(summary, groups) {
     "GROUP", "RUNS", "REPORT", "HAND", "DEAD",
     "SUCCESS", "CYCLE MED", "CYCLE P90", "COST MED", "$/MERGED",
     "TOK MED", "INT/RUN", "HO/RUN", "WAIT%",
+    "ROUNDS/RUN", "BLOCKERS/RUN",
   ];
   const fullRows = groups.map((g) => {
     const counts = [
@@ -633,6 +661,8 @@ function printGroupedTable(summary, groups) {
         formatRate(g.interventions_per_run),
         formatRate(g.handoffs_per_run),
         formatPct(g.waiting_share),
+        formatRate(g.review_rounds_per_run),
+        formatRate(g.blockers_per_run),
       ],
     };
   });
@@ -643,7 +673,7 @@ function printGroupedTable(summary, groups) {
   ));
   console.log([
     ...headers.slice(0, 5).map((h, i) => h.padEnd(countWidths[i])),
-    ...headers.slice(5).map((h, i) => (i === 8 ? h : h.padEnd(rateWidths[i]))),
+    ...headers.slice(5).map((h, i) => (i === rateWidths.length - 1 ? h : h.padEnd(rateWidths[i]))),
   ].join("  "));
   for (const row of fullRows) {
     const left = row.counts.map((c, i) => c.padEnd(countWidths[i])).join("  ");
@@ -651,7 +681,7 @@ function printGroupedTable(summary, groups) {
       console.log(`${left}  too few runs`);
       continue;
     }
-    const right = row.rates.map((c, i) => (i === 8 ? c : c.padEnd(rateWidths[i]))).join("  ");
+    const right = row.rates.map((c, i) => (i === rateWidths.length - 1 ? c : c.padEnd(rateWidths[i]))).join("  ");
     console.log(`${left}  ${right}`);
   }
 }
@@ -738,6 +768,8 @@ function formatRow(r) {
     String(r.handoffs),
     r.tokens !== null ? String(r.tokens) : "-",
     r.cost_usd !== null ? `$${r.cost_usd.toFixed(2)}` : "-",
+    r.review_rounds === null ? "-" : String(r.review_rounds),
+    r.blockers === null ? "-" : String(r.blockers),
   ];
 }
 
@@ -746,6 +778,7 @@ function printTable(runs) {
     "RUN ID", "ORIGIN", "START", "AGENT", "HARNESS", "MODEL", "EFFORT", "KIND", "CONFIG",
     "REPO", "PR", "STOP", "SUCCESS", "CYCLE", "WORKING", "WAITING", "BLOCKED", "CHECK",
     "INT", "HO", "TOKENS", "COST",
+    "ROUNDS", "BLOCKERS",
   ];
   const rows = [headers, ...runs.map(formatRow)];
   const widths = headers.map((_, i) => Math.max(...rows.map((row) => row[i].length)));
