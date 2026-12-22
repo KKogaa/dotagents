@@ -47,6 +47,13 @@
 //       comment is added to `reason`. Stateless: only policy_state is kept. Unknown version, a
 //       board, gh or worker status failure or a `ceiling_pct` not below that key's
 //       `block_at_used_pct`: non-zero, no stdout.
+//   fleet-route foreman-digest [--days <n>] [--until <ISO time>] [--json] [--dry-run]
+//       Weekly review of foreman's decision log (foreman-decisions.jsonl, one row per
+//       `foreman-cycle`): sends ONE ntfy push (POST to $NTFY_URL, optional $NTFY_TOKEN) with the
+//       PRs foreman merged grouped by source (board, ci, alerts, proposals), dispatched, failed and
+//       gated counts, parked now and at peak, and the peak quota used per window. A week with no
+//       dispatch or outcome says nothing ran and why (no cycles logged, or the idle/pause reasons).
+//       Reads local files only; no GitHub calls. --dry-run prints the message and sends nothing.
 //   fleet-route permissions [--json]
 //       Permission settings per harness (modes and counts only, never values).
 //   fleet-route runs [--chains] [--by <fields>] [--min-n <n>] [--run <id>] [--since <date>] [--until <date>] [--json]
@@ -86,6 +93,7 @@ import { fileURLToPath } from "node:url";
 import { die, parseArgs, printHelp } from "./lib/cli.mjs";
 import { CONFIG } from "./lib/config.mjs";
 import { foremanCycle } from "./lib/foreman.mjs";
+import { foremanDigest } from "./lib/foreman-digest.mjs";
 import { permissions } from "./lib/permissions.mjs";
 import { mark, pick, sync, usageReport } from "./lib/router.mjs";
 import { runsBackfill } from "./lib/runs-backfill.mjs";
@@ -116,6 +124,7 @@ const commands = {
   sync: () => sync({ dryRun: !!opts["dry-run"], json: !!opts.json }, SOURCE),
   permissions: () => permissions(opts),
   "foreman-cycle": () => foremanCycle(opts),
+  "foreman-digest": () => foremanDigest(opts),
   runs: () => (pos[0] === "backfill" ? runsBackfill(opts) : runsReport(opts)),
   roles: () => {
     for (const [name, r] of Object.entries(CONFIG.roles)) {
