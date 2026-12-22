@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  GATE, agyBackgroundTask, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, openAgyDialog, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+  GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
@@ -344,28 +344,57 @@ const oneLine = (s, max) => {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
 
-/** The line a worker's plain-text gate asks, to tell it apart from a later one. */
-function questionHash(text) {
+function gateQuestion(text) {
   const tail = outputTail(text);
-  const question = tail.findLast((l) => /\?\s*$/.test(l) && GATE.some((re) => re.test(l))) ?? tail.at(-1) ?? "";
-  return createHash("sha256").update(question).digest("hex");
+  return tail.findLast((l) => /\?\s*$/.test(l) && GATE.some((re) => re.test(l))) ?? tail.at(-1) ?? "";
 }
 
-const gateOf = (agent, text) => ({ turn: agentAt(agent), question: questionHash(text) });
+/** The line a worker's plain-text gate asks, to tell it apart from a later one. */
+function questionHash(text) {
+  return createHash("sha256").update(gateQuestion(text)).digest("hex");
+}
+
+function gateType(text) {
+  const q = gateQuestion(text);
+  if (/\b(permission|allow)\b/i.test(q)) return "permission";
+  if (/\bplan\b/i.test(q)) return "plan";
+  if (/\b(approve|approval|confirm|go ahead|proceed|push gate|ok to push)\b/i.test(q)) return "approval";
+  return "question";
+}
+
+function plainGate(agent, text) {
+  const qHash = questionHash(text);
+  const type = gateType(text);
+  return { gate: { turn: agentAt(agent), question: qHash }, gateEvent: { type, key: `${type}:${qHash}` } };
+}
 
 /** The open plain-text gate of a worker fleet-route started; null clears it. */
-function recordGate(w, gate) {
+function recordGate(w, gate, gateEvent) {
+  let shouldLog = false;
   const releaseLock = acquireSpawnLock();
   try {
     const state = readState();
     const known = state.workers?.[targetOf(w)];
     if (!known) return;
-    if (gate) known.gate = gate;
-    else delete known.gate;
-    writeState(state);
+    let changed = false;
+    if (gate !== undefined) {
+      if (gate) known.gate = gate;
+      else {
+        delete known.gate;
+        delete known.lastGateKey;
+      }
+      changed = true;
+    }
+    if (gateEvent && known.lastGateKey !== gateEvent.key) {
+      known.lastGateKey = gateEvent.key;
+      shouldLog = Boolean(w.runId);
+      changed = true;
+    }
+    if (changed) writeState(state);
   } finally {
     releaseLock();
   }
+  if (shouldLog) tryAppendFact("intervention", w.runId, { kind: "gate", gate: gateEvent.type });
 }
 
 /** Whether the question recorded for this worker has been answered some other way. */
@@ -392,7 +421,11 @@ function dialogResult(w, dialog) {
   const next = codemaxxing
     ? `codemaxxing and ${reason}: auto-approving (or ${deny})`
     : `${windowOwned(w)} (dialog id ${dialog.id})`;
-  return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`, code: 2 };
+  return {
+    outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`,
+    code: 2,
+    gateEvent: { type: "permission", key: `permission:${dialog.id}` },
+  };
 }
 
 const AUTO_ANSWER_MAX_ATTEMPTS = 2;
@@ -502,13 +535,19 @@ export function settle(w, agent, text = capture(w)) {
   }
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
   if (openHumanPrompt(text, w.harness)) {
-    if ((w.harness === "agy" && openAgyDialog(text)) || permissionDialog(text)) {
-      return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: ${windowOwned(w)}`, code: 2 };
+    const dialog = w.harness === "agy" ? agyDialog(text) : null;
+    if (dialog || permissionDialog(text)) {
+      const id = dialog?.id || questionHash(text).slice(0, 16);
+      return {
+        outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: ${windowOwned(w)}`,
+        code: 2,
+        gateEvent: { type: "permission", key: `permission:${id}` },
+      };
     }
-    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint(w)}`, code: 2, gate: gateOf(agent, text) };
+    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint(w)}`, code: 2, ...plainGate(agent, text) };
   }
   if ((agent.status === "done" || agent.status === "waiting") && asksHuman(text)) {
-    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint(w)}`, code: 2, gate: gateOf(agent, text) };
+    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint(w)}`, code: 2, ...plainGate(agent, text) };
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting (its output asks nothing)", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
@@ -563,8 +602,8 @@ function pruneAfterWait(w, res, firstTurn) {
   };
 }
 
-function report(w, { outcome, code, cleanup, lastOutput, gate }, start, opts, retries = 0) {
-  if (gate !== undefined) recordGate(w, gate);
+function report(w, { outcome, code, cleanup, lastOutput, gate, gateEvent }, start, opts, retries = 0) {
+  if (gate !== undefined || gateEvent !== undefined) recordGate(w, gate, gateEvent);
   const agent = agentFor(w, workmux.status());
   const r = {
     worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
@@ -712,7 +751,10 @@ function sendContinue(w, prompt = RETRY_PROMPT) {
     if (!answered.answered) return { outcome: answered.outcome, code: answered.code };
   }
   const r = workmux.send(targetOf(w), prompt);
-  if (r.code === 0) return null;
+  if (r.code === 0) {
+    if (w.runId) tryAppendFact("intervention", w.runId, { kind: "continue", actor: "auto" });
+    return null;
+  }
   if (r.code === 3) {
     if (isCodemaxxing(w)) {
       const retryScreen = capture(w);
@@ -824,7 +866,25 @@ export function sendCmd(sel, text, opts) {
   const secs = Math.round(window.timeout / 1000);
   const until = workmux.sendSupports("check") ? "working,done,waiting,check" : "working,done,waiting";
   const r = workmux.send(targetOf(w), text, { wait: true, until, timeoutSeconds: secs, file: opts.file });
-  if (r.code === 0 || r.code === 124) recordGate(w, null);
+  if (r.code === 0 || r.code === 124) {
+    recordGate(w, null);
+    if (w.runId) {
+      let textBytes = null;
+      if (!opts.file) textBytes = Buffer.byteLength(String(text ?? ""), "utf8");
+      else {
+        try {
+          textBytes = fs.statSync(opts.file).size;
+        } catch (e) {
+          console.error(`${program}: warning: send text size not read: ${e.message.replaceAll("\n", " ")}`);
+        }
+      }
+      tryAppendFact("intervention", w.runId, {
+        kind: "send",
+        actor: "orchestrator",
+        ...(textBytes !== null ? { text_bytes: textBytes } : {}),
+      });
+    }
+  }
   const handle = SEND_EXITS[r.code];
   const res = handle ? handle(w, window) : { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 };
   report(w, r.code === 0 ? pruneIfTurnEndedSinceSend(w, res, window.start) : res, window.start, opts);
