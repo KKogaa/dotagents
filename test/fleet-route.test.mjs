@@ -1446,6 +1446,118 @@ test("handoff from agy Gemini moves to agy Claude, using the model the worker wa
   assert.notEqual(whole.to.harness, "agy", "an unknown pool must skip the whole harness");
 });
 
+test("handoff spawn links parent and child runs, records handoff fact without free-text reason, and passes --meta parent_run_id=", () => {
+  const t = setup({
+    metaSupport: true,
+    runIdSupport: true,
+    agents: [agent("c1", "claude", "done")],
+    captures: { "proj:c1": "stopped" },
+  }, { copilotUsers: [{ host: "h", login: "l" }] });
+  const wt = fs.realpathSync(repoAt(path.join(t.dir, "proj"), { branch: "feat/c1" }));
+  fs.writeFileSync(path.join(wt, "dirty.txt"), "uncommitted\n");
+  const parentId = "6b1f0a00-0000000000000001";
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: {}, workers: { "proj:c1": worker("c1", "claude-code", "sonnet", {
+      runId: parentId, repo: wt, path: wt, branch: "feat/c1",
+    }) },
+  }));
+
+  const freeText = "super secret human note";
+  const r = t.run("handoff", "c1", "--why", "stuck", "--reason", freeText, "--json", "--spawn");
+  assert.equal(r.code, 0, r.err);
+  const plan = JSON.parse(r.out);
+  const child = t.state().workers[plan.spawned];
+  assert.equal(child.parentRunId, parentId);
+  assert.equal(child.rootRunId, parentId);
+
+  const add = t.wmCalls().find((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+  const metas = add.args.flatMap((arg, i) => arg === "--meta" ? [add.args[i + 1]] : []);
+  assert.ok(metas.includes(`parent_run_id=${parentId}`), `expected parent_run_id meta in ${metas}`);
+
+  const rows = facts(t);
+  const startRow = rows.find((row) => row.type === "start");
+  const handoffRow = rows.find((row) => row.type === "handoff");
+  assert.equal(startRow.run_id, child.runId);
+  assert.equal(startRow.parent_run_id, parentId);
+  assert.equal(startRow.root_run_id, parentId);
+  assert.equal(handoffRow.run_id, parentId);
+  assert.equal(handoffRow.from_harness, "claude-code");
+  assert.equal(handoffRow.from_model, "sonnet");
+  assert.equal(handoffRow.to_harness, plan.to.harness);
+  assert.equal(handoffRow.to_model, plan.to.model);
+  assert.equal(handoffRow.why, "stuck");
+  assert.equal(handoffRow.patch_path, plan.patch);
+  assert.equal(handoffRow.files_carried, 1);
+  assert.ok(!JSON.stringify(handoffRow).includes(freeText), "free-text --reason must never appear in handoff row");
+});
+
+test("handoff --why validates allowed values, and defaults to quota when pool marked else unspecified", () => {
+  const t = setup({ agents: [agent("a1", "agy", "done")], captures: { "proj:a1": "stopped" } });
+  const wt = fs.realpathSync(repoAt(path.join(t.dir, "proj"), { branch: "feat/a1" }));
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: {}, workers: { "proj:a1": worker("a1", "agy", "gemini-helium-medium", {
+      runId: "6b1f0a00-0000000000000010", repo: wt, path: wt, branch: "feat/a1",
+    }) },
+  }));
+
+  const bad = t.run("handoff", "a1", "--why", "bored");
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.err, /quota/);
+  assert.match(bad.err, /stuck/);
+  assert.match(bad.err, /wrong-model/);
+  assert.match(bad.err, /other/);
+  assert.equal(fs.existsSync(factsFile(t)), false, "invalid --why writes no handoff row");
+
+  const dry = t.run("handoff", "a1", "--json");
+  assert.equal(dry.code, 0, dry.err);
+  assert.equal(JSON.parse(dry.out).why, "unspecified");
+  assert.equal(fs.existsSync(factsFile(t)), false, "handoff without --spawn writes no handoff row");
+
+  t.run("mark", "agy:gemini", "exhausted", "--for", "1d");
+  const marked = JSON.parse(t.run("handoff", "a1", "--json", "--spawn").out);
+  assert.equal(marked.why, "quota");
+  const handoffRow = facts(t).find((row) => row.type === "handoff");
+  assert.equal(handoffRow.why, "quota");
+  assert.equal(handoffRow.patch_path, null);
+  assert.equal(handoffRow.files_carried, 0);
+
+  for (const code of ["quota", "stuck", "wrong-model", "other"]) {
+    const ok = t.run("handoff", "a1", "--why", code, "--json");
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(JSON.parse(ok.out).why, code);
+  }
+});
+
+test("a 3-handoff chain shares one root_run_id across all four runs", () => {
+  const t = setup({ metaSupport: true, runIdSupport: true, agents: [] }, { copilotUsers: [{ host: "h", login: "l" }] });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const r1 = spawnJson(t, repo, "--json");
+  let current = r1;
+  const chain = [r1];
+  for (let i = 0; i < 3; i++) {
+    t.write({ agents: [agent(current.name, current.harness === "claude-code" ? "claude" : current.harness, "done")],
+      captures: { [current.target]: "stopped" } });
+    const r = t.run("handoff", current.name, "--why", "other", "--json", "--spawn");
+    assert.equal(r.code, 0, r.err);
+    const plan = JSON.parse(r.out);
+    current = { ...t.state().workers[plan.spawned], target: plan.spawned };
+    chain.push(current);
+  }
+  assert.equal(chain.length, 4);
+  const starts = facts(t).filter((row) => row.type === "start");
+  assert.equal(starts.length, 4);
+  assert.equal(starts[0].parent_run_id, undefined);
+  assert.equal(starts[0].root_run_id, undefined);
+  for (let i = 1; i < 4; i++) {
+    assert.equal(chain[i].rootRunId, r1.runId);
+    assert.equal(chain[i].parentRunId, chain[i - 1].runId);
+    assert.equal(starts[i].root_run_id, r1.runId);
+    assert.equal(starts[i].parent_run_id, chain[i - 1].runId);
+  }
+});
+
 // ---------- toktop quota ----------
 
 const quota = (harness, group, window, used, extra = {}) => ({

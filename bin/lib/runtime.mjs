@@ -167,13 +167,14 @@ function workerLabel(agent, choice) {
   return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
 }
 
-function workerMetadata(agent, choice, runId) {
+function workerMetadata(agent, choice, runId, parentRunId) {
   return [
     `agent=${agent}`,
     `harness=${choice.harness}`,
     `model=${choice.model}`,
     ...(choice.effort ? [`effort=${choice.effort}`] : []),
     ...(workmux.addSupportsMeta("run_id") ? [`run_id=${runId}`] : []),
+    ...(parentRunId && workmux.addSupportsMeta("parent_run_id") ? [`parent_run_id=${parentRunId}`] : []),
   ].flatMap((value) => ["--meta", value]);
 }
 
@@ -190,6 +191,7 @@ function recordStart(w) {
   tryAppendFact("start", w.runId, {
     agent: w.agent, role: w.role, harness: w.harness, model: w.model, effort: w.effort,
     ...(w.kind ? { kind: w.kind } : {}),
+    ...(w.parentRunId ? { parent_run_id: w.parentRunId, root_run_id: w.rootRunId } : {}),
     repo: mainRoot(w.repo), branch: w.branch, base: w.base, worktree_path: w.path,
     prompt_path: w.prompt, prompt_bytes: fs.statSync(w.prompt).size, spawn_cwd: process.cwd(),
     config: configVersion(),
@@ -224,6 +226,8 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   }
   const agent = agentOf(target);
   const source = from ? readWorkers()[from] : null;
+  const parentRunId = source?.runId || null;
+  const rootRunId = source?.rootRunId || source?.runId || null;
   const foreign = Boolean(pr || source?.pr || source?.foreign);
   const dir = path.join(path.dirname(STATE), "prompts");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -237,7 +241,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const args = [localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
     ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice)] : []),
-    ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice, runId) : []),
+    ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice, runId, parentRunId) : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
   const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
@@ -252,6 +256,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
     runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
+    ...(parentRunId ? { parentRunId, rootRunId } : {}),
     name, project, repo, path: worktree, branch: localBranch,
     base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
@@ -762,8 +767,21 @@ function handoffSkip(harness, fromModel) {
   return new Set([harness]);
 }
 
+const HANDOFF_REASONS = ["quota", "stuck", "wrong-model", "other"];
+
+function hasQuotaMark(harness, fromModel) {
+  const marks = readState().marks || {};
+  const pool = fromModel ? poolOf(harness, fromModel) : null;
+  if (pool) return markActive(marks[`${harness}:${pool}`]) || markActive(marks[harness]);
+  if (markActive(marks[harness])) return true;
+  return Object.keys(CONFIG.harnesses[harness]?.pools || {}).some((p) => markActive(marks[`${harness}:${p}`]));
+}
+
 /** The handoff plan for a stopped worker; throws FleetError instead of exiting. */
 function planHandoff(sel, opts) {
+  if (opts.why !== undefined && !HANDOFF_REASONS.includes(opts.why)) {
+    throw new FleetError(`invalid --why ${opts.why}; allowed: ${HANDOFF_REASONS.join(", ")}`);
+  }
   const w = resolveWorker(sel);
   if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
   const agent = agentFor(w, workmux.status());
@@ -772,6 +790,7 @@ function planHandoff(sel, opts) {
   }
   const finding = classifyWorker(w, agent && asSnapshot(agent), capture(w));
   if (finding?.kind === "quota") recordFinding(w, finding);
+  const whyCode = opts.why ?? (hasQuotaMark(w.harness, opts["from-model"] || w.model) ? "quota" : "unspecified");
   const target = opts.agent || w.agent || "developer";
   const autonomy = opts.codemaxxing || w.autonomy === "codemaxxing" ? "codemaxxing" : null;
   const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
@@ -813,8 +832,9 @@ function planHandoff(sel, opts) {
   const spawnArgs = [target, branch, "--repo", w.repo, "--base", w.branch, "--name", name,
     "--prompt-file", taskFile, "--from", targetOf(w), ...(autonomy ? ["--codemaxxing"] : []), ...(skip.size ? ["--skip", [...skip].join(",")] : [])];
   return {
-    worker: targetOf(w), from: w.harness, fromModel: w.model || null, to: { harness: choice.harness, model: choice.model, effort: choice.effort || null },
-    reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
+    worker: targetOf(w), from: w.harness, fromModel: w.model || null, fromRunId: w.runId || null,
+    to: { harness: choice.harness, model: choice.model, effort: choice.effort || null },
+    why: whyCode, reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
     ...(autonomy ? { autonomy } : {}),
     role, choice, target, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
@@ -842,13 +862,24 @@ export function handoff(sel, opts) {
         task: fs.readFileSync(plan.taskFile, "utf8"), repo: plan.repo, base: plan.base, name: plan.name,
         from: plan.worker, reservation, autonomy: plan.autonomy });
       plan.spawned = targetOf(w);
+      if (plan.fromRunId) {
+        tryAppendFact("handoff", plan.fromRunId, {
+          from_harness: plan.from ?? null,
+          from_model: plan.fromModel ?? null,
+          to_harness: plan.to.harness,
+          to_model: plan.to.model,
+          why: plan.why,
+          patch_path: plan.patch ?? null,
+          files_carried: plan.files,
+        });
+      }
     }
   } catch (e) {
     if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
-  const { choice, role, target, skip, ...shown } = plan;
+  const { choice, role, target, skip, fromRunId, ...shown } = plan;
   if (opts.json) {
     console.log(JSON.stringify(shown, null, 2));
     return;

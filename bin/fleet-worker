@@ -56,7 +56,7 @@
 //       consulted), else "attended". Exit 0. spawn and handoff then record autonomy
 //       "codemaxxing" on the worker, pass --codemaxxing to `workmux add` and add the line
 //       "Autonomy: codemaxxing" to its task; --codemaxxing on either forces it.
-//   fleet-worker handoff <worker> [--agent developer] [--from-model <model>] [--spawn] [--codemaxxing] [--json]
+//   fleet-worker handoff <worker> [--agent developer] [--from-model <model>] [--why quota|stuck|wrong-model|other] [--spawn] [--codemaxxing] [--json]
 //       Move a stopped worker's work to a new worker on the next available harness or
 //       quota pool: saves its uncommitted changes as a patch, writes a handoff prompt and
 //       prints (or with --spawn runs) the spawn, branched from the old branch. Says when it
