@@ -196,7 +196,7 @@ still applies.
 
 Don't respawn a task in a fresh session when its session stops or hits a limit, and
 don't run the same review on several harnesses at once: every new session re-reads the
-repo and instructions from scratch. Continue it with `fleet-worker handoff <worker>`.
+repo and instructions from scratch. Continue it with `fleet-worker handoff <worker> --why <quota|stuck|wrong-model|other>`.
 
 Each harness entry in the file names its CLI and its model and effort flags, which
 become the worker's command (`copilot-fleet --model auto`, `claude --model opus --effort high`,
