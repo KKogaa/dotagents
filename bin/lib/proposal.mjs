@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { die } from "./cli.mjs";
-import { CONFIG } from "./config.mjs";
+import { CONFIG, ROOT } from "./config.mjs";
 import { newRunId, tryAppendFact } from "./facts.mjs";
 import { ghCall, makeGhHelper, PERSONAL_OWNER } from "./git.mjs";
 import { loadRuns } from "./runs.mjs";
@@ -13,6 +13,7 @@ const MODELS_FILE = "fleet-models.json";
 const SKILL_FILE = ".rulesync/skills/fleet/SKILL.md";
 const ALLOWED = [MODELS_FILE, SKILL_FILE];
 const HARNESS_LABEL = { agy: "agy", "claude-code": "Claude Code", copilot: "Copilot", opencode: "OpenCode" };
+const BRANCH_PREFIX = "chore/fleet-proposal-";
 const AVAILABILITY_STOPS = new Set(["handoff", "quota"]);
 
 const name = (c) => `${c.harness} ${c.model}${c.effort ? ` (effort ${c.effort})` : ""}`;
@@ -46,7 +47,7 @@ function compareRole(role, candidates, runs, settings) {
   return later.filter((c) => c.balance !== false).map((candidate) => {
     const challenger = stats(roleRuns, candidate);
     const enough = Math.min(baseline.runs, challenger.runs) >= settings.min_runs;
-    const better = enough && challenger.success_rate - baseline.success_rate >= settings.min_advantage;
+    const better = enough && challenger.success_rate - baseline.success_rate >= settings.min_advantage - 1e-9;
     const result = enough ? (better ? "better" : "no clear difference") : "not enough data";
     return { role, result, baseline, challenger, candidate };
   });
@@ -63,7 +64,10 @@ function changesFor(roles, comparisons) {
 }
 
 function comparedRuns() {
-  return loadRuns().filter((r) => r.success !== null && !AVAILABILITY_STOPS.has(r.stop_reason));
+  const runs = loadRuns();
+  const handedOff = new Set(runs.filter((r) => r.handoffs > 0).map((r) => r.run_id));
+  return runs.filter((r) => r.success !== null && !AVAILABILITY_STOPS.has(r.stop_reason)
+    && !(handedOff.has(r._parentRunId) && r.pr === null));
 }
 
 function analyze(checkout, settings) {
@@ -138,18 +142,27 @@ function run(command, args, env) {
   return r.stdout.trim();
 }
 
+function openProposal(gh) {
+  const listed = ghCall(gh, ["pr", "list", "-R", SLUG, "--state", "open", "--limit", "200", "--json", "headRefName,url"], SLUG);
+  if (!listed.ok) die(`cannot list open PRs: ${listed.err}`);
+  return JSON.parse(listed.out).find((pr) => pr.headRefName.startsWith(BRANCH_PREFIX));
+}
+
 function openPr(checkout, gh, env, analysis, commit, settings) {
   const git = (...args) => run("git", ["-C", checkout, ...args], env);
+  const open = openProposal(gh);
+  if (open) die(`a proposal is already open: ${open.url}`);
+  const identity = ["user.name", "user.email"].flatMap((key) => ["-c", `${key}=${run("git", ["-C", ROOT, "config", key], env)}`]);
   rewrite(checkout, MODELS_FILE, analysis.changes, reorderModels);
   rewrite(checkout, SKILL_FILE, analysis.changes, reorderSkill);
   const touched = git("diff", "--name-only").split("\n");
   if (touched.some((f) => !ALLOWED.includes(f))) die(`refusing to commit outside ${ALLOWED.join(", ")}: ${touched.join(", ")}`);
   const roles = analysis.changes.map((c) => c.role);
-  const branch = `chore/fleet-proposal-${commit}-${roles.join("-")}`;
+  const branch = `${BRANCH_PREFIX}${commit}-${roles.join("-")}`;
   const title = `chore(fleet): reorder ${roles.join(", ")} models from run data`;
   git("switch", "-q", "-c", branch);
-  git("commit", "-q", "-m", title, "--", ...ALLOWED);
-  git("push", "-q", "origin", branch);
+  git(...identity, "commit", "-q", "-m", title, "--", ...ALLOWED);
+  git("push", "-q", "--force", "origin", branch);
   const created = ghCall(gh, ["pr", "create", "-R", SLUG, "--head", branch, "--title", title,
     "--body", prBody(analysis, commit, settings)], SLUG, { cwd: checkout });
   const pr = Number(created.out.match(/\/pull\/(\d+)/)?.[1]);
