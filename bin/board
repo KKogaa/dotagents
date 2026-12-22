@@ -6,6 +6,7 @@
 //   board status                      counts per column, plus who has what
 //   board ready                       every ready, unblocked story (for a parallel wave)
 //   board next                        the next story to work on
+//   board add <issue>                 put an issue on the board as Todo
 //   board claim <issue>               assign yourself, move to In Progress
 //   board move <issue> <status> [--force]  todo | in-progress | in-review | done | <name>
 //   board release <issue>             unassign yourself, move back to Todo
@@ -268,6 +269,13 @@ function cmdNext(repo, project, opts) {
       ? `next: #${next.number} ${next.title} [${next.priority || "-"} ${next.size || "-"}]\n${next.url}\n${ready.length - 1} more ready, ${blocked.length} blocked by dependencies`
       : `nothing ready.${blocked.length ? ` Blocked: ${blocked.map((b) => `#${b.number} (by #${b.blockedBy.join(", #")})`).join("; ")}` : ""}`);
   if (!next) process.exitCode = 2;
+}
+
+function cmdAdd(repo, project, num, opts) {
+  const url = `https://github.com/${repo}/issues/${num}`;
+  const added = gh(["project", "item-add", String(project.number), "--owner", project.owner, "--url", url, "--format", "json"], { json: true });
+  const r = setStatus(project, { itemId: added.id }, "todo");
+  out(opts, { added: Number(num), status: r.status, url }, `added #${num} to "${project.title}" as "${r.status}"`);
 }
 
 function cmdClaim(repo, project, num, opts) {
@@ -545,6 +553,7 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release|stale|reconcil
                               (or yours), not epic/blocked/needs-decision, all
                               dependencies closed; P0 first, then smallest
                               (exit code 2 when nothing is ready)
+  add <issue>                 put an issue of the repo on the board as Todo
   claim <issue> [--force]     assign yourself and move to In Progress
   move <issue> <status> [--force]  todo | in-progress | in-review | done | <column name>
                               (refuses "done" if a linked PR is open or closed
@@ -562,14 +571,15 @@ if (!cmd || cmd === "help" || opts.help) {
   console.log(USAGE);
   process.exit(cmd ? 0 : 1);
 }
-if (!["status", "ready", "next", "claim", "move", "release", "stale", "reconcile"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
+if (!["status", "ready", "next", "add", "claim", "move", "release", "stale", "reconcile"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
 const repo = currentRepo(opts);
 const project = resolveProject(repo, opts);
-if (["claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`${cmd} needs an issue number`);
+if (["add", "claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`${cmd} needs an issue number`);
 ({
   status: () => cmdStatus(repo, project, opts),
   ready: () => cmdReady(repo, project, opts),
   next: () => cmdNext(repo, project, opts),
+  add: () => cmdAdd(repo, project, a1, opts),
   claim: () => cmdClaim(repo, project, a1, opts),
   move: () => cmdMove(repo, project, a1, a2, opts),
   release: () => cmdRelease(repo, project, a1, opts),

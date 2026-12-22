@@ -16,6 +16,7 @@ import {
 import { appendCycle } from "./foreman-log.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
 import { emptySlotReason, overlapReason, storyNotes } from "./foreman-disjoint.mjs";
+import { PROPOSER, proposerProblem, runProposer } from "./foreman-proposer.mjs";
 
 const FOREMAN_CONTRACT = 1;
 
@@ -234,7 +235,8 @@ function foremanPreCheck(input, outcomes) {
   const quotaCfg = FOREMAN.quota || {};
   const { legacyMode, legacyHarness, candidates } = resolveForemanConfig(quotaCfg);
   const keys = [...new Set(candidates.map(candidateKey))];
-  validateForemanLimits(quotaCfg, keys);
+  const proposing = proposerEnabled();
+  validateForemanLimits(quotaCfg, proposing ? [...new Set([...keys, FOREMAN.proposer.harness])] : keys);
   const now = Date.now();
   const retryAt = now + quotaCfg.cycle_interval_seconds * 1000;
   const pause = (until, reason) => ({ action: "pause_until", until: new Date(until).toISOString(), reason });
@@ -244,12 +246,15 @@ function foremanPreCheck(input, outcomes) {
   const disabled = toktopQuota().disabled || new Set();
   const prior = priorQuotaMap(input.policy_state?.quota, legacyHarness || "claude-code");
   const evals = Object.fromEntries(keys.map((k) => [k, evaluateKey(k, { quotaCfg, live, counts, prior, now, retryAt, disabled })]));
+  const proposer = proposing
+    ? proposerQuota({ quotaCfg, evals, live, counts, now, retryAt, disabled, marks: state.marks || {}, prior: input.policy_state?.proposer?.quota })
+    : null;
   if (legacyMode) {
     const k = keys[0];
     const ev = evals[k];
     if (ev.state === "unknown") return { pause: pause(retryAt, `quota unknown for ${k} (${ev.why})`) };
     if (ev.state === "over") return { windows: ev.windows, pause: pause(ev.readyAt, ev.why) };
-    return { windows: ev.windows };
+    return { windows: ev.windows, proposer };
   }
   const nextQuota = { ...prior };
   for (const k of keys) {
@@ -264,7 +269,7 @@ function foremanPreCheck(input, outcomes) {
     return { windows: nextQuota, pause: pause(until, `all harnesses unavailable: ${pauseSummary(candidates, evals, status)}`) };
   }
   const spec = { harness: choice.harness, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) };
-  return { windows: nextQuota, choice, spec, tag: formatDispatchTag(choice, tried, evals) };
+  return { windows: nextQuota, proposer, choice, spec, tag: formatDispatchTag(choice, tried, evals) };
 }
 
 function startOfLocalDay(now) {
@@ -333,9 +338,27 @@ function boardItems({ slug, gh, project }) {
 
 const FOREMAN_SOURCES = { board: boardItems, ...SIGNAL_SOURCES };
 
+function proposerEnabled() {
+  if (!FOREMAN.sources?.includes(PROPOSER)) return false;
+  const problem = proposerProblem(FOREMAN.proposer);
+  if (problem) die(`config error: ${problem}`);
+  return true;
+}
+
+/** The explorer spends its own harness's quota, held to the same slice and ceiling as dispatches. */
+function proposerQuota({ quotaCfg, evals, live, counts, now, retryAt, disabled, marks, prior }) {
+  const { harness } = FOREMAN.proposer;
+  const ev = evals[harness] ?? evaluateKey(harness, { quotaCfg, live, counts, prior: { [harness]: prior }, now, retryAt, disabled });
+  const mark = markKeys(harness, null).some((k) => markActive(marks[k], now));
+  let blocked = null;
+  if (ev.state !== "ok") blocked = `waits for ${harness} quota (${ev.short})`;
+  else if (mark) blocked = `waits: ${harness} is marked exhausted`;
+  return { blocked, windows: ev.windows };
+}
+
 function enabledSources() {
   if (!Array.isArray(FOREMAN.sources) || !FOREMAN.signals) die("config error: foreman needs a sources list and a signals block");
-  const unknown = FOREMAN.sources.filter((s) => !Object.hasOwn(FOREMAN_SOURCES, s));
+  const unknown = FOREMAN.sources.filter((s) => s !== PROPOSER && !Object.hasOwn(FOREMAN_SOURCES, s));
   if (unknown.length) die(`config error: unknown foreman.sources ${unknown.join(", ")}`);
   return Object.entries(FOREMAN_SOURCES).filter(([name]) => FOREMAN.sources.includes(name)).map(([, source]) => source);
 }
@@ -510,7 +533,8 @@ function foremanDecision(input, context, outcomes) {
     return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next),
       reason: next.reason ?? `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
   }
-  return { action: "idle", reason: skipped.length ? emptySlotReason(skipped, reasonsShown) : "backlog empty" };
+  if (skipped.length) return { action: "idle", reason: emptySlotReason(skipped, reasonsShown) };
+  return { action: "idle", reason: "backlog empty", backlogEmpty: true };
 }
 
 function foremanAttemptLog(input, outcomes, dispatchedAt) {
@@ -617,6 +641,7 @@ function mergePauses(quotaPause, budget) {
 }
 
 export function foremanCycle(opts) {
+  const startedAt = Date.now();
   const input = readForemanInput();
   const slug = parseRepoSlug(gitTry(input.repo, ["remote", "get-url", "origin"])) ||
     die(`${input.repo} is not a git repo with a GitHub origin`);
@@ -629,7 +654,15 @@ export function foremanCycle(opts) {
   const park = foremanParked(input, { gh, outcomes, dispatchedAt });
   const budget = foremanBudgetPause(input, Date.now());
   const pause = budget ? mergePauses(quota.pause, budget) : quota.pause;
-  const decision = pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project }, outcomes);
+  const { backlogEmpty, ...decision } = pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project }, outcomes);
+  const proposed = backlogEmpty && quota.proposer
+    ? runProposer({ input, slug, gh, project: opts.project, config: FOREMAN.proposer, startedAt,
+      state: input.policy_state?.proposer || {}, blocked: quota.proposer.blocked })
+    : null;
+  const lastRunAt = proposed?.ranAt ?? input.policy_state?.proposer?.last_run_at;
+  const proposerState = quota.proposer
+    ? { proposer: { ...(lastRunAt ? { last_run_at: lastRunAt } : {}), ...(quota.proposer.windows ? { quota: quota.proposer.windows } : {}) } }
+    : {};
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
   const priorAssignments = input.policy_state?.assignments || {};
   const assignments = Object.fromEntries(input.in_flight.filter((i) => priorAssignments[i]).map((i) => [i, priorAssignments[i]]));
@@ -643,12 +676,12 @@ export function foremanCycle(opts) {
   const hasAssignments = Object.keys(assignments).length > 0 || input.policy_state?.assignments !== undefined;
   const specFields = !pause && quota.spec ? quota.spec : {};
   const reasonParts = [decision.action === "dispatch" && quota.tag ? `${decision.reason} ${quota.tag}` : decision.reason,
-    ...reconciled, ...park.errors];
+    ...(proposed ? [proposed.reason] : []), ...reconciled, ...park.errors];
   const answer = { v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: reasonParts.join("; "),
     ...(outcomes.length ? { outcomes } : {}), ...(park.unpark.length ? { unpark: park.unpark } : {}),
-    policy_state: { ...input.policy_state, started, ...(hasAssignments ? { assignments } : {}), ...park.state,
+    policy_state: { ...input.policy_state, started, ...(hasAssignments ? { assignments } : {}), ...park.state, ...proposerState,
       ...(quota.windows ? { quota: quota.windows } : {}) } };
-  appendCycle({ input, slug, answer, outcomes, parked: input.parked.length, quota: quota.windows,
+  appendCycle({ input, slug, answer, outcomes, parked: input.parked.length, quota: quota.windows, proposed,
     readProposals: () => readLatestFacts("proposal") });
   console.log(JSON.stringify(answer));
 }

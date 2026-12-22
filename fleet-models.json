@@ -27,7 +27,22 @@
   "foreman": {
     "board_timeout_seconds": 120,
     "pr_list_limit": 200,
-    "sources": ["board", "ci-main", "code-scanning"],
+    "sources": ["board", "ci-main", "code-scanning", "proposer"],
+    "proposer": {
+      "max_per_week": 3,
+      "harness": "claude-code",
+      "command": ["claude", "-p", "--agent", "product-explorer", "--model", "sonnet", "--tools", "Read,Grep,Glob,WebSearch,WebFetch", "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,Agent", "--strict-mcp-config", "--max-budget-usd", "1"],
+      "timeout_seconds": 200,
+      "cycle_budget_seconds": 280,
+      "filing_reserve_seconds": 45,
+      "min_run_seconds": 60,
+      "min_interval_seconds": 21600,
+      "duplicate_similarity": 0.6,
+      "open_issue_limit": 500,
+      "closed_issue_limit": 100,
+      "signal_items": 20,
+      "max_title_chars": 120
+    },
     "signals": { "min_severity": "error", "run_list_limit": 100 },
     "disjoint": {
       "file_extensions": ["c", "cjs", "cpp", "css", "go", "h", "html", "java", "js", "json", "jsonc", "jsx", "kt", "lock", "md", "mjs", "properties", "py", "rb", "rs", "service", "sh", "sql", "svg", "timer", "toml", "ts", "tsx", "txt", "xml", "yaml", "yml"],

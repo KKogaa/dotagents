@@ -48,7 +48,7 @@ function outcomeRow(o, { repoSlug, proposals }) {
  * One row per foreman cycle, appended to the decision log the weekly digest reads. Ids, counts and enums only.
  * A failed write warns and never changes the cycle's answer.
  */
-export function appendCycle({ input, slug, answer, outcomes, parked, quota, readProposals }) {
+export function appendCycle({ input, slug, answer, outcomes, parked, quota, proposed, readProposals }) {
   const proposals = proposalPrs(readProposals);
   const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const row = {
@@ -58,6 +58,8 @@ export function appendCycle({ input, slug, answer, outcomes, parked, quota, read
     ...(answer.action !== "dispatch" && answer.reason ? { reason: String(answer.reason).slice(0, MAX_REASON) } : {}),
     outcomes: outcomes.map((o) => outcomeRow(o, { repoSlug: slug, proposals })),
     parked,
+    ...(proposed?.filed ? { proposals_filed: proposed.filed } : {}),
+    ...(proposed?.limited ? { proposer_limited: true } : {}),
     quota: quotaUsed(quota),
   };
   const line = Buffer.from(`${JSON.stringify(row)}\n`);

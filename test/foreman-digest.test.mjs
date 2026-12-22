@@ -104,6 +104,15 @@ test("an empty week with cycles gives the idle and pause reasons", async () => {
   assert.match(ntfy.received[0].body, /Nothing ran: 3 cycles ran but dispatched nothing: 2 idle \(last: backlog empty\), 1 pause_until \(last: quota slice reached/);
 });
 
+test("the digest says when the proposer hit its weekly limit and how many proposals wait", async () => {
+  const limited = cycle(2, { reason: "backlog empty; proposer: weekly limit reached", proposer_limited: true });
+  const quiet = await digest([limited, limited], { args: ["--dry-run"] });
+  assert.match(quiet.out, /weekly limit reached, foreman idled with an empty backlog \(2 cycles\)/);
+  const busy = await digest([cycle(3, { action: "dispatch", item: "ci:build" }), cycle(3, { proposals_filed: 3 }), limited], { args: ["--dry-run"] });
+  assert.match(busy.out, /Proposals filed, waiting for your yes: 3/);
+  assert.match(busy.out, /weekly limit reached, foreman idled with an empty backlog \(1 cycle\)/);
+});
+
 test("a missing log file is an empty week", async () => {
   const r = await digest(null, { args: ["--dry-run"] });
   assert.equal(r.code, 0, r.out);
