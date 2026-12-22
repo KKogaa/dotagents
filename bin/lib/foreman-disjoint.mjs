@@ -7,7 +7,7 @@ const BOUNDARIES_RE = /^\s*Boundaries:(.*(?:\n(?!\s*$|#).*)*)/im;
 const isDirectory = (dir) => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
 
 function namedPath(token, { repo, extensions }) {
-  const word = token.replace(/^[.,]+(?=\w)|[.,]+$/g, "");
+  const word = token.replace(/^,+|[.,]+$/g, "");
   const [fixed, ...open] = word.replace(/^\.\//, "").split(/[*{]/);
   const [top, ...rest] = fixed.split("/");
   const isFile = extensions.includes(path.extname(word).slice(1).toLowerCase());

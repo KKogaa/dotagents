@@ -3223,10 +3223,11 @@ const notes = (epic, boundaries, state = "OPEN") => ({
 });
 const NOTED = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, notes(100 + i, `src/story${i + 1}.mjs`)]));
 
-function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false, facts = [] } = {}) {
+function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false, facts = [], dirs = [] } = {}) {
   const withConfig = (m) => { if (!ramp) noRamp(m); config?.(m); };
   const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh, issues: { ...NOTED, ...gh.issues } }, workers, toktop, config: withConfig });
   const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
+  dirs.forEach((d) => fs.mkdirSync(path.join(repo, d), { recursive: true }));
   const factRows = typeof facts === "function" ? facts(repo) : facts;
   if (factRows.length) {
     fs.mkdirSync(path.dirname(factsFile(t)), { recursive: true });
@@ -3270,7 +3271,7 @@ test("foreman-cycle dispatches the top Ready/Todo story by priority then size, s
 });
 
 const parallel = (issues, items, input = {}) => {
-  const r = foreman("dispatch", { items, gh: { issues }, input });
+  const r = foreman("dispatch", { items, gh: { issues }, input, dirs: [".rulesync/skills"] });
   assert.equal(r.code, 0, r.err);
   return r.answer;
 };
@@ -3305,6 +3306,11 @@ test("foreman-cycle reads a file list from any line ending and counts prose slas
     2: notes(52, "rulesync.jsonc"), 3: notes(53, "bin/lib/foreman.mjs") }, [story(1), story(2), story(3)]);
   assert.equal(answer.action, "idle");
   assert.match(answer.reason, /proj#1: names no files.*proj#2: boundaries overlap.*at rulesync\.jsonc.*proj#3: boundaries overlap/);
+});
+
+test("foreman-cycle sees an overlap inside a dot folder", () => {
+  const answer = parallel({ 6: notes(50, ".rulesync/skills/fleet/SKILL.md"), 1: notes(51, ".rulesync/skills and docs/a.md") }, [story(1)]);
+  assert.match(answer.reason, /proj#1: boundaries overlap with KKogaa\/proj#6/);
 });
 
 test("foreman-cycle ignores the boundaries of work that just merged", () => {
