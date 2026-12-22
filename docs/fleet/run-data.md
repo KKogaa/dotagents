@@ -352,3 +352,31 @@ that opened it (`WORKMUX_RUN_ID`); outside a worker, `fleet-worker` generates on
 ```json
 {"schema_version":1,"run_id":"6b200000-1a2b3c4d5e6f7081","at":"2026-02-01T09:00:00Z","type":"proposal","config_commit":"0bb21b7","pr":31}
 ```
+
+## `foreman-decisions.jsonl`: foreman decision log
+
+`~/.local/state/dotagents/foreman-decisions.jsonl` is a fourth, append-only file (same
+line and size rules as above, ids, counts and enums only). It is not joined by `run_id`:
+`fleet-route foreman-cycle` appends one `cycle` row per call, and
+`fleet-route foreman-digest` reads the rows of the last 7 days to send the weekly ntfy push.
+Readers skip unknown types and invalid lines. A failed write only warns.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version`, `at`, `type` | | `1`, write time, `"cycle"` |
+| `repo` | string | `owner/name` of the loop's repo |
+| `loop_id`, `cycle` | string, integer or null | from the loop input |
+| `action` | string | `dispatch`, `idle` or `pause_until` |
+| `item`, `source` | string | the dispatched item and its source (`board`, `ci`, `alerts`); only on `dispatch` |
+| `reason` | string | why foreman did not dispatch (at most 200 characters); not on `dispatch` |
+| `outcomes` | array | `{item, result, source, pr?}` for each outcome the cycle reported; `result` is `merged`, `failed` or `gated`; `source` is `board`, `ci`, `alerts`, or `proposals` for a merged PR listed in a `proposal` fact |
+| `parked` | integer | items parked when the cycle ran |
+| `quota` | object | `"<harness[:pool]>:<window>"` to used percent, from the quota windows the cycle computed |
+
+```json
+{"schema_version":1,"at":"2026-02-01T09:10:00Z","type":"cycle","repo":"KKogaa/proj","loop_id":null,"cycle":12,"action":"idle","reason":"backlog empty","outcomes":[{"item":"KKogaa/proj#6","result":"merged","source":"board","pr":9}],"parked":1,"quota":{"claude-code:weekly":35}}
+```
+
+The digest's set of rules: one push per run; merged PRs counted once per item and PR; an empty
+week (no dispatch and no outcome) says nothing ran, and why (no cycles logged, or the idle and
+pause reasons). The push goes to `$NTFY_URL` (`$NTFY_TOKEN` as a bearer token when set).

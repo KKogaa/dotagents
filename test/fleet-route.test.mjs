@@ -3303,6 +3303,18 @@ test("foreman-cycle reports merged, failed and gated outcomes, and nothing while
   assert.deepEqual(outcomes([], { input: { orchestrators: [running] } }), []);
 });
 
+test("foreman-cycle appends one decision row per cycle: action, source, outcomes by source, parked count, quota used", () => {
+  const r = foreman("outcomes", { gh: { prs: [loopPr(9, "MERGED")] }, input: { parked: ["KKogaa/proj#3"] } });
+  assert.equal(r.code, 0, r.err);
+  const rows = fs.readFileSync(path.join(r.t.env.XDG_STATE_HOME, "dotagents", "foreman-decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].type, "cycle");
+  assert.equal(rows[0].action, r.answer.action);
+  assert.deepEqual(rows[0].outcomes, [{ item: "KKogaa/proj#6", result: "merged", source: "board", pr: 9 }]);
+  assert.equal(rows[0].parked, 1);
+  assert.equal(typeof Object.values(rows[0].quota)[0], "number");
+});
+
 test("foreman-cycle classifies the item's worker as wait does: a gate is reported, a working one is not", () => {
   const run = (status, screen) => {
     const t = setup();

@@ -12,6 +12,8 @@ import {
   KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, effectiveCap, liveWorkerCounts,
   markActive, markKeys, poolOf, quotaFor, toktopQuota, windowName,
 } from "./router.mjs";
+import { readLatestFacts } from "./facts.mjs";
+import { appendCycle } from "./foreman-log.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
 
 const FOREMAN_CONTRACT = 1;
@@ -556,10 +558,13 @@ export function foremanCycle(opts) {
   const specFields = !quota.pause && quota.spec ? quota.spec : {};
   const reasonParts = [decision.action === "dispatch" && quota.tag ? `${decision.reason} ${quota.tag}` : decision.reason,
     ...reconciled, ...park.errors];
-  console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: reasonParts.join("; "),
+  const answer = { v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: reasonParts.join("; "),
     ...(outcomes.length ? { outcomes } : {}), ...(park.unpark.length ? { unpark: park.unpark } : {}),
     policy_state: { ...input.policy_state, started, ...(hasAssignments ? { assignments } : {}), ...park.state,
-      ...(quota.windows ? { quota: quota.windows } : {}) } }));
+      ...(quota.windows ? { quota: quota.windows } : {}) } };
+  appendCycle({ input, slug, answer, outcomes, parked: input.parked.length, quota: quota.windows,
+    readProposals: () => readLatestFacts("proposal") });
+  console.log(JSON.stringify(answer));
 }
 
 // ---------- permissions ----------
