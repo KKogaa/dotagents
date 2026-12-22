@@ -3551,7 +3551,7 @@ test("foreman-cycle pauses until the next local midnight once today's runs reach
 test("foreman-cycle counts only priced runs and says the total is partial", () => {
   const a = budgetRun(2, (repo) => [...runFacts("a1-0000000000000001", repo, 1000, 2.5), ...runFacts("a2-0000000000000002", repo, 2000)]);
   assert.equal(a.action, "pause_until");
-  assert.equal(a.reason, "daily budget reached ($2.50 of $2.00 today; total is partial, 1 of 2 runs have no price)");
+  assert.equal(a.reason, "daily budget reached ($2.50 of $2.00 today; total is partial, 1 of 2 runs are not fully priced)");
   const under = budgetRun(2, (repo) => [...runFacts("a1-0000000000000001", repo, 1000, 1), ...runFacts("a2-0000000000000002", repo, 2000)]);
   assert.equal(under.action, "dispatch");
 });
@@ -3574,8 +3574,18 @@ test("foreman-cycle rejects a budget that is not a positive number", () => {
 });
 
 test("foreman-cycle takes a new budget day after midnight", () => {
-  const a = budgetRun(5, (repo) => runFacts("a1-0000000000000001", repo, 25 * 3600e3, 50));
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  const lateYesterday = Date.now() - midnight.getTime() + 60e3;
+  const a = budgetRun(5, (repo) => [...runFacts("a1-0000000000000001", repo, lateYesterday, 50), ...runFacts("a2-0000000000000002", repo, 1000, 1)]);
   assert.equal(a.action, "dispatch");
+});
+
+test("foreman-cycle keeps the later pause and both reasons when the quota and the budget both pause", () => {
+  const a = foreman("dispatch", { items: [story(3)], config: budgetConfig(5), toktop: claudeQuota(70, 70, { resets_at: resets }),
+    input: { orchestrators: [], in_flight: [] }, facts: (repo) => runFacts("a1-0000000000000001", repo, 1000, 9) }).answer;
+  assert.equal(a.action, "pause_until");
+  assert.match(a.reason, /^daily budget reached \(\$9\.00 of \$5\.00 today\); quota ceiling reached/);
+  assert.equal(a.until, [nextMidnight(), resets].sort().at(-1));
 });
 
 test("foreman-cycle takes a new baseline once a window has reset", () => {

@@ -276,7 +276,7 @@ function budgetLimit() {
   return raw;
 }
 
-function runCostToday(run, cost) {
+function runCost(cost) {
   const entries = Array.isArray(cost?.entries) ? cost.entries : null;
   const priced = (entries || []).filter((e) => typeof e?.cost_usd === "number");
   return { usd: priced.reduce((sum, e) => sum + e.cost_usd, 0), partial: !entries || priced.length < entries.length };
@@ -290,11 +290,11 @@ function foremanBudgetPause(input, now) {
   const costs = readLatestFacts("cost");
   const runs = [...readLatestFacts("start").values()]
     .filter((s) => s.repo && path.resolve(s.repo) === repo && Date.parse(s.at) >= dayStart.getTime())
-    .map((s) => runCostToday(s, costs.get(s.run_id)));
+    .map((s) => runCost(costs.get(s.run_id)));
   const spent = runs.reduce((sum, r) => sum + r.usd, 0);
   if (spent < limit) return null;
   const unpriced = runs.filter((r) => r.partial).length;
-  const partial = unpriced ? `; total is partial, ${unpriced} of ${runs.length} runs have no price` : "";
+  const partial = unpriced ? `; total is partial, ${unpriced} of ${runs.length} runs are not fully priced` : "";
   const midnight = new Date(dayStart);
   midnight.setDate(midnight.getDate() + 1);
   return { until: midnight.getTime(), reason: `daily budget reached ($${spent.toFixed(2)} of $${limit.toFixed(2)} today${partial})` };
