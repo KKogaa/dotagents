@@ -94,6 +94,13 @@ function parseLine(line) {
 
 export const version = () => spawnSync("workmux", ["--version"], { encoding: "utf8" });
 
+export const watchdog = (...args) => spawnSync("workmux", ["foreman", "watchdog", ...args], { encoding: "utf8" });
+
+export function supportsWatchdog() {
+  const r = watchdog("--help");
+  return !r.error && r.status === 0;
+}
+
 const bin = () => spawnSync("sh", ["-c", "command -v workmux"], { encoding: "utf8" }).stdout.trim() || "workmux";
 
 export const captureShell = (target, n) => `${shq(bin())} capture ${shq(target)} -n ${n}`;
