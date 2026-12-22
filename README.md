@@ -300,7 +300,7 @@ fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 ho
 fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors
 fleet-worker handoff <worker> [--spawn]    # move a stopped worker to the next harness or pool
 fleet-route foreman-digest [--days n] [--dry-run]   # weekly: one ntfy push ($NTFY_URL) grouping what foreman merged by source, with parked counts and quota used; an empty week says nothing ran and why
-fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story, else a red default branch or code-scanning alert, within its quota slice; labels parked stories needs-decision; contract JSON on stdin
+fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story, else a red default branch or code-scanning alert, within its quota slice; beside work in flight only a story of another epic with disjoint "Boundaries:" files; labels parked stories needs-decision; contract JSON on stdin
 fleet-worker cleanup [--kill]              # list (or safely remove) finished workers
 ```
 

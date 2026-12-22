@@ -3218,9 +3218,14 @@ const claudeQuota = (fiveHour, weekly, extra = {}) => [
   quota("claude-code", "all", "five_hour", fiveHour, extra), quota("claude-code", "all", "weekly", weekly, extra),
 ];
 
+const notes = (epic, boundaries, state = "OPEN") => ({
+  state, labels: [], comments: [], body: `Story.\n\nBoundaries: ${boundaries}\n\nPart of #${epic}\n`,
+});
+const NOTED = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, notes(100 + i, `src/story${i + 1}.mjs`)]));
+
 function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false, facts = [] } = {}) {
   const withConfig = (m) => { if (!ramp) noRamp(m); config?.(m); };
-  const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh }, workers, toktop, config: withConfig });
+  const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh, issues: { ...NOTED, ...gh.issues } }, workers, toktop, config: withConfig });
   const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
   const factRows = typeof facts === "function" ? facts(repo) : facts;
   if (factRows.length) {
@@ -3262,6 +3267,49 @@ test("foreman-cycle dispatches the top Ready/Todo story by priority then size, s
     assert.ok(prompt.includes(part), part);
   }
   assert.ok(!prompt.includes("Hard stops"), "foreman prompt must not include Hard stops");
+});
+
+const parallel = (issues, items, input = {}) => {
+  const r = foreman("dispatch", { items, gh: { issues }, input });
+  assert.equal(r.code, 0, r.err);
+  return r.answer;
+};
+
+test("foreman-cycle beside work in flight dispatches only another epic with disjoint boundaries", () => {
+  const issues = {
+    6: notes(50, "`src/events/` and bin/lib/foreman.mjs. Out of bounds: bin/board."),
+    1: notes(50, "docs/a.md"),
+    2: notes(51, "`settle` in `foreman.mjs`"),
+    3: notes(52, "new src/events/{mod,log}.rs"),
+    4: notes(53, "the picking logic"),
+    5: { state: "OPEN", labels: [], comments: [], body: "Boundaries: docs/b.md" },
+    8: notes(54, "bin/board and test/board.test.mjs"),
+  };
+  const items = [1, 2, 3, 4, 5, 8].map((n) => story(n, { priority: n === 8 ? "P2" : "P0" }));
+  assert.equal(parallel(issues, items).item, "KKogaa/proj#8");
+});
+
+test("foreman-cycle leaves the slot empty and says why when nothing is disjoint", () => {
+  const busy = { 6: notes(50, "bin/lib/foreman.mjs") };
+  const answer = parallel({ ...busy, 1: notes(50, "docs/a.md"), 2: notes(51, "bin/lib/") }, [story(1), story(2)]);
+  assert.equal(answer.action, "idle");
+  assert.equal(answer.reason, "slot left empty, no item is disjoint from the work in flight " +
+    "(KKogaa/proj#1: same epic kkogaa/proj#50 as KKogaa/proj#6; KKogaa/proj#2: boundaries overlap with KKogaa/proj#6 at bin/lib)");
+  const unknown = parallel({ 6: notes(50, "the loop") }, [story(1)]);
+  assert.match(unknown.reason, /KKogaa\/proj#6 in flight names no files under "Boundaries:"/);
+});
+
+test("foreman-cycle ignores the boundaries of work that just merged", () => {
+  const r = foreman("outcomes", { items: [story(1)], gh: { prs: [loopPr(9, "MERGED")], issues: { 1: notes(106, "src/story6.mjs") } } });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.item, "KKogaa/proj#1");
+});
+
+test("foreman-cycle never dispatches a story with an open dependency beside work in flight", () => {
+  const r = foreman("dispatch", { items: [story(1, { body: "Depends on #6" })] });
+  assert.notEqual(r.code, 0);
+  assert.equal(r.out, "");
+  assert.match(r.err, /dependency #6 of KKogaa\/proj#1 is open/);
 });
 
 test("foreman-cycle leaves the merge policy to the profile for a non-personal repo", () => {
