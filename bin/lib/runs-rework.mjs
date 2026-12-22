@@ -51,7 +51,6 @@ function laterFixPrs(gh, slug, pr, files, endMs) {
   return found.sort((a, b) => a - b);
 }
 
-/** Null when any lookup failed: a partial answer would read as "no rework". */
 function checkRework(gh, slug, number, now) {
   const pr = gh.json(["pr", "view", String(number), "-R", slug,
     "--json", "number,mergedAt,mergeCommit,baseRefName,files"], slug);
