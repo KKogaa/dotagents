@@ -271,7 +271,7 @@ function summarizeRun(bucket) {
     _startedMs: startedMs,
     _endedMs: endedMs,
     _hasOutcome: outcome !== null,
-    _workmuxVersion: normalizeWorkmuxVersion(start?.config?.workmux_version ?? header?.workmux_version ?? null),
+    _workmuxVersion: start && start.config === null ? null : normalizeWorkmuxVersion(start?.config?.workmux_version ?? header?.workmux_version ?? null),
     _configCommit: shortCommit(start?.config?.commit),
     _parentRunId: start?.parent_run_id ?? header?.parent_run_id ?? null,
     _rootRunId: start?.root_run_id ?? null,
@@ -428,7 +428,7 @@ function groupKeyValue(run, field) {
   if (field === "config") {
     const commit = run._configCommit;
     const wm = run._workmuxVersion;
-    if (!commit && !wm) return null;
+    if (!commit && !wm) return "unknown config";
     if (commit && wm) return `${commit} (${wm})`;
     return commit || wm;
   }
