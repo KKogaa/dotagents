@@ -45,8 +45,8 @@
 //       each parked item of a KKogaa repo the `needs-decision` label and one comment with its
 //       attempts and PRs, and lists it under `unpark` once the label is removed; a failed label or
 //       comment is added to `reason`. With "proposer" in `foreman.sources`, when the board and every
-//       signal are empty it runs `foreman.proposer.command` (product-explorer, no shell or write
-//       tools) within the harness's quota slice and files what it proposes as issues labelled
+//       signal are empty it runs `foreman.proposer.command` (Claude Code with product-explorer's
+//       instructions, restricted to reading the repo) within the harness's quota slice and files what it proposes as issues labelled
 //       `needs-decision` and `story`, on the board as Todo, in the loop's repo only (KKogaa repos),
 //       skipping duplicates of open issues and rejected proposals, at most `max_per_week` in 7 days.
 //       A failed explorer run is named in `reason`. Stateless: only policy_state is kept. Unknown version, a

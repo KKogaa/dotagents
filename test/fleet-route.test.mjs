@@ -165,13 +165,14 @@ else if (a[0] === "issue" && a[1] === "list") {
   if (fx.missingLabels) { process.stderr.write("could not add label: 'needs-decision' not found\\n"); process.exit(1); }
   fx.issueList = fx.issueList || [];
   const number = 100 + fx.issueList.length;
-  fx.issueList.push({ number, state: "open", title: a[a.indexOf("--title") + 1], body: a[a.indexOf("--body") + 1], createdAt: new Date().toISOString() });
+  fx.issueList.push({ number, state: "open", title: a[a.indexOf("--title") + 1], body: a[a.indexOf("--body") + 1], createdAt: new Date().toISOString(), author: { login: "KKogaa" } });
   fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify(fx));
   out("https://github.com/" + a[a.indexOf("-R") + 1] + "/issues/" + number + "\\n");
 } else if (a[0] === "label" && a[1] === "create") {
   delete fx.missingLabels;
   fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify(fx));
 } else if (a[0] === "project" && a[1] === "item-add") {
+  if (fx.failItemAdd) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
   out({ id: "PVTI_new" });
 } else if (a[0] === "issue" && a[1] === "reopen") {
   if ((fx.failReopen || []).includes(Number(a[2]))) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
@@ -3364,7 +3365,7 @@ process.exit(fx.exit || 0);
 
 const proposal = (title) => ({ title, story: "As the owner, I want it, so that @someone is happy.", acceptance: ["Given x, when y, then z"] });
 const issue = (number, title, { state = "open", ageDays = 1, marked = false } = {}) => ({
-  number, title, state, createdAt: iso(-ageDays * 86400e3), body: marked ? "x\n<!-- foreman-proposal -->" : "x",
+  number, title, state, createdAt: iso(-ageDays * 86400e3), body: marked ? "x\n<!-- foreman-proposal -->" : "x", author: { login: "KKogaa" },
 });
 
 function proposing({ proposals = [], explorer = {}, gh = {}, config = null, toktop, items = [], state = {} } = {}) {
@@ -3394,7 +3395,9 @@ test("foreman-cycle files needs-decision stories from product-explorer when boar
   assert.equal(r.answer.action, "idle");
   assert.equal(r.answer.reason, "backlog empty; proposer: filed #100, #101 as needs-decision");
   const [run] = r.explorerCalls();
-  assert.equal(flag(run.args, "--agent"), "product-explorer");
+  assert.ok(run.args.includes("--restricted"));
+  assert.equal(flag(run.args, "--tools"), "Read,Grep,Glob");
+  assert.match(flag(run.args, "--append-system-prompt-file"), /\/\.rulesync\/subagents\/product-explorer\.md$/);
   assert.ok(flag(run.args, "--disallowedTools").includes("Bash"));
   assert.equal(run.cwd, fs.realpathSync(r.repo));
   assert.match(run.prompt, /Objective: keep improving proj/);
@@ -3463,6 +3466,27 @@ test("a failed, unreadable or slow explorer run never breaks the cycle and is no
   }
   const noList = proposing({ gh: { failIssueList: true } });
   assert.match(noList.answer.reason, /proposer: could not list the open issues/);
+});
+
+test("an issue the proposer could not put on the board is added by a later cycle", () => {
+  const failed = proposing({ proposals: [proposal("Alpha")], gh: { failItemAdd: true } });
+  assert.match(failed.answer.reason, /filed #100 as needs-decision; #100 not added to the board/);
+  assert.deepEqual(failed.answer.policy_state.proposer.unboarded, [100]);
+  const retried = proposing({ state: failed.answer.policy_state });
+  assert.ok(retried.ghCalls().some((a) => a[0] === "project" && a[1] === "item-add" && a.some((x) => x.endsWith("/issues/100"))));
+  assert.equal(retried.answer.policy_state.proposer.unboarded, undefined);
+});
+
+test("the proposer starts no issue it has no time left to file", () => {
+  const r = proposing({ proposals: [proposal("Alpha")], config: (m) => { m.foreman.proposer.issue_reserve_seconds = 600; } });
+  assert.equal(r.created().length, 0);
+  assert.match(r.answer.reason, /nothing new to file/);
+});
+
+test("a stranger's copy of the proposal marker does not use up the weekly limit", () => {
+  const forged = [1, 2, 3].map((n) => ({ ...issue(n, `Forged ${n}`, { marked: true }), author: { login: "stranger" } }));
+  const r = proposing({ proposals: [proposal("Alpha")], gh: { issueList: forged } });
+  assert.match(r.answer.reason, /filed #103/);
 });
 
 test("the proposer creates the labels a repo is missing", () => {

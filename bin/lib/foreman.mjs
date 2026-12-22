@@ -660,8 +660,10 @@ export function foremanCycle(opts) {
       state: input.policy_state?.proposer || {}, blocked: quota.proposer.blocked })
     : null;
   const lastRunAt = proposed?.ranAt ?? input.policy_state?.proposer?.last_run_at;
+  const unboarded = proposed?.unboarded ?? input.policy_state?.proposer?.unboarded ?? [];
   const proposerState = quota.proposer
-    ? { proposer: { ...(lastRunAt ? { last_run_at: lastRunAt } : {}), ...(quota.proposer.windows ? { quota: quota.proposer.windows } : {}) } }
+    ? { proposer: { ...(lastRunAt ? { last_run_at: lastRunAt } : {}), ...(unboarded.length ? { unboarded } : {}),
+      ...(quota.proposer.windows ? { quota: quota.proposer.windows } : {}) } }
     : {};
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
   const priorAssignments = input.policy_state?.assignments || {};

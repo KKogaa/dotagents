@@ -31,10 +31,11 @@
     "proposer": {
       "max_per_week": 3,
       "harness": "claude-code",
-      "command": ["claude", "-p", "--agent", "product-explorer", "--model", "sonnet", "--tools", "Read,Grep,Glob,WebSearch,WebFetch", "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,Agent", "--strict-mcp-config", "--max-budget-usd", "1"],
+      "command": ["claude", "-p", "--restricted", "--append-system-prompt-file", "{root}/.rulesync/subagents/product-explorer.md", "--model", "sonnet", "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,Agent", "--strict-mcp-config", "--max-budget-usd", "1"],
       "timeout_seconds": 200,
       "cycle_budget_seconds": 280,
       "filing_reserve_seconds": 45,
+      "issue_reserve_seconds": 35,
       "min_run_seconds": 60,
       "min_interval_seconds": 21600,
       "duplicate_similarity": 0.6,
