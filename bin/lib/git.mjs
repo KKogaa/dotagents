@@ -110,7 +110,7 @@ export function parseRepoSlug(url) {
 
 export function makeGhHelper() {
   const tokenCache = new Map();
-  let failed = false;
+  let failedCount = 0;
   const envFor = (slug) => {
     if (!isPersonalSlug(slug)) return process.env;
     if (!tokenCache.has(PERSONAL_OWNER)) {
@@ -132,10 +132,10 @@ export function makeGhHelper() {
     } catch {
       /* counted as a failed lookup */
     }
-    failed = true;
+    failedCount += 1;
     return null;
   };
-  return { envFor, json, failed: () => failed };
+  return { envFor, json, failed: () => failedCount > 0, failedCount: () => failedCount };
 }
 
 export function inspectWorktree(worktree, baseBranch) {
@@ -161,7 +161,7 @@ export function inspectWorktree(worktree, baseBranch) {
   return { exists: true, branch, headOid, dirty, commitsAhead, baseRef };
 }
 
-const PR_VIEW_FIELDS = "number,state,headRefOid,headRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision,autoMergeRequest";
+const PR_VIEW_FIELDS = "number,state,headRefOid,headRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision,autoMergeRequest,createdAt,mergedAt,closedAt,commits,files";
 
 export function resolvePrForWorker(gh, slug, w, wtBranch) {
   if (!slug) return null;
@@ -176,11 +176,8 @@ export function resolvePrForWorker(gh, slug, w, wtBranch) {
       "--json", "number,state,headRefOid,headRefName,url", "--limit", "5"], slug);
     if (Array.isArray(list) && list.length) {
       const picked = [...list].sort((a, b2) => (PR_STATE_ORDER[a.state] ?? 9) - (PR_STATE_ORDER[b2.state] ?? 9))[0];
-      if (picked.state === "OPEN" || picked.state === "MERGED") {
-        const detailed = viewPr(picked.number);
-        if (detailed?.number) return detailed;
-      }
-      return picked;
+      const detailed = viewPr(picked.number);
+      return detailed?.number ? detailed : picked;
     }
   }
   return null;

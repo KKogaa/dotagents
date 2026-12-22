@@ -17,3 +17,25 @@ export function tryAppendFact(type, runId, fields) {
     console.error(`${program}: warning: run facts not written: ${e.message.replaceAll("\n", " ")}`);
   }
 }
+
+export function readLatestFacts(type) {
+  const latest = new Map();
+  let text;
+  try {
+    text = fs.readFileSync(FACTS, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return latest;
+    throw e;
+  }
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (row && row.type === type && typeof row.run_id === "string") latest.set(row.run_id, row);
+  }
+  return latest;
+}

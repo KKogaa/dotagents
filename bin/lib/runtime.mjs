@@ -9,7 +9,7 @@ import {
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
-import { tryAppendFact } from "./facts.mjs";
+import { readLatestFacts, tryAppendFact } from "./facts.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -769,12 +769,12 @@ function handoffSkip(harness, fromModel) {
 
 const HANDOFF_REASONS = ["quota", "stuck", "wrong-model", "other"];
 
-function hasQuotaMark(harness, fromModel) {
+function hasQuotaMark(harness, fromModel, now = Date.now()) {
   const marks = readState().marks || {};
   const pool = fromModel ? poolOf(harness, fromModel) : null;
-  if (pool) return markActive(marks[`${harness}:${pool}`]) || markActive(marks[harness]);
-  if (markActive(marks[harness])) return true;
-  return Object.keys(CONFIG.harnesses[harness]?.pools || {}).some((p) => markActive(marks[`${harness}:${p}`]));
+  if (pool) return markActive(marks[`${harness}:${pool}`], now) || markActive(marks[harness], now);
+  if (markActive(marks[harness], now)) return true;
+  return Object.keys(CONFIG.harnesses[harness]?.pools || {}).some((p) => markActive(marks[`${harness}:${p}`], now));
 }
 
 /** The handoff plan for a stopped worker; throws FleetError instead of exiting. */
@@ -1035,6 +1035,155 @@ export function cleanup(opts) {
   printCleanup(summary, opts);
 }
 
+const REVIEW_DECISIONS = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes_requested",
+  REVIEW_REQUIRED: "review_required",
+};
+
+function toRfc3339(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+}
+
+function prCiResult(pr) {
+  if (!Array.isArray(pr.statusCheckRollup)) return null;
+  if (pr.statusCheckRollup.length === 0) return "none";
+  const res = checkResults(pr.statusCheckRollup);
+  if (res.failed.length) return "fail";
+  if (res.pending.length) return "pending";
+  return "pass";
+}
+
+function prReviewDecision(pr) {
+  if (pr.reviewDecision === undefined) return { value: null, missing: true };
+  if (pr.reviewDecision === null || pr.reviewDecision === "") return { value: null, missing: false };
+  const mapped = REVIEW_DECISIONS[String(pr.reviewDecision).toUpperCase()];
+  return mapped ? { value: mapped, missing: false } : { value: null, missing: true };
+}
+
+function prDiffCounts(pr) {
+  const commits = Array.isArray(pr.commits) ? pr.commits.length
+    : Number.isInteger(pr.commits) ? pr.commits : null;
+  const hasFiles = Array.isArray(pr.files);
+  const changedFiles = hasFiles ? pr.files.length
+    : Number.isInteger(pr.changedFiles) ? pr.changedFiles : null;
+  const additions = hasFiles ? pr.files.reduce((n, f) => n + (Number(f.additions) || 0), 0)
+    : Number.isInteger(pr.additions) ? pr.additions : null;
+  const deletions = hasFiles ? pr.files.reduce((n, f) => n + (Number(f.deletions) || 0), 0)
+    : Number.isInteger(pr.deletions) ? pr.deletions : null;
+  return { commits, changedFiles, additions, deletions };
+}
+
+function outcomeFromPr(pr, ghFailed, spawnedAt) {
+  if (!pr) {
+    return {
+      fields: {
+        pr: null, pr_state: null, pr_created_at: null, merged_at: null, closed_at: null,
+        spawn_to_merge_seconds: null, ci: null, review_decision: null, merge_commit: null,
+        commits: null, changed_files: null, additions: null, deletions: null,
+      },
+      missing: ghFailed ? ["pr"] : [],
+    };
+  }
+  const missing = [];
+  const prState = pr.state ? String(pr.state).toLowerCase() : null;
+  const prCreatedAt = toRfc3339(pr.createdAt);
+  if (pr.createdAt === undefined || (pr.createdAt !== null && prCreatedAt === null)) missing.push("pr_created_at");
+  const mergedAt = toRfc3339(pr.mergedAt);
+  if (prState === "merged" && mergedAt === null) missing.push("merged_at");
+  const closedAt = toRfc3339(pr.closedAt);
+  if ((prState === "merged" || prState === "closed") && pr.closedAt === undefined) missing.push("closed_at");
+  const spawnMs = spawnedAt ? Date.parse(spawnedAt) : NaN;
+  const mergeMs = mergedAt ? Date.parse(mergedAt) : NaN;
+  const spawnToMerge = Number.isFinite(spawnMs) && Number.isFinite(mergeMs) ? Math.round((mergeMs - spawnMs) / 1000) : null;
+  const ci = prCiResult(pr);
+  if (ci === null) missing.push("ci");
+  const review = prReviewDecision(pr);
+  if (review.missing) missing.push("review_decision");
+  const mergeCommit = pr.mergeCommit?.oid || null;
+  if (prState === "merged" && pr.mergeCommit === undefined) missing.push("merge_commit");
+  const counts = prDiffCounts(pr);
+  if (counts.commits === null) missing.push("commits");
+  if (counts.changedFiles === null) missing.push("changed_files");
+  if (counts.additions === null) missing.push("additions");
+  if (counts.deletions === null) missing.push("deletions");
+  return {
+    fields: {
+      pr: pr.number ?? null,
+      pr_state: prState,
+      pr_created_at: prCreatedAt,
+      merged_at: mergedAt,
+      closed_at: closedAt,
+      spawn_to_merge_seconds: spawnToMerge,
+      ci,
+      review_decision: review.value,
+      merge_commit: mergeCommit,
+      commits: counts.commits,
+      changed_files: counts.changedFiles,
+      additions: counts.additions,
+      deletions: counts.deletions,
+    },
+    missing,
+  };
+}
+
+function stopReasonFor({ handoff, prState, reason, quota, hasPr }) {
+  if (handoff) return "handoff";
+  if (prState === "merged") return "merged";
+  if (prState === "closed") return "closed";
+  if (quota) return "quota";
+  if (reason === "dead-spawn") return "dead-spawn";
+  if (!hasPr) return "abandoned";
+  return "unknown";
+}
+
+function recordOutcome(w, { pr, ghFailed, reason, agent, handoffs, now, finalText = null, spawnedAt = w.spawnedAt, endedAt = null, target = targetOf(w) }) {
+  if (!w.runId) return false;
+  const { fields, missing } = outcomeFromPr(pr, ghFailed, spawnedAt);
+  const lastMs = agentAt(agent) || now;
+  const quota = Boolean(w.harness && (hasQuotaMark(w.harness, w.model, lastMs) ||
+    (finalText && classifyWorker(w, agent, finalText)?.kind === "quota")));
+  const stopReason = stopReasonFor({
+    handoff: Boolean(handoffs[target]),
+    prState: fields.pr_state,
+    reason,
+    quota,
+    hasPr: Boolean(pr),
+  });
+  const endTs = endedAt ?? toRfc3339(lastMs);
+  tryAppendFact("outcome", w.runId, {
+    stop_reason: stopReason,
+    ...fields,
+    ended_at: endTs,
+    ...(missing.length ? { missing } : {}),
+  });
+  return true;
+}
+
+function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }) {
+  const outcomes = readLatestFacts("outcome");
+  if (!outcomes.size) return;
+  const starts = readLatestFacts("start");
+  for (const [runId, prev] of outcomes) {
+    if (recordedRunIds.has(runId)) continue;
+    const needsRefresh = prev.pr_state === "open" || (Array.isArray(prev.missing) && prev.missing.includes("pr"));
+    if (!needsRefresh) continue;
+    const start = starts.get(runId);
+    if (!start?.repo || (onlyRepo && start.repo !== onlyRepo)) continue;
+    const slug = slugOf(start.repo);
+    if (!slug) continue;
+    const pr = resolvePrForWorker(gh, slug, { pr: prev.pr, branch: start.branch }, null);
+    if (!pr || (pr.state !== "MERGED" && pr.state !== "CLOSED")) continue;
+    recordOutcome(
+      { runId, harness: start.harness, model: start.model, repo: start.repo, branch: start.branch, spawnedAt: start.at },
+      { pr, ghFailed: false, reason: null, agent: null, handoffs, now, spawnedAt: start.at, endedAt: prev.ended_at ?? null, target: "" },
+    );
+  }
+}
+
 function runCleanup(opts, only = null) {
   const mode = only?.mode;
   const idleMs = opts.idle !== undefined ? parseDuration(opts.idle, "--idle") : CLEANUP_IDLE_HOURS * 3600e3;
@@ -1105,6 +1254,7 @@ function runCleanup(opts, only = null) {
   const killed = [];
   const skipped = [];
   const released = [];
+  const recordedRunIds = new Set();
 
   for (const w of only ? [only.worker] : workers) {
     const agent = agentFor(w, agents);
@@ -1113,18 +1263,29 @@ function runCleanup(opts, only = null) {
     if (!w.path || !fs.existsSync(w.path)) {
       // a self-pruned entry stays for a day so `wait` can still say what happened
       if (only || (w.pruned && now - Date.parse(w.pruned.at) < CLEANUP_IDLE_HOURS * 3600e3)) continue;
-      candidates.push({ worker: target, repo: slugOf(w.repo), branch: w.branch, reason: "worktree-gone", pr: null,
+      const slug = slugOf(w.repo);
+      const failBefore = gh.failedCount();
+      const pr = opts.kill ? resolvePrForWorker(gh, slug, w, null) : null;
+      const ghFailed = Boolean(opts.kill && !pr && gh.failedCount() > failBefore);
+      candidates.push({ worker: target, repo: slug, branch: w.branch, reason: "worktree-gone",
+        pr: pr ? { number: pr.number, state: pr.state, url: pr.url || null } : null,
+        runId: w.runId || null,
         commitsAhead: null, safeToKill: true, skipReasons: [], patchFile: null, releaseIssue: null, resumeCommand: null,
         action: opts.kill ? "forgotten" : "would-forget" });
-      if (opts.kill) forgetWorker(w);
+      if (opts.kill) {
+        if (recordOutcome(w, { pr, ghFailed, reason: "worktree-gone", agent, handoffs, now })) recordedRunIds.add(w.runId);
+        forgetWorker(w);
+      }
       continue;
     }
+    let capturedText = null;
+    const captureOnce = () => (capturedText ??= capture(w));
     const finished = mode === "finished" ||
-      (!only && !w.pruned && agent?.status === "done" && reportsFinished(w, agent, capture(w)));
+      (!only && !w.pruned && agent?.status === "done" && reportsFinished(w, agent, captureOnce()));
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
     const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
     const waitingOnHuman = mode !== "self" && mode !== "never-started" && (agent?.status === "waiting" ||
-      (agent?.status === "done" && asksHuman(capture(w))));
+      (agent?.status === "done" && asksHuman(captureOnce())));
     if (waitingOnHuman && !idlePastThreshold) continue;
 
     const slug = slugOf(w.repo);
@@ -1132,7 +1293,9 @@ function runCleanup(opts, only = null) {
     const wt = inspectWorktree(w.path, baseBranch);
     const commitsAhead = wt.commitsAhead;
     const reviewer = w.role === "review" && commitsAhead === 0;
+    const failBeforePr = gh.failedCount();
     const pr = resolvePrForWorker(gh, slug, w, wt.branch);
+    const prGhFailed = !pr && gh.failedCount() > failBeforePr;
     const nonPersonal = Boolean(slug && !isPersonalSlug(slug));
     const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && wt.branch && pr.headRefName && pr.headRefName !== wt.branch);
 
@@ -1171,7 +1334,7 @@ function runCleanup(opts, only = null) {
       if (isRunningFooter(text) || openHumanPrompt(text, w.harness)) skipReasons.push("its window shows it running or asking");
     }
     if (!reason) continue;
-    if ((only || finished) && !pr && gh.failed()) skipReasons.push("could not check for a PR");
+    if ((only || finished) && prGhFailed) skipReasons.push("could not check for a PR");
 
     if (wt.dirty && !opts["kill-dirty"]) {
       const listed = w.agent === "planner" ? uncommittedPaths(w.path).files : [];
@@ -1222,6 +1385,7 @@ function runCleanup(opts, only = null) {
     const item = {
       worker: target, repo: slug, branch: wt.branch || w.branch || null, reason,
       pr: pr ? { number: pr.number, state: pr.state, url: pr.url || null } : null,
+      runId: w.runId || null,
       commitsAhead, safeToKill: skipReasons.length === 0, skipReasons, patchFile, releaseIssue, resumeCommand,
       action: skipReasons.length ? "skip" : (opts.kill ? "kill" : "would-kill"),
     };
@@ -1233,6 +1397,9 @@ function runCleanup(opts, only = null) {
         const log = finalLog(w);
         saveWorker({ ...w, pruned: { at: new Date(now).toISOString(), log } });
         if (schedulePrune(w, log, only.checked)) {
+          if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText: capturedText })) {
+            recordedRunIds.add(w.runId);
+          }
           item.action = "scheduled";
           item.log = log;
           killed.push(target);
@@ -1248,6 +1415,9 @@ function runCleanup(opts, only = null) {
         if (log) fs.writeFileSync(log, capture(w, 200) || "", { mode: 0o600 });
         const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
+          if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText: capturedText })) {
+            recordedRunIds.add(w.runId);
+          }
           item.action = "killed";
           killed.push(target);
           if (log) {
@@ -1274,6 +1444,10 @@ function runCleanup(opts, only = null) {
     candidates.push(item);
   }
 
+  if (opts.kill && !only) {
+    refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now });
+  }
+
   return { dryRun: !opts.kill, idleHours: idleMs / 3600e3, candidates, killed, skipped, released };
 }
 
@@ -1289,13 +1463,14 @@ function printCleanup(summary, opts) {
   }
   for (const c of candidates) {
     const prTag = c.pr ? ` PR #${c.pr.number} (${c.pr.state})` : "";
+    const runTag = c.runId ? ` [run: ${c.runId}]` : "";
     const skipTag = c.skipReasons.length ? ` [skip: ${c.skipReasons.join("; ")}]` : "";
     const patchTag = c.patchFile ? ` [patch: ${c.patchFile}]` : "";
     const relTag = c.releasedIssue ? ` [released #${c.releasedIssue}]`
       : c.releaseIssue ? ` [would release #${c.releaseIssue}]` : "";
     const resumeTag = c.resumeCommand ? ` [resume: ${c.resumeCommand}]` : "";
     const logTag = c.log ? ` [${c.action === "scheduled" ? "removed in 60s, " : ""}last output: ${c.log}]` : "";
-    console.log(`${c.worker.padEnd(32)} ${c.reason.padEnd(18)} ${c.action}${prTag}${skipTag}${patchTag}${relTag}${resumeTag}${logTag}`);
+    console.log(`${c.worker.padEnd(32)} ${c.reason.padEnd(18)} ${c.action}${prTag}${runTag}${skipTag}${patchTag}${relTag}${resumeTag}${logTag}`);
   }
   if (!opts.kill && !opts.self) console.log("\ndry run: pass --kill to remove safe workers and release dead-spawn board claims");
 }
