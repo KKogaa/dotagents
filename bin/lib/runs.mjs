@@ -29,6 +29,16 @@ function runDataPaths() {
   };
 }
 
+const PARSE_ERROR = Symbol("parse-error");
+
+function parseJsonLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return PARSE_ERROR;
+  }
+}
+
 function readJsonLines(filePath, skipped, classify) {
   let text;
   try {
@@ -42,10 +52,8 @@ function readJsonLines(filePath, skipped, classify) {
   for (let order = 0; order < lines.length; order++) {
     const line = lines[order].trim();
     if (!line) continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
+    const parsed = parseJsonLine(line);
+    if (parsed === PARSE_ERROR) {
       skipped.invalid += 1;
       continue;
     }
@@ -98,7 +106,7 @@ function parseDateBound(raw, flag, isEnd) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
     const suffix = isEnd ? "T23:59:59.999Z" : "T00:00:00.000Z";
     const ms = Date.parse(`${text}${suffix}`);
-    if (Number.isFinite(ms)) return ms;
+    if (Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === text) return ms;
   } else if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
     const ms = Date.parse(text);
     if (Number.isFinite(ms)) return ms;
@@ -114,10 +122,6 @@ function emptyRunBucket(runId) {
     handoff: null,
     outcome: null,
     cost: null,
-    sessions: null,
-    rework: null,
-    reviews: new Map(),
-    proposals: new Map(),
     interventions: [],
     statusEvents: [],
   };
@@ -142,20 +146,8 @@ function applyFact(bucket, row) {
     case "cost":
       bucket.cost = row;
       return;
-    case "sessions":
-      bucket.sessions = row;
-      return;
-    case "rework":
-      bucket.rework = row;
-      return;
     case "intervention":
       bucket.interventions.push(row);
-      return;
-    case "review":
-      bucket.reviews.set(row.round, row);
-      return;
-    case "proposal":
-      bucket.proposals.set(row.pr, row);
       return;
     default:
       return;
@@ -194,7 +186,7 @@ function computeStatusSeconds(statusEvents, endMs) {
   for (let i = 0; i < sorted.length; i++) {
     const cur = sorted[i].row;
     const startMs = parseIsoMs(cur.at);
-    if (startMs === null || !(cur.to in totals)) continue;
+    if (startMs === null || !Object.hasOwn(totals, cur.to)) continue;
     const nextMs = i + 1 < sorted.length ? parseIsoMs(sorted[i + 1].row.at) : endMs;
     if (nextMs === null) continue;
     totals[cur.to] += Math.max(0, Math.round((nextMs - startMs) / 1000));
