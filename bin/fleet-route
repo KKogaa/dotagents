@@ -56,14 +56,16 @@
 //       Reads local files only; no GitHub calls. --dry-run prints the message and sends nothing.
 //   fleet-route permissions [--json]
 //       Permission settings per harness (modes and counts only, never values).
-//   fleet-route runs [--chains] [--by <fields>] [--min-n <n>] [--run <id>] [--since <date>] [--until <date>] [--json]
+//   fleet-route runs [--chains] [--by <fields>] [--min-n <n>] [--run <id>] [--since <date>] [--until <date>] [--refresh] [--json]
 //       Join the three run-data files by run id into one row per run (input, config, outcome,
 //       cycle time, time in each status, interventions, handoffs, tokens and cost). Shows
 //       hand-spawned runs and dashes for missing parts; skips and counts invalid or unknown
 //       lines. --chains collapses each handoff chain into one row for its root run; --by groups
 //       ended chains by agent, harness, model, effort, kind or config (comma-separated) with
 //       counts and rates above --min-n (default 5); --run prints every row for that run in time
-//       order. Read-only.
+//       order. Read-only, except --refresh: it first appends a rework row (reverted, later fix
+//       PRs on the same files within 14 days) for each merged run still inside its window or
+//       never checked, and says on stderr how many it could not check.
 //   fleet-route runs backfill [--dry-run]
 //       Backfill start and outcome rows (source: "backfill", config: null) for runs without an
 //       outcome row, finding each PR by repo and branch. Idempotent; --dry-run writes nothing.
