@@ -38,6 +38,7 @@ export function summarize(cycles, { since, until }) {
     dispatched: cycles.filter((c) => c.action === "dispatch").length,
     merged, outcomes: { failed: outcomes.filter((o) => o.result === "failed").length, gated: outcomes.filter((o) => o.result === "gated").length },
     parked: { now: parked.at(-1) ?? 0, peak: Math.max(0, ...parked) }, quota,
+    proposer: { filed: cycles.reduce((n, c) => n + (c.proposals_filed || 0), 0), limited: cycles.filter((c) => c.proposer_limited).length },
   };
 }
 
@@ -50,10 +51,17 @@ function whyNothingRan(s) {
   return `${plural(s.cycles, "cycle")} ran but dispatched nothing: ${parts.join(", ")}`;
 }
 
+function proposerLines({ filed, limited }) {
+  return [
+    ...(filed ? [`Proposals filed, waiting for your yes: ${filed}`] : []),
+    ...(limited ? [`Proposer: weekly limit reached, foreman idled with an empty backlog (${plural(limited, "cycle")})`] : []),
+  ];
+}
+
 export function format(s) {
   const span = `${day(s.since)} to ${day(s.until)}`;
   if (!s.dispatched && !Object.values(s.merged).flat().length && !s.outcomes.failed && !s.outcomes.gated) {
-    return { title: "Foreman weekly digest: nothing ran", body: `${span}\nNothing ran: ${whyNothingRan(s)}.` };
+    return { title: "Foreman weekly digest: nothing ran", body: [span, `Nothing ran: ${whyNothingRan(s)}.`, ...proposerLines(s.proposer)].join("\n") };
   }
   const total = Object.values(s.merged).flat().length;
   const groups = SOURCES.map((src) => `${src} ${s.merged[src].length}`).join(", ");
@@ -63,6 +71,7 @@ export function format(s) {
     ...SOURCES.filter((src) => s.merged[src].length).map((src) => `  ${src}: ${s.merged[src].join(", ")}`),
     `Dispatched ${s.dispatched}, failed ${s.outcomes.failed}, gated ${s.outcomes.gated}`,
     `Parked: ${s.parked.now} now, peak ${s.parked.peak}`,
+    ...proposerLines(s.proposer),
     `Quota used (peak): ${Object.entries(s.quota).map(([k, v]) => `${k} ${v}%`).join(", ") || "no reading"}`,
   ];
   return { title: `Foreman weekly digest: ${total} merged`, body: lines.join("\n") };

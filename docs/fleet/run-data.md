@@ -394,6 +394,8 @@ Readers skip unknown types and invalid lines. A failed write only warns.
 | `reason` | string | why foreman did not dispatch (at most 200 characters); not on `dispatch` |
 | `outcomes` | array | `{item, result, source, pr?}` for each outcome the cycle reported; `result` is `merged`, `failed` or `gated`; `source` is `board`, `ci`, `alerts`, or `proposals` for a merged PR listed in a `proposal` fact |
 | `parked` | integer | items parked when the cycle ran |
+| `proposals_filed` | integer | `needs-decision` issues the proposer filed this cycle; only when above 0 |
+| `proposer_limited` | boolean | `true` when the backlog was empty and the proposer's weekly limit was reached; only then |
 | `quota` | object | `"<harness[:pool]>:<window>"` to used percent, from the quota windows the cycle computed |
 
 ```json

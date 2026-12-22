@@ -157,7 +157,24 @@ if (a[0] === "auth" && a[1] === "token") {
 } else if (a[0] === "project" && a[1] === "field-list") {
   out({ fields: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] });
 } else if (a[0] === "project" && a[1] === "item-edit") out("ok\\n");
-else if (a[0] === "issue" && a[1] === "reopen") {
+else if (a[0] === "issue" && a[1] === "list") {
+  if (fx.failIssueList) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  const state = a[a.indexOf("--state") + 1];
+  out((fx.issueList || []).filter((i) => (i.state || "open") === state));
+} else if (a[0] === "issue" && a[1] === "create") {
+  if (fx.missingLabels) { process.stderr.write("could not add label: 'needs-decision' not found\\n"); process.exit(1); }
+  fx.issueList = fx.issueList || [];
+  const number = 100 + fx.issueList.length;
+  fx.issueList.push({ number, state: "open", title: a[a.indexOf("--title") + 1], body: a[a.indexOf("--body") + 1], createdAt: new Date().toISOString(), author: { login: "KKogaa" } });
+  fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify(fx));
+  out("https://github.com/" + a[a.indexOf("-R") + 1] + "/issues/" + number + "\\n");
+} else if (a[0] === "label" && a[1] === "create") {
+  delete fx.missingLabels;
+  fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify(fx));
+} else if (a[0] === "project" && a[1] === "item-add") {
+  if (fx.failItemAdd) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  out({ id: "PVTI_new" });
+} else if (a[0] === "issue" && a[1] === "reopen") {
   if ((fx.failReopen || []).includes(Number(a[2]))) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
   out("ok\\n");
 } else if (a[0] === "issue" && (a[1] === "edit" || a[1] === "comment")) {
@@ -3224,7 +3241,11 @@ const notes = (epic, boundaries, state = "OPEN") => ({
 const NOTED = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, notes(100 + i, `src/story${i + 1}.mjs`)]));
 
 function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false, facts = [], dirs = [] } = {}) {
-  const withConfig = (m) => { if (!ramp) noRamp(m); config?.(m); };
+  const withConfig = (m) => {
+    if (!ramp) noRamp(m);
+    m.foreman.sources = m.foreman.sources.filter((s) => s !== "proposer");
+    config?.(m);
+  };
   const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh, issues: { ...NOTED, ...gh.issues } }, workers, toktop, config: withConfig });
   const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
   dirs.forEach((d) => fs.mkdirSync(path.join(repo, d), { recursive: true }));
@@ -3331,6 +3352,166 @@ test("foreman-cycle leaves the merge policy to the profile for a non-personal re
   assert.equal(r.code, 0, r.err);
   assert.match(r.answer.prompt, /Merge policy: follow the "Merge policy" section of the repo's profile .*none: never merge/);
   assert.doesNotMatch(r.answer.prompt, /fleet-(route|worker|merge) merge|fleet-merge|personal repo/);
+});
+
+const fakeExplorer = (log, fixture) => `#!/usr/bin/env node
+const fs = require("fs");
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), prompt: fs.readFileSync(0, "utf8"), cwd: process.cwd(), files: fs.readdirSync(".") }) + "\\n");
+const fx = JSON.parse(fs.readFileSync(${JSON.stringify(fixture)}, "utf8"));
+if (fx.sleepMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, fx.sleepMs);
+process.stdout.write(fx.output ?? "\`\`\`json\\n" + JSON.stringify({ proposals: fx.proposals }) + "\\n\`\`\`\\n");
+process.exit(fx.exit || 0);
+`;
+
+const proposal = (title) => ({ title, story: "As the owner, I want it, so that @someone is happy.", acceptance: ["Given x, when y, then z"] });
+const issue = (number, title, { state = "open", ageDays = 1, marked = false } = {}) => ({
+  number, title, state, createdAt: iso(-ageDays * 86400e3), body: marked ? "x\n<!-- foreman-proposal -->" : "x", author: { login: "KKogaa" },
+});
+
+function proposing({ proposals = [], explorer = {}, gh = {}, config = null, toktop, items = [], state = {}, input = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-explorer-"));
+  tempDirs.push(dir);
+  const fixture = path.join(dir, "explorer.json");
+  const log = path.join(dir, "explorer.log");
+  const script = path.join(dir, "claude");
+  fs.writeFileSync(fixture, JSON.stringify({ proposals, ...explorer }));
+  fs.writeFileSync(script, fakeExplorer(log, fixture), { mode: 0o755 });
+  const configure = (m) => {
+    m.foreman.sources = ["board", "proposer"];
+    m.foreman.proposer.command[0] = script;
+    config?.(m);
+  };
+  const r = foreman("idle", { items, gh, config: configure, input: { parked: [], policy_state: state, ...input }, ...(toktop ? { toktop } : {}) });
+  assert.equal(r.code, 0, r.err);
+  const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+  const ghCalls = () => lines(r.t.env.FAKE_GH_LOG).map((l) => l.args);
+  return { ...r, explorerCalls: () => lines(log), ghCalls, created: () => ghCalls().filter((a) => a[0] === "issue" && a[1] === "create") };
+}
+
+const flag = (args, name) => args[args.indexOf(name) + 1];
+
+test("foreman-cycle files needs-decision stories from product-explorer when board and signals are empty", () => {
+  const r = proposing({ proposals: [proposal("Add a status page"), proposal("Cache board reads")] });
+  assert.equal(r.answer.action, "idle");
+  assert.equal(r.answer.reason, "backlog empty; proposer: filed #100, #101 as needs-decision");
+  const [run] = r.explorerCalls();
+  assert.ok(run.args.includes("--restricted"));
+  assert.equal(flag(run.args, "--tools"), "Read,Grep,Glob");
+  assert.match(flag(run.args, "--append-system-prompt-file"), /\/\.rulesync\/subagents\/product-explorer\.md$/);
+  assert.ok(flag(run.args, "--disallowedTools").includes("Bash"));
+  assert.notEqual(run.cwd, fs.realpathSync(r.repo));
+  assert.ok(!fs.existsSync(run.cwd));
+  assert.match(run.prompt, /Objective: keep improving proj/);
+  assert.match(run.prompt, /At most 3 proposals/);
+  const [first] = r.created();
+  assert.equal(flag(first, "-R"), "KKogaa/proj");
+  assert.deepEqual(first.filter((_, i) => first[i - 1] === "--label"), ["needs-decision", "story"]);
+  assert.match(flag(first, "--body"), /### Acceptance criteria\n- \[ \] Given x[\s\S]*<!-- foreman-proposal -->/);
+  assert.ok(!flag(first, "--body").includes("@someone"));
+  assert.ok(r.ghCalls().some((a) => a[0] === "project" && a[1] === "item-add"));
+  assert.ok(r.ghCalls().some((a) => a[0] === "project" && a[1] === "item-edit" && a.includes("OPT_TODO")));
+  assert.ok(r.answer.policy_state.proposer.last_run_at);
+});
+
+test("the explorer sees only committed files of the repo", () => {
+  const origin = "https://github.com/KKogaa/proj.git";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-checkout-"));
+  tempDirs.push(dir);
+  const repo = repoAt(path.join(dir, "repo"), { origin });
+  fs.writeFileSync(path.join(repo, "tracked.md"), "x");
+  git(repo, "add", "tracked.md");
+  git(repo, "commit", "-q", "-m", "add tracked");
+  fs.writeFileSync(path.join(repo, "secret.local"), "x");
+  const r = proposing({ input: { repo } });
+  assert.deepEqual(r.explorerCalls()[0].files.sort(), [".git", "tracked.md"]);
+});
+
+test("a filed proposal is not dispatched until needs-decision is removed", () => {
+  const action = (labels) => foreman("idle", { items: [story(100, { labels })], input: { parked: [] } }).answer.action;
+  assert.equal(action(["story", "needs-decision"]), "idle");
+  assert.equal(action(["story"]), "dispatch");
+});
+
+test("the proposer files nothing that duplicates an open issue or a rejected proposal", () => {
+  const r = proposing({
+    proposals: [proposal("Add retries to fleet merge"), proposal("Show a status page"), proposal("Rotate logs daily"), proposal("Rotate the logs daily")],
+    gh: { issueList: [issue(1, "Add retry to fleet-merge"), issue(2, "Show a status page", { state: "closed", marked: true, ageDays: 30 })] },
+  });
+  assert.deepEqual(r.created().map((a) => flag(a, "--title")), ["Rotate logs daily"]);
+  assert.match(r.answer.reason, /skipped duplicate "Add retries to fleet merge"/);
+});
+
+test("the proposer files only what is left of the weekly limit, then idles and says so", () => {
+  const two = [issue(1, "One", { marked: true }), issue(2, "Two", { marked: true, state: "closed" }), issue(3, "Old", { marked: true, ageDays: 8 })];
+  const some = proposing({ proposals: [proposal("Alpha"), proposal("Beta")], gh: { issueList: two } });
+  assert.deepEqual(some.created().map((a) => flag(a, "--title")), ["Alpha"]);
+  const full = proposing({ proposals: [proposal("Alpha")], gh: { issueList: [...two, issue(4, "Three", { marked: true })] } });
+  assert.equal(full.answer.reason, "backlog empty; proposer: weekly limit reached (3/3 proposals in 7 days)");
+  assert.equal(full.explorerCalls().length, 0);
+  assert.equal(full.created().length, 0);
+});
+
+test("the proposer does not run while there is approved work, over quota or too soon after a run", () => {
+  const busy = proposing({ items: [story(3)] });
+  assert.equal(busy.answer.action, "dispatch");
+  assert.equal(busy.explorerCalls().length, 0);
+  const marked = proposing({
+    state: { quota: { "claude-code": { weekly: { resets_at: iso(3600e3), baseline_pct: 0 } } } },
+    toktop: claudeQuota(0, 40), proposals: [proposal("Alpha")],
+  });
+  assert.equal(marked.explorerCalls().length, 0);
+  const soon = proposing({ state: { proposer: { last_run_at: iso(-60e3) } } });
+  assert.match(soon.answer.reason, /proposer: next explorer run after/);
+  assert.equal(soon.explorerCalls().length, 0);
+});
+
+test("a failed, unreadable or slow explorer run never breaks the cycle and is not retried at once", () => {
+  const runs = [
+    [{ exit: 1 }, /proposer: explorer exited 1/],
+    [{ output: "I could not decide" }, /proposer: explorer answered without a readable proposals list/],
+    [{ sleepMs: 5000 }, /proposer: explorer timed out/],
+  ];
+  for (const [explorer, reason] of runs) {
+    const config = (m) => Object.assign(m.foreman.proposer, { timeout_seconds: 1, min_run_seconds: 0.5 });
+    const r = proposing({ explorer, config });
+    assert.match(r.answer.reason, reason);
+    assert.ok(r.answer.policy_state.proposer.last_run_at);
+    assert.equal(r.created().length, 0);
+  }
+  const noList = proposing({ gh: { failIssueList: true } });
+  assert.match(noList.answer.reason, /proposer: could not list the open issues/);
+});
+
+test("an issue the proposer could not put on the board is added by a later cycle", () => {
+  const failed = proposing({ proposals: [proposal("Alpha")], gh: { failItemAdd: true } });
+  assert.match(failed.answer.reason, /filed #100 as needs-decision; #100 not added to the board/);
+  assert.deepEqual(failed.answer.policy_state.proposer.unboarded, [100]);
+  const retried = proposing({ state: failed.answer.policy_state });
+  assert.ok(retried.ghCalls().some((a) => a[0] === "project" && a[1] === "item-add" && a.some((x) => x.endsWith("/issues/100"))));
+  assert.equal(retried.answer.policy_state.proposer.unboarded, undefined);
+});
+
+test("the proposer starts no issue it has no time left to file", () => {
+  const r = proposing({ proposals: [proposal("Alpha")], config: (m) => { m.foreman.proposer.issue_reserve_seconds = 600; } });
+  assert.equal(r.created().length, 0);
+  assert.match(r.answer.reason, /nothing new to file/);
+});
+
+test("a stranger's copy of the proposal marker does not use up the weekly limit", () => {
+  const forged = [1, 2, 3].map((n) => ({ ...issue(n, `Forged ${n}`, { marked: true }), author: { login: "stranger" } }));
+  const r = proposing({ proposals: [proposal("Alpha")], gh: { issueList: forged } });
+  assert.match(r.answer.reason, /filed #103/);
+});
+
+test("the proposer creates the labels a repo is missing", () => {
+  const r = proposing({ proposals: [proposal("Alpha")], gh: { missingLabels: true } });
+  assert.match(r.answer.reason, /filed #100/);
+  assert.equal(r.ghCalls().filter((a) => a[0] === "label").length, 2);
+});
+
+test("the proposer only files in KKogaa repos", () => {
+  const r = foreman("idle", { origin: "https://github.com/other/proj.git", input: { parked: [] }, config: (m) => { m.foreman.sources = ["board", "proposer"]; } });
+  assert.match(r.answer.reason, /proposer: only files issues in KKogaa repos/);
 });
 
 test("foreman-cycle is idle with 'backlog empty' when nothing is eligible", () => {
