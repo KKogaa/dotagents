@@ -1,5 +1,3 @@
-// fleet-route propose: compare each role's candidate models on the run data and, when a later
-// candidate clearly beats the first one, open a PR that moves it first. Never merges.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -41,7 +39,6 @@ function stats(runs, candidate) {
   };
 }
 
-/** One comparison per later, balanceable candidate of a role against the role's first one. */
 function compareRole(role, candidates, runs, settings) {
   const [first, ...later] = candidates;
   const roleRuns = runs.filter((r) => r._role === role);
@@ -109,7 +106,6 @@ function prBody({ comparisons, changes }, commit, settings) {
   ].join("\n");
 }
 
-/** Reorders one role's candidate lines in place, keeping the file's formatting. */
 function reorderModels(text, { role, before, after }) {
   const lines = text.split("\n");
   const roleAt = lines.findIndex((l, i) => l.trim() === `"${role}": {` && i > lines.findIndex((x) => x.trim() === '"roles": {'));
@@ -124,7 +120,6 @@ function reorderModels(text, { role, before, after }) {
   return result;
 }
 
-/** Rewrites the role's row of the "Choosing the model" table to the new order. */
 function reorderSkill(text, { role, after }) {
   const row = new RegExp(`^(\\| \`${role}\` \\| [^|]+ \\| )[^|]+ \\| [^|]+ \\|$`, "m");
   if (!row.test(text)) die(`no model table row for role "${role}" in ${SKILL_FILE}`);
@@ -187,7 +182,6 @@ function proposeIn(checkout, opts, settings, gh) {
   console.log(`\nOpened https://github.com/${SLUG}/pull/${openPr(checkout, gh, env, analysis, commit, settings)}`);
 }
 
-/** Works in a throwaway clone, so no checkout or harness folder is ever edited. */
 export function propose(opts) {
   const settings = CONFIG.proposal;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-proposal-"));
