@@ -4210,7 +4210,7 @@ test("cleanup appends one review row per round, from the machine-readable line, 
   const fence = "```";
   const marker = (verdict, blocker) => `<!-- dotagents-review verdict=${verdict} commit=0bb21b7 blocker=${blocker} important=1 suggestion=2 -->`;
   const review = (body, n, extra = {}) => ({ state: "COMMENTED", body, submittedAt: `2026-01-15T1${n}:00:00Z`, commit: { oid: `aaaaaa${n}` }, ...extra });
-  const older = ["## Verdict", "Needs discussion · Reviewed commit: `1111111`", "## Previous findings", "### [Blocker] old secret finding",
+  const older = ["```inline``` is not a code block", "## Verdict", "Needs discussion · Reviewed commit: `1111111`", "## Previous findings", "### [Blocker] old secret finding",
     "## Findings", "### [Blocker] a", "### [Important] b", fence, "### [Blocker] quoted", marker("ready", 9), fence, sign].join("\n");
   const reviews = [
     review(["## Verdict", "Ready to merge", "### [Important] c", marker("blockers", 3), sign].join("\n"), 3),
@@ -4249,6 +4249,10 @@ test("cleanup appends one review row per round, from the machine-readable line, 
   assert.equal(run.review_rounds, 4);
   assert.equal(run.blockers, 4);
   assert.match(t.run("runs").out, /ROUNDS\s+BLOCKERS\n.*\s4\s+4\s*$/m);
+
+  fs.appendFileSync(factsFile(t), `${JSON.stringify({ schema_version: 1, run_id: "6b1f0a00-0000000000000027", at: "2026-01-15T10:00:00Z", type: "start", agent: "reviewer", harness: "copilot" })}\n${JSON.stringify({ ...rows[0], run_id: "6b1f0a00-0000000000000027" })}\n`);
+  const reviewer = JSON.parse(t.run("runs", "--json").out).runs.find((x) => x.agent === "reviewer");
+  assert.deepEqual([reviewer.review_rounds, reviewer.blockers], [null, null]);
 
   const grouped = JSON.parse(t.run("runs", "--by", "harness", "--min-n", "1", "--json").out).groups[0];
   assert.equal(grouped.review_rounds_per_run, 4);

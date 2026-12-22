@@ -190,6 +190,10 @@ function appendFactAt(factsPath, type, runId, at, fields) {
   return true;
 }
 
+function appendReviewRounds(factsPath, runId, at, pr) {
+  for (const round of reviewRounds(pr)) appendFactAt(factsPath, "review", runId, at, round);
+}
+
 function makeSlugResolver() {
   const cache = new Map();
   return (repoPath) => {
@@ -286,7 +290,7 @@ export function runsBackfill(opts = {}) {
     })) {
       written += 1;
     }
-    for (const round of reviewRounds(pr)) appendFactAt(paths.facts, "review", header.id, nowAt, round);
+    appendReviewRounds(paths.facts, header.id, nowAt, pr);
   }
 
   if (dryRun) {

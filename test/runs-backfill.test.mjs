@@ -121,6 +121,7 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
     reviewDecision: "APPROVED",
     commits: [{ oid: "c1" }, { oid: "c2" }],
     files: [{ additions: 10, deletions: 3 }],
+    reviews: [{ state: "COMMENTED", body: "looks good", submittedAt: "2026-01-10T10:30:00Z", commit: { oid: "0bb21b7" } }],
   };
   const pr2 = {
     number: 12,
@@ -237,6 +238,9 @@ test("runs backfill dry-run reports counts and writes nothing, then backfill wri
   assert.equal(r1Out[0].changed_files, 1);
   assert.equal(r1Out[0].additions, 10);
   assert.equal(r1Out[0].deletions, 3);
+
+  assert.deepEqual(byRunAndType(r1, "review").map(({ round, verdict, commit, findings }) => ({ round, verdict, commit, findings })),
+    [{ round: 1, verdict: null, commit: "0bb21b7", findings: null }]);
 
   const r2Out = byRunAndType(r2, "outcome");
   assert.equal(r2Out.length, 1);

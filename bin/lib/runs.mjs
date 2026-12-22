@@ -253,6 +253,8 @@ function summarizeRun(bucket) {
   const spawnToMerge = typeof outcome?.spawn_to_merge_seconds === "number"
     ? outcome.spawn_to_merge_seconds
     : (startedMs !== null && endedMs !== null ? Math.max(0, Math.round((endedMs - startedMs) / 1000)) : null);
+  const agent = start?.agent ?? header?.agent ?? null;
+  const ownReviews = agent === "reviewer" ? new Map() : reviews;
   const origin = start ? "fleet" : (header ? "hand-spawned" : "unknown");
   const statusSeconds = computeStatusSeconds(statusEvents, endedMs);
   const { tokens, cost_usd } = computeCostTotals(cost);
@@ -261,7 +263,7 @@ function summarizeRun(bucket) {
     run_id: bucket.runId,
     origin,
     started_at: startedAt,
-    agent: start?.agent ?? header?.agent ?? null,
+    agent,
     harness: start?.harness ?? header?.harness ?? null,
     model: start?.model ?? header?.model ?? null,
     effort: start?.effort ?? header?.effort ?? null,
@@ -280,8 +282,8 @@ function summarizeRun(bucket) {
     handoffs: handoff ? 1 : 0,
     tokens,
     cost_usd,
-    ...reviewTotals(reviews),
-    _reviews: reviews,
+    ...reviewTotals(ownReviews),
+    _reviews: ownReviews,
     _startedMs: startedMs,
     _endedMs: endedMs,
     _hasOutcome: outcome !== null,

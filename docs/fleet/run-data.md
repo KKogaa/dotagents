@@ -319,7 +319,7 @@ fences and `## Previous findings`; with neither, both are null. Any other review
 has a null `verdict` and `findings`. No finding text is stored.
 
 `fleet-route runs` shows the rounds and the known blockers per run (`-` when
-unknown); `runs --by` shows their means over the runs that have them.
+unknown); a `reviewer` run is credited with none. `runs --by` shows their means over the runs that have them.
 
 | Field | Type | Meaning |
 |---|---|---|

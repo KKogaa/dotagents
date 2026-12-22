@@ -1,6 +1,6 @@
 const SIGNATURE = "<sub>reviewed by the dotagents reviewer</sub>";
 const MARKER_RE = /^<!-- dotagents-review verdict=(ready|blockers|discussion) commit=([0-9a-f]{7,40}) blocker=(\d+) important=(\d+) suggestion=(\d+) -->\s*$/;
-const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+const FENCE_RE = /^\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
 const SEVERITY_RE = /^###\s*\[(Blocker|Important|Suggestion)\]/;
 const SHA_RE = /^[0-9a-f]{7,40}$/;
 const VERDICTS = [
