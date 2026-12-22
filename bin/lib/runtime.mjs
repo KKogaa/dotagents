@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, openAgyDialog, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+  GATE, agyBackgroundTask, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, openAgyDialog, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
@@ -581,11 +581,21 @@ function report(w, { outcome, code, cleanup, lastOutput, gate }, start, opts, re
   process.exit(code);
 }
 
-function timedOut(w, agent) {
-  if (agent?.status === "check") return settle(w, agent);
+function timedOut(w, agent, attempts = new Map()) {
+  const settleOrAnswer = (text) => {
+    const res = settle(w, agent, text);
+    if (res.code !== 2 || !isCodemaxxing(w)) return res;
+    const answered = autoAnswer(w, agent, text, attempts);
+    return answered.answered
+      ? { outcome: "timed out; auto-answered open gate", code: 5 }
+      : { outcome: answered.outcome, code: answered.code };
+  };
   const text = capture(w);
+  if (agent?.status === "check") return settleOrAnswer(text);
   if (openHumanPrompt(text, w.harness) || agent?.status === "waiting" ||
-    (agent?.status === "done" && (awaitsSubagent(text) || agyBackgroundTask(text, w.harness)))) return settle(w, agent, text);
+    (agent?.status === "done" && (awaitsSubagent(text) || agyBackgroundTask(text, w.harness)))) {
+    return settleOrAnswer(text);
+  }
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -672,7 +682,7 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
       agent: null,
     };
   }
-  return { ...timedOut(w, agent), agent };
+  return { ...timedOut(w, agent, attempts), agent };
 }
 
 /**

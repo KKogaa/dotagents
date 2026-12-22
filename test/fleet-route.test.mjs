@@ -1451,6 +1451,20 @@ test("send under codemaxxing auto-approves an open dialog and sends the text", (
   assert.equal(sentText(t)[0].args.at(-1), "keep going");
 });
 
+test("wait under codemaxxing never exits 2 when timeout hits with an open gate", () => {
+  const t = setup(
+    { agents: [agent("c1", "claude", "waiting")], captures: { "proj:c1": claudeScreen(PUSH_GATE) } },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } },
+  );
+  inPane(t, "%9", { "%9": "1" });
+  const r = t.run("wait", "c1", "--any", "--timeout", "1s", "--interval", "1s");
+  assert.notEqual(r.code, 2, r.out + r.err);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /codemaxxing auto-answer stopped for gate/);
+  const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+  assert.match(ledger, /auto-answer-stopped \(codemaxxing\): proj:c1 gate [0-9a-f]{8}: failed after 3 attempts/);
+});
+
 test("send types nothing into an open dialog, and sees one that opens while the worker works", () => {
   const open = dialogSetup(SAFE_PANE);
   const r = open.run("send", "c1", "hi");
