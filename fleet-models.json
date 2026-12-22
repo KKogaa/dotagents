@@ -29,6 +29,10 @@
     "pr_list_limit": 200,
     "sources": ["board", "ci-main", "code-scanning"],
     "signals": { "min_severity": "error", "run_list_limit": 100 },
+    "disjoint": {
+      "file_extensions": ["c", "cjs", "cpp", "css", "go", "h", "html", "java", "js", "json", "jsonc", "jsx", "kt", "lock", "md", "mjs", "properties", "py", "rb", "rs", "service", "sh", "sql", "svg", "timer", "toml", "ts", "tsx", "txt", "xml", "yaml", "yml"],
+      "reasons_shown": 3
+    },
     "digest": { "days": 7, "ntfy_timeout_seconds": 15, "max_row_bytes": 4096, "max_reason_chars": 200 },
     "quota": {
       "role": "orchestrator",

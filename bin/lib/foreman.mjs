@@ -15,6 +15,7 @@ import {
 } from "./router.mjs";
 import { appendCycle } from "./foreman-log.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
+import { emptySlotReason, overlapReason, storyNotes } from "./foreman-disjoint.mjs";
 
 const FOREMAN_CONTRACT = 1;
 
@@ -87,8 +88,10 @@ function itemKey(item, input) {
   return null;
 }
 
+const finishedItems = (outcomes) => new Set(outcomes.filter((o) => o.result !== "gated").map((o) => o.item));
+
 function inFlightCounts(input, outcomes) {
-  const finished = new Set(outcomes.filter((o) => o.result !== "gated").map((o) => o.item));
+  const finished = finishedItems(outcomes);
   const byKey = {};
   let unknown = 0;
   for (const item of input.in_flight) {
@@ -459,17 +462,55 @@ function foremanOutcomes(input, { repoSlug, prsOf, dispatchedAt }) {
   return input.in_flight.map((item) => itemOutcome(item, { input, repoSlug, dispatchedAt, prsOf, agents })).filter(Boolean);
 }
 
-function foremanDecision(input, context) {
+function disjointConfig() {
+  const { file_extensions: extensions, reasons_shown: reasonsShown } = FOREMAN.disjoint || {};
+  if (!Array.isArray(extensions) || !(reasonsShown > 0)) die("config error: foreman.disjoint needs file_extensions and a positive reasons_shown");
+  return { extensions, reasonsShown };
+}
+
+function notesReader(gh, config) {
+  const cache = new Map();
+  const read = (item) => {
+    const board = item.match(ITEM_RE);
+    if (!board) return storyNotes("", "", config);
+    const [, slug, number] = board;
+    const r = ghCall(gh, ["issue", "view", number, "-R", slug, "--json", "body"], slug);
+    if (!r.ok) die(`could not read the notes of ${item}: ${r.err.split("\n")[0]}`);
+    return storyNotes(slug, JSON.parse(r.out).body, config);
+  };
+  return (item) => {
+    if (!cache.has(item)) cache.set(item, { item, ...read(item) });
+    return cache.get(item);
+  };
+}
+
+function activeItems(input, outcomes) {
+  const finished = finishedItems(outcomes);
+  const items = [...input.in_flight, ...input.orchestrators.map((o) => o.item)];
+  return [...new Set(items.filter((i) => i && !finished.has(i)))];
+}
+
+function foremanDecision(input, context, outcomes) {
   const held = new Set([...input.in_flight, ...input.parked, ...input.orchestrators.map((o) => o.item)]
     .map((i) => String(i).toLowerCase()));
+  const { extensions, reasonsShown } = disjointConfig();
+  const notesOf = notesReader(context.gh, { extensions, repo: input.repo });
+  const active = activeItems(input, outcomes).map(notesOf);
+  const skipped = [];
+  const disjoint = (x) => {
+    if (!active.length) return true;
+    const why = overlapReason(notesOf(x.item), active);
+    if (why) skipped.push({ item: x.item, why });
+    return !why;
+  };
   for (const source of enabledSources()) {
-    const next = source(context).find((x) => !held.has(x.item.toLowerCase()));
+    const next = source(context).find((x) => !held.has(x.item.toLowerCase()) && disjoint(x));
     if (!next) continue;
     assertDependenciesReadable(next, context.slug, context.gh);
     return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next),
       reason: next.reason ?? `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
   }
-  return { action: "idle", reason: "backlog empty" };
+  return { action: "idle", reason: skipped.length ? emptySlotReason(skipped, reasonsShown) : "backlog empty" };
 }
 
 function foremanAttemptLog(input, outcomes, dispatchedAt) {
@@ -588,7 +629,7 @@ export function foremanCycle(opts) {
   const park = foremanParked(input, { gh, outcomes, dispatchedAt });
   const budget = foremanBudgetPause(input, Date.now());
   const pause = budget ? mergePauses(quota.pause, budget) : quota.pause;
-  const decision = pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project });
+  const decision = pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project }, outcomes);
   const started = Object.fromEntries(input.in_flight.filter((i) => dispatchedAt[i]).map((i) => [i, dispatchedAt[i]]));
   const priorAssignments = input.policy_state?.assignments || {};
   const assignments = Object.fromEntries(input.in_flight.filter((i) => priorAssignments[i]).map((i) => [i, priorAssignments[i]]));
