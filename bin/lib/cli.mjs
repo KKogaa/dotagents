@@ -14,7 +14,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
-    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit", "--codemaxxing", "--force"].includes(a)) {
+    else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit", "--codemaxxing", "--force", "--chains"].includes(a)) {
       opts[a.slice(2)] = true;
     }
     else opts[a.slice(2)] = argv[++i];
