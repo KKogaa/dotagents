@@ -129,7 +129,10 @@ if (a[0] === "auth" && a[1] === "token") {
   const flows = fx.workflows || {};
   if (!kind) out({ default_branch: "main", ...(fx.repo || { allow_auto_merge: false }) });
   else if (kind === "git") out({ object: { sha: fx.refSha || "" } });
-  else if (kind === "branches") out(fx.branch || { protected: false });
+  else if (kind === "branches") {
+    if (a.includes("--paginate")) out((fx.branches || []).join("\\n") + "\\n");
+    else out(fx.branch || { protected: false });
+  }
   else if (kind === "commits") out({ check_runs: fx.checkRuns || [] });
   else if (kind === "actions" && rest[0] === "permissions") {
     if (fx.actionsError) { process.stderr.write(fx.actionsError + "\\n"); process.exit(1); }
@@ -153,7 +156,10 @@ if (a[0] === "auth" && a[1] === "token") {
 } else if (a[0] === "project" && a[1] === "field-list") {
   out({ fields: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] });
 } else if (a[0] === "project" && a[1] === "item-edit") out("ok\\n");
-else if (a[0] === "issue" && (a[1] === "edit" || a[1] === "comment")) {
+else if (a[0] === "issue" && a[1] === "reopen") {
+  if ((fx.failReopen || []).includes(Number(a[2]))) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  out("ok\\n");
+} else if (a[0] === "issue" && (a[1] === "edit" || a[1] === "comment")) {
   if (a[1] === "edit" ? fx.failIssueEdit : fx.failIssueComment) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
   const issue = fx.issues?.[a[2]];
   if (issue && a[1] === "edit") issue.labels.push({ name: a[a.indexOf("--add-label") + 1] });
@@ -3525,12 +3531,61 @@ test("foreman-cycle logs one attempt per dispatch for a gate reported on every c
 test("foreman-cycle answers with the error when the issue or PR list cannot be read", () => {
   for (const [gh, error] of [
     [{ issueViewError: "HTTP 502" }, `could not read ${PARKED}: HTTP 502`],
-    [{ failPrList: true }, `could not comment on ${PARKED}: gh could not list the PRs of KKogaa/proj`],
+    [{ failPrList: true }, `reconcile failed: board: gh pr list -R failed; could not comment on ${PARKED}: gh could not list the PRs of KKogaa/proj`],
   ]) {
     const { first, issue } = parkLoop({ gh });
     assert.equal(first.answer.reason, `backlog empty; ${error}`);
     assert.equal(issue().comments.length, 0);
   }
+});
+
+const reconcileItem = (num, status, { state = "OPEN", stateReason = null } = {}) => ({
+  id: `ITEM_${num}`,
+  fieldValues: { nodes: [{ name: status, field: { name: "Status" } }] },
+  content: {
+    number: num, title: `Story ${num}`, url: `https://github.com/KKogaa/proj/issues/${num}`,
+    state, stateReason, body: "", repository: { nameWithOwner: "KKogaa/proj" },
+    assignees: { nodes: [{ login: "KKogaa" }] }, labels: { nodes: [] },
+  },
+});
+
+test("foreman-cycle runs board reconcile before picking an item and records changes in reason", () => {
+  const r = foreman("idle", {
+    items: [
+      reconcileItem(103, "Done", { state: "CLOSED", stateReason: "COMPLETED" }),
+      reconcileItem(104, "In Progress"),
+      reconcileItem(99, "In Progress"),
+    ],
+    gh: {
+      prs: [
+        loopPr(108, "OPEN", { headRefName: "feat/103-incident" }),
+        loopPr(110, "MERGED", { headRefName: "feat/99-develop", baseRefName: "develop" }),
+      ],
+      branches: ["main", "develop"],
+    },
+  });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.action, "idle");
+  assert.equal(r.answer.reason, "backlog empty; reopened #103; done #99; released #104");
+});
+
+test("foreman-cycle still answers and names the failure when board reconcile fails for one item", () => {
+  const r = foreman("idle", {
+    items: [
+      reconcileItem(103, "Done", { state: "CLOSED", stateReason: "COMPLETED" }),
+      reconcileItem(105, "Done", { state: "CLOSED", stateReason: "COMPLETED" }),
+    ],
+    gh: {
+      prs: [
+        loopPr(108, "OPEN", { headRefName: "feat/103-ok" }),
+        loopPr(109, "OPEN", { headRefName: "feat/105-fail" }),
+      ],
+      failReopen: [105],
+    },
+  });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.action, "idle");
+  assert.equal(r.answer.reason, "backlog empty; reopened #103; reconcile failed #105: HTTP 502");
 });
 
 const ciRun = (workflowName, conclusion, extra = {}) => ({

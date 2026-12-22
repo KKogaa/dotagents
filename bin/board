@@ -10,6 +10,7 @@
 //   board move <issue> <status> [--force]  todo | in-progress | in-review | done | <name>
 //   board release <issue>             unassign yourself, move back to Todo
 //   board stale [--release]           In Progress stories with no open PR, branch, or live fleet worker
+//   board reconcile [--dry-run]       reconcile board with GitHub (reopen, release stale, mark merged Done)
 //
 // Options: --repo owner/name (default: the current repo), --project owner/number
 // (default: the one Project linked to the repo), --json.
@@ -20,6 +21,7 @@ import * as workmux from "./lib/workmux.mjs";
 const PRIORITY_ORDER = { P0: 0, P1: 1, P2: 2 };
 const SIZE_ORDER = { XS: 0, S: 1, M: 2, L: 3, XL: 4 };
 const SKIP_LABELS = new Set(["epic", "blocked", "needs-decision"]);
+const RECONCILE_REOPEN_MARKER = "<!-- board-reconcile:reopened -->";
 const STATUS_ALIASES = {
   todo: ["ready", "todo", "to do", "backlog"],
   "in-progress": ["in progress", "doing", "in-progress"],
@@ -43,9 +45,19 @@ function gh(args, { json = false, allowFail = false } = {}) {
     if (/INSUFFICIENT_SCOPES|required scopes|read:project|project scope/i.test(err)) {
       die("this needs the \"project\" scope. Run it yourself once: gh auth refresh -h github.com -s project");
     }
-    die(`gh ${args.slice(0, 3).join(" ")} failed:\n${err}`);
+    die(`gh ${args.slice(0, 3).join(" ")} failed${err ? `:\n${err}` : ""}`);
   }
   return json ? JSON.parse(r.stdout || "null") : r.stdout.trim();
+}
+
+function ghTry(args, { json = false } = {}) {
+  const r = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.error) return { ok: false, err: `could not run gh: ${r.error.message}` };
+  if (r.status !== 0) {
+    const err = `${r.stderr}${r.stdout}`.trim().split("\n")[0] || `exit ${r.status}`;
+    return { ok: false, err };
+  }
+  return { ok: true, data: json ? JSON.parse(r.stdout || "null") : r.stdout.trim() };
 }
 
 function graphql(query, vars) {
@@ -61,7 +73,7 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "--force" || a === "--release") opts[a.slice(2)] = true;
+    if (a === "--json" || a === "--force" || a === "--release" || a === "--dry-run") opts[a.slice(2)] = true;
     else if (a.startsWith("--")) opts[a.slice(2)] = argv[++i];
     else pos.push(a);
   }
@@ -111,7 +123,7 @@ const ITEMS_QUERY = `query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   pageInfo{hasNextPage endCursor}
   nodes{id
     fieldValues(first:30){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2SingleSelectField{name}}}}}
-    content{... on Issue{number title url state body
+    content{... on Issue{number title url state stateReason body
       repository{nameWithOwner}
       assignees(first:10){nodes{login}}
       labels(first:30){nodes{name}}}}}}}}}`;
@@ -134,6 +146,7 @@ function items(project) {
         title: c.title,
         url: c.url,
         state: c.state,
+        stateReason: c.stateReason || null,
         repo: c.repository.nameWithOwner,
         assignees: c.assignees.nodes.map((a) => a.login),
         labels: c.labels.nodes.map((l) => l.name),
@@ -173,13 +186,18 @@ const isReady = (project, it) => {
   return !it.status || (ready && it.status === ready.name);
 };
 
-function setStatus(project, it, wanted) {
+function resolveStatusTarget(project, wanted) {
   let o = statusOption(project, wanted);
   let note = "";
   if (!o && wanted === "in-review") {
     o = statusOption(project, "in-progress");
     note = ` (the board has no "In review" column, so it stays in "${o?.name}"; the open PR shows it's in review)`;
   }
+  return { option: o, note };
+}
+
+function setStatus(project, it, wanted) {
+  const { option: o, note } = resolveStatusTarget(project, wanted);
   if (!o) die(`the Status field has no "${wanted}" option (it has: ${project.status.options.map((x) => x.name).join(", ")})`);
   gh(["project", "item-edit", "--id", it.itemId, "--project-id", project.id, "--field-id", project.status.id, "--single-select-option-id", o.id]);
   return { status: o.name, note };
@@ -330,23 +348,23 @@ function liveWorktrees(repo) {
   }
 }
 
-function cmdStale(repo, project, opts) {
-  const inProgress = items(project).filter((x) =>
-    x.repo.toLowerCase() === repo.toLowerCase() && x.state === "OPEN" && isInProgress(project, x));
-  if (!inProgress.length) {
-    out(opts, { stale: [], released: [] }, "no stale stories (none in progress)");
-    return;
-  }
-  const openPrs = gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "100",
-    "--json", "number,headRefName,title,body"], { json: true }) || [];
-  const rawBranches = gh(["api", `repos/${repo}/branches?per_page=100`, "--paginate", "--jq", ".[].name"]) || "";
-  const branches = rawBranches.split("\n").map((b) => b.trim()).filter((b) => b && !["main", "master", "develop"].includes(b));
-  const worktrees = liveWorktrees(repo);
+function isPrLinkedToIssue(pr, repo, num, { includeBody = true } = {}) {
+  const closes = (pr.closingIssuesReferences || []).some((i) =>
+    i.number === num &&
+    (!i.repository || `${i.repository.owner?.login}/${i.repository.name}`.toLowerCase() === repo.toLowerCase()));
+  return closes || matchesIssueNum(pr.headRefName, num) || matchesIssueNum(pr.title, num) ||
+    (includeBody && matchesIssueNum(pr.body, num));
+}
 
+function fetchBranches(repo) {
+  const rawBranches = gh(["api", `repos/${repo}/branches?per_page=100`, "--paginate", "--jq", ".[].name"]) || "";
+  return rawBranches.split("\n").map((b) => b.trim()).filter((b) => b && !["main", "master", "develop"].includes(b));
+}
+
+function findStaleItems(repo, project, inProgress, openPrs, branches, worktrees) {
   const stale = [];
   for (const it of inProgress) {
-    const hasPr = openPrs.some((p) =>
-      matchesIssueNum(p.headRefName, it.number) || matchesIssueNum(p.title, it.number) || matchesIssueNum(p.body, it.number));
+    const hasPr = openPrs.some((p) => isPrLinkedToIssue(p, repo, it.number));
     if (hasPr) continue;
     const hasBranch = branches.some((b) => new RegExp(`(?:^|[/\\-_])${it.number}(?:$|[/\\-_])`).test(b));
     if (hasBranch) continue;
@@ -362,6 +380,21 @@ function cmdStale(repo, project, opts) {
       fix: `board release ${it.number}`,
     });
   }
+  return stale;
+}
+
+function cmdStale(repo, project, opts) {
+  const inProgress = items(project).filter((x) =>
+    x.repo.toLowerCase() === repo.toLowerCase() && x.state === "OPEN" && isInProgress(project, x));
+  if (!inProgress.length) {
+    out(opts, { stale: [], released: [] }, "no stale stories (none in progress)");
+    return;
+  }
+  const openPrs = gh(["pr", "list", "-R", repo, "--state", "open", "--limit", "100",
+    "--json", "number,headRefName,title,body"], { json: true }) || [];
+  const branches = fetchBranches(repo);
+  const worktrees = liveWorktrees(repo);
+  const stale = findStaleItems(repo, project, inProgress, openPrs, branches, worktrees);
 
   const released = [];
   if (opts.release && stale.length) {
@@ -382,6 +415,115 @@ function cmdStale(repo, project, opts) {
   }, lines.join("\n"));
 }
 
+function editItemStatusTry(project, itemId, option) {
+  return ghTry(["project", "item-edit", "--id", itemId, "--project-id", project.id,
+    "--field-id", project.status.id, "--single-select-option-id", option.id]);
+}
+
+function executeReconcileAction(action, { repo, project, login }) {
+  const { kind, it, pr } = action;
+  if (kind === "reopened") {
+    const reopened = ghTry(["issue", "reopen", String(it.number), "-R", repo]);
+    if (!reopened.ok) return { error: reopened.err };
+    const { option, note } = resolveStatusTarget(project, "in-review");
+    if (!option) return { error: `Status field has no "in-review" option` };
+    if (it.status !== option.name) {
+      const moved = editItemStatusTry(project, it.itemId, option);
+      if (!moved.ok) return { error: moved.err };
+    }
+    const viewed = ghTry(["issue", "view", String(it.number), "-R", repo, "--json", "comments"], { json: true });
+    if (!viewed.ok) return { error: viewed.err };
+    const alreadyCommented = (viewed.data?.comments || []).some((c) => String(c.body || "").includes(RECONCILE_REOPEN_MARKER));
+    if (!alreadyCommented) {
+      const body = `${RECONCILE_REOPEN_MARKER}\nReopened by \`board reconcile\`: issue #${it.number} was closed as completed while linked PR #${pr} is still open and unmerged, and no linked PR has merged.`;
+      const commented = ghTry(["issue", "comment", String(it.number), "-R", repo, "--body", body]);
+      if (!commented.ok) return { error: commented.err };
+    }
+    return { record: { kind, number: it.number, pr, status: option.name, ...(note ? { note: note.trim() } : {}) } };
+  }
+  if (kind === "released") {
+    const option = statusOption(project, "todo");
+    if (!option) return { error: `Status field has no "todo" option` };
+    if (it.assignees.includes(login)) {
+      const unassigned = ghTry(["issue", "edit", String(it.number), "-R", repo, "--remove-assignee", login]);
+      if (!unassigned.ok) return { error: unassigned.err };
+    }
+    const moved = editItemStatusTry(project, it.itemId, option);
+    if (!moved.ok) return { error: moved.err };
+    return { record: { kind, number: it.number, status: option.name } };
+  }
+  const option = statusOption(project, "done");
+  if (!option) return { error: `Status field has no "done" option` };
+  const moved = editItemStatusTry(project, it.itemId, option);
+  if (!moved.ok) return { error: moved.err };
+  return { record: { kind, number: it.number, pr, status: option.name } };
+}
+
+function planReconcileItem(it, { repo, openPrs, mergedPrs, doneOpt }) {
+  if (it.state === "CLOSED" && it.stateReason === "NOT_PLANNED") return null;
+  const linkedOpen = openPrs.filter((p) => isPrLinkedToIssue(p, repo, it.number, { includeBody: false }));
+  const linkedMerged = mergedPrs.filter((p) => isPrLinkedToIssue(p, repo, it.number, { includeBody: false }));
+  if (it.state === "CLOSED" && it.stateReason === "COMPLETED" && linkedOpen.length && !linkedMerged.length) {
+    return { kind: "reopened", it, pr: linkedOpen[0].number };
+  }
+  if (linkedMerged.length && doneOpt && it.status !== doneOpt.name) {
+    return { kind: "done", it, pr: linkedMerged[0].number };
+  }
+  return null;
+}
+
+function cmdReconcile(repo, project, opts) {
+  const dryRun = Boolean(opts["dry-run"]);
+  const allItems = items(project).filter((x) => x.repo.toLowerCase() === repo.toLowerCase());
+  const allPrs = gh(["pr", "list", "-R", repo, "--state", "all", "--limit", "200",
+    "--json", "number,state,headRefName,title,body,baseRefName,closingIssuesReferences"], { json: true }) || [];
+  const openPrs = allPrs.filter((p) => p.state === "OPEN");
+  const mergedPrs = allPrs.filter((p) => p.state === "MERGED");
+  const doneOpt = statusOption(project, "done");
+
+  const planned = [];
+  const handled = new Set();
+  for (const it of allItems) {
+    const plan = planReconcileItem(it, { repo, openPrs, mergedPrs, doneOpt });
+    if (!plan) continue;
+    planned.push(plan);
+    handled.add(it.number);
+  }
+
+  const inProgress = allItems.filter((x) => x.state === "OPEN" && isInProgress(project, x) && !handled.has(x.number));
+  if (inProgress.length) {
+    const branches = fetchBranches(repo);
+    const worktrees = liveWorktrees(repo);
+    for (const it of findStaleItems(repo, project, inProgress, openPrs, branches, worktrees)) {
+      planned.push({ kind: "released", it });
+    }
+  }
+
+  const actions = [];
+  const failures = [];
+  const login = !dryRun && planned.some((a) => a.kind === "released") ? me() : null;
+  for (const action of planned) {
+    if (dryRun) {
+      const target = action.kind === "reopened"
+        ? resolveStatusTarget(project, "in-review").option?.name
+        : statusOption(project, action.kind === "released" ? "todo" : "done")?.name;
+      actions.push({ kind: action.kind, number: action.it.number, ...(action.pr ? { pr: action.pr } : {}), status: target || null });
+      continue;
+    }
+    const res = executeReconcileAction(action, { repo, project, login });
+    if (res.error) failures.push({ number: action.it.number, kind: action.kind, error: res.error });
+    else actions.push(res.record);
+  }
+
+  const summary = actions.length
+    ? actions.map((a) => `${a.kind} #${a.number}`).join("; ")
+    : failures.length ? `reconcile failed (${failures.length})` : "board in sync";
+  const textParts = actions.length ? [summary] : failures.length ? [] : [summary];
+  for (const f of failures) textParts.push(`failed #${f.number}: ${f.error}`);
+  if (failures.length) process.exitCode = 1;
+  out(opts, { dryRun, actions, failures, summary }, textParts.join("; "));
+}
+
 function cmdRelease(repo, project, num, opts) {
   const it = findItem(project, repo, num);
   const login = me();
@@ -394,7 +536,7 @@ function cmdRelease(repo, project, num, opts) {
 
 const { pos, opts } = parseArgs(process.argv.slice(2));
 const [cmd, a1, a2] = pos;
-const USAGE = `Usage: board <status|ready|next|claim|move|release|stale> [args] [--repo owner/name] [--project owner/number] [--json]
+const USAGE = `Usage: board <status|ready|next|claim|move|release|stale|reconcile> [args] [--repo owner/name] [--project owner/number] [--json]
 
   status                      columns and who has what
   ready                       every story next would consider, all unblocked; pick
@@ -411,6 +553,8 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release|stale> [args] 
   stale [--release]           In Progress stories with no open PR, no remote branch
                               matching the issue number, and no live fleet worker;
                               prints the \`board release <n>\` fix (or runs it with --release)
+  reconcile [--dry-run]       reopen closed-as-completed issues with open unmerged PRs,
+                              release stale In Progress stories, move merged stories to Done
 
 Pick the account with GH_TOKEN, e.g. GH_TOKEN=$(gh auth token -u <login>) board next`;
 
@@ -418,7 +562,7 @@ if (!cmd || cmd === "help" || opts.help) {
   console.log(USAGE);
   process.exit(cmd ? 0 : 1);
 }
-if (!["status", "ready", "next", "claim", "move", "release", "stale"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
+if (!["status", "ready", "next", "claim", "move", "release", "stale", "reconcile"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
 const repo = currentRepo(opts);
 const project = resolveProject(repo, opts);
 if (["claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`${cmd} needs an issue number`);
@@ -430,4 +574,5 @@ if (["claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`
   move: () => cmdMove(repo, project, a1, a2, opts),
   release: () => cmdRelease(repo, project, a1, opts),
   stale: () => cmdStale(repo, project, opts),
+  reconcile: () => cmdReconcile(repo, project, opts),
 })[cmd]();

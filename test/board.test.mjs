@@ -31,19 +31,33 @@ else if (a[0] === "api" && a[1] === "graphql") {
 } else if (a[0] === "project" && a[1] === "view") {
   out({ id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board" });
 } else if (a[0] === "project" && a[1] === "field-list") {
-  out({ fields: [{ id: "FLD_S", name: "Status", options: [
+  out({ fields: [{ id: "FLD_S", name: "Status", options: fx.statusOptions || [
     { id: "OPT_TODO", name: "Todo" },
     { id: "OPT_IP", name: "In Progress" },
     { id: "OPT_DONE", name: "Done" },
   ] }] });
 } else if (a[0] === "pr" && a[1] === "list") {
   if (fx.failPrList) process.exit(1);
-  out(a.includes("all") ? (fx.allPrs || fx.openPrs || []) : (fx.openPrs || []));
+  const stateIdx = a.indexOf("--state");
+  const wantState = stateIdx >= 0 ? a[stateIdx + 1] : "open";
+  const prs = fx.allPrs || fx.openPrs || [];
+  out(wantState === "all" ? prs : prs.filter((p) => !p.state || p.state.toLowerCase() === wantState.toLowerCase()));
 } else if (a[0] === "api" && a[1].includes("/branches")) {
   out((fx.branches || []).join("\\n") + "\\n");
+} else if (a[0] === "issue" && a[1] === "reopen") {
+  if ((fx.failReopen || []).includes(Number(a[2]))) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  out("ok\\n");
+} else if (a[0] === "issue" && a[1] === "view") {
+  if ((fx.failIssueView || []).includes(Number(a[2]))) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  out({ comments: fx.comments?.[a[2]] || [] });
+} else if (a[0] === "issue" && a[1] === "comment") {
+  if ((fx.failComment || []).includes(Number(a[2]))) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  out("ok\\n");
 } else if (a[0] === "issue" && a[1] === "edit") {
+  if ((fx.failIssueEdit || []).includes(Number(a[2]))) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
   out("ok\\n");
 } else if (a[0] === "project" && a[1] === "item-edit") {
+  if ((fx.failItemEdit || []).includes(a[a.indexOf("--id") + 1])) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
   out("ok\\n");
 } else process.exit(1);
 `;
@@ -55,7 +69,7 @@ if (a[0] === "list" && a.includes("--all") && a.includes("--json")) process.stdo
 else process.exit(1);
 `;
 
-function item(num, status, assignees = ["KKogaa"]) {
+function item(num, status, assignees = ["KKogaa"], { state = "OPEN", stateReason = null } = {}) {
   return {
     id: `ITEM_${num}`,
     fieldValues: { nodes: [{ name: status, field: { name: "Status" } }] },
@@ -63,7 +77,8 @@ function item(num, status, assignees = ["KKogaa"]) {
       number: num,
       title: `Story ${num}`,
       url: `https://github.com/KKogaa/toktop/issues/${num}`,
-      state: "OPEN",
+      state,
+      stateReason,
       body: "",
       repository: { nameWithOwner: "KKogaa/toktop" },
       assignees: { nodes: assignees.map((login) => ({ login })) },
@@ -72,7 +87,7 @@ function item(num, status, assignees = ["KKogaa"]) {
   };
 }
 
-function setup({ items, openPrs = [], allPrs = null, branches = [], worktrees = [], failPrList = false }) {
+function setup({ items, openPrs = [], allPrs = null, branches = [], worktrees = [], failPrList = false, ...extra }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-test-"));
   tempDirs.push(dir);
   const bin = path.join(dir, "bin");
@@ -89,7 +104,7 @@ function setup({ items, openPrs = [], allPrs = null, branches = [], worktrees = 
   }
   const ghFixture = path.join(dir, "gh.json");
   const wmFixture = path.join(dir, "workmux.json");
-  fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, allPrs, branches, failPrList }));
+  fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, allPrs, branches, failPrList, ...extra }));
   fs.writeFileSync(wmFixture, JSON.stringify(worktrees.map((w) => ({
     project: w.repo, project_path: repos[w.repo], handle: w.handle, branch: w.branch, path: path.join(`${repos[w.repo]}__worktrees`, w.handle),
     is_main: false, mode: "window", has_uncommitted_changes: false, is_open: w.is_open, agent_statuses: w.agent_statuses || [], created_at: 0,
@@ -248,4 +263,158 @@ test("board move done refuses if an open linked PR exists even alongside a merge
   assert.notEqual(r.code, 0);
   assert.match(r.err, /#104/);
   assert.ok(!t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit"));
+});
+
+test("board reconcile repairs #103 closed with PR #108 open, releases stale #104, marks merged #99 Done, skips not planned", () => {
+  const t = setup({
+    statusOptions: [
+      { id: "OPT_TODO", name: "Todo" },
+      { id: "OPT_IP", name: "In Progress" },
+      { id: "OPT_REVIEW", name: "In Review" },
+      { id: "OPT_DONE", name: "Done" },
+    ],
+    items: [
+      item(103, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" }),
+      item(102, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "NOT_PLANNED" }),
+      item(104, "In Progress", ["KKogaa"]),
+      item(99, "In Progress", ["KKogaa"]),
+    ],
+    allPrs: [
+      { number: 108, state: "OPEN", headRefName: "feat/103-incident", title: "Fix #103", body: "", baseRefName: "main", closingIssuesReferences: [] },
+      { number: 107, state: "OPEN", headRefName: "feat/102-wontfix", title: "Wontfix", body: "Closes #102", baseRefName: "main", closingIssuesReferences: [] },
+      { number: 110, state: "MERGED", headRefName: "feat/99-develop", title: "Merged to develop", body: "", baseRefName: "develop", closingIssuesReferences: [{ number: 99 }] },
+    ],
+    branches: ["main", "develop"],
+  });
+
+  const r = t.run("reconcile", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.equal(res.dryRun, false);
+  assert.deepEqual(res.failures, []);
+  assert.equal(res.summary, "reopened #103; done #99; released #104");
+  assert.deepEqual(res.actions.map((a) => [a.kind, a.number, a.status]), [
+    ["reopened", 103, "In Review"],
+    ["done", 99, "Done"],
+    ["released", 104, "Todo"],
+  ]);
+
+  const calls = t.ghCalls();
+  assert.ok(calls.some((c) => c[0] === "issue" && c[1] === "reopen" && c[2] === "103"));
+  assert.ok(calls.some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_103") && c.includes("OPT_REVIEW")));
+  assert.ok(calls.some((c) => c[0] === "issue" && c[1] === "comment" && c[2] === "103"));
+  assert.ok(!calls.some((c) => c[2] === "102" || c.includes("ITEM_102")));
+  assert.ok(calls.some((c) => c[0] === "issue" && c[1] === "edit" && c[2] === "104" && c.includes("--remove-assignee")));
+  assert.ok(calls.some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_104") && c.includes("OPT_TODO")));
+  assert.ok(calls.some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_99") && c.includes("OPT_DONE")));
+  assert.ok(!calls.some((c) => c[0] === "issue" && c[1] === "close"));
+});
+
+test("board reconcile falls back to In Progress when board has no In Review column and comments once", () => {
+  const t = setup({
+    items: [item(103, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" })],
+    allPrs: [
+      { number: 108, state: "OPEN", headRefName: "feat/103-incident", title: "Fix #103", body: "", baseRefName: "main", closingIssuesReferences: [] },
+    ],
+    comments: { 103: [{ body: "<!-- board-reconcile:reopened -->\nAlready commented." }] },
+  });
+
+  const r = t.run("reconcile", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.equal(res.actions[0].status, "In Progress");
+  assert.match(res.actions[0].note, /no "In review" column/);
+  const calls = t.ghCalls();
+  assert.ok(calls.some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_103") && c.includes("OPT_IP")));
+  assert.ok(!calls.some((c) => c[0] === "issue" && c[1] === "comment"));
+});
+
+test("board reconcile prints 'board in sync' when nothing needs repair", () => {
+  const t = setup({
+    items: [item(10, "Todo"), item(11, "In Progress"), item(12, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" })],
+    allPrs: [
+      { number: 50, state: "OPEN", headRefName: "feat/11-ok", title: "OK", body: "", baseRefName: "main", closingIssuesReferences: [] },
+      { number: 49, state: "MERGED", headRefName: "feat/12-done", title: "Done", body: "", baseRefName: "main", closingIssuesReferences: [] },
+    ],
+  });
+  const r = t.run("reconcile", "--repo", "KKogaa/toktop");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.trim(), "board in sync");
+  const mutating = t.ghCalls().filter((c) =>
+    ["reopen", "comment", "edit", "item-edit"].includes(c[1]));
+  assert.deepEqual(mutating, []);
+});
+
+test("board reconcile --dry-run reports changes without making any", () => {
+  const t = setup({
+    items: [
+      item(103, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" }),
+      item(104, "In Progress", ["KKogaa"]),
+    ],
+    allPrs: [
+      { number: 108, state: "OPEN", headRefName: "feat/103-incident", title: "Fix #103", body: "", baseRefName: "main", closingIssuesReferences: [] },
+    ],
+  });
+  const r = t.run("reconcile", "--repo", "KKogaa/toktop", "--dry-run");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.trim(), "reopened #103; released #104");
+  const mutating = t.ghCalls().filter((c) =>
+    ["reopen", "comment", "edit", "item-edit"].includes(c[1]));
+  assert.deepEqual(mutating, []);
+});
+
+test("board reconcile processes remaining items and exits non-zero when one item fails", () => {
+  const t = setup({
+    items: [
+      item(103, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" }),
+      item(105, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" }),
+      item(104, "In Progress", ["KKogaa"]),
+    ],
+    allPrs: [
+      { number: 108, state: "OPEN", headRefName: "feat/103-ok", title: "OK", body: "", baseRefName: "main", closingIssuesReferences: [] },
+      { number: 109, state: "OPEN", headRefName: "feat/105-fail", title: "Fail", body: "", baseRefName: "main", closingIssuesReferences: [] },
+    ],
+    failReopen: [105],
+  });
+  const r = t.run("reconcile", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 1);
+  const res = JSON.parse(r.out);
+  assert.equal(res.summary, "reopened #103; released #104");
+  assert.equal(res.failures.length, 1);
+  assert.equal(res.failures[0].number, 105);
+  assert.match(res.failures[0].error, /HTTP 502/);
+});
+
+test("board reconcile ignores free-text PR body mentions for reopen and done", () => {
+  const t = setup({
+    items: [
+      item(103, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" }),
+      item(99, "In Progress", ["KKogaa"]),
+    ],
+    allPrs: [
+      { number: 200, state: "OPEN", headRefName: "feat/200-other", title: "Other", body: "Related to #103", baseRefName: "main", closingIssuesReferences: [] },
+      { number: 201, state: "MERGED", headRefName: "feat/201-other", title: "Other merged", body: "Mentions #99", baseRefName: "develop", closingIssuesReferences: [] },
+    ],
+    branches: ["main", "feat/99-active"],
+  });
+  const r = t.run("reconcile", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 0, r.err);
+  const res = JSON.parse(r.out);
+  assert.equal(res.summary, "board in sync");
+  assert.deepEqual(res.actions, []);
+});
+
+test("board reconcile reports failure count in summary when all planned actions fail", () => {
+  const t = setup({
+    items: [item(105, "Done", ["KKogaa"], { state: "CLOSED", stateReason: "COMPLETED" })],
+    allPrs: [
+      { number: 109, state: "OPEN", headRefName: "feat/105-fail", title: "Fail", body: "", baseRefName: "main", closingIssuesReferences: [] },
+    ],
+    failReopen: [105],
+  });
+  const r = t.run("reconcile", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 1);
+  const res = JSON.parse(r.out);
+  assert.equal(res.summary, "reconcile failed (1)");
+  assert.equal(res.failures.length, 1);
 });
