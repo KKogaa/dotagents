@@ -756,6 +756,26 @@ function printSkipped(skipped) {
   }
 }
 
+function printSessionTranscripts(events) {
+  const sessionRow = events.filter((e) => e.row.type === "sessions").at(-1)?.row;
+  if (!sessionRow) return;
+  if ((Array.isArray(sessionRow.missing) && sessionRow.missing.includes("sessions")) || !Array.isArray(sessionRow.entries)) {
+    console.log("Transcripts: missing");
+    return;
+  }
+  if (!sessionRow.entries.length) {
+    console.log("Transcripts: none");
+    return;
+  }
+  const suffix = sessionRow.truncated ? " (truncated)" : "";
+  console.log(`Transcripts${suffix}:`);
+  for (const e of sessionRow.entries) {
+    const p = e.transcript_path;
+    const missingMark = p && !fs.existsSync(p) ? " (missing)" : "";
+    console.log(`  ${e.harness}  ${e.session_id}  ${p ?? "(none)"}${missingMark}  ${e.first_at}..${e.last_at}`);
+  }
+}
+
 function printTimeline(runId, events, skipped, asJson) {
   if (asJson) {
     console.log(JSON.stringify({ schema_version: SCHEMA_VERSION, run_id: runId, events, skipped }, null, 2));
@@ -770,6 +790,7 @@ function printTimeline(runId, events, skipped, asJson) {
     const kind = entry.row.type || "header";
     console.log(`${entry.time ?? "-"}  ${entry.source.padEnd(10)}  ${kind.padEnd(12)}  ${JSON.stringify(entry.row)}`);
   }
+  printSessionTranscripts(events);
   printSkipped(skipped);
 }
 

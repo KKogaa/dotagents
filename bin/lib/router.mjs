@@ -330,6 +330,7 @@ export function toktopQuota(now = Date.now()) {
 
 const COST_TIMEOUT_MS = 10e3;
 const costRangeCache = new Map();
+const sessionsCwdCache = new Map();
 
 function toktopBin() {
   const setting = process.env.FLEET_ROUTE_TOKTOP || "";
@@ -347,6 +348,69 @@ function toktopSupportsRange(bin, deadline) {
   const supported = /--since\b/.test(help) && /--until\b/.test(help);
   costRangeCache.set(bin, supported);
   return supported;
+}
+
+function toktopSupportsSessionsCwd(bin, deadline) {
+  if (sessionsCwdCache.has(bin)) return sessionsCwdCache.get(bin);
+  const timeout = deadline - Date.now();
+  if (timeout <= 0) return null;
+  const r = spawnSync(bin, ["sessions", "--help"], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status !== 0) return null;
+  const help = `${r.stdout || ""}${r.stderr || ""}`;
+  const supported = /--cwd\b/.test(help);
+  sessionsCwdCache.set(bin, supported);
+  return supported;
+}
+
+function normalizeSessionEntry(e) {
+  if (!e || typeof e !== "object") return null;
+  if (typeof e.harness !== "string" || typeof e.session_id !== "string") return null;
+  if (typeof e.first_at !== "string" || typeof e.last_at !== "string") return null;
+  return {
+    harness: e.harness,
+    session_id: e.session_id,
+    transcript_path: typeof e.transcript_path === "string" ? e.transcript_path : null,
+    first_at: e.first_at,
+    last_at: e.last_at,
+  };
+}
+
+function sessionInRun(entry, { harness, since, until }) {
+  if (harness && entry.harness !== harness) return false;
+  const sinceMs = since ? Date.parse(since) : NaN;
+  const untilMs = until ? Date.parse(until) : NaN;
+  const firstMs = Date.parse(entry.first_at);
+  const lastMs = Date.parse(entry.last_at);
+  if (Number.isFinite(sinceMs) && Number.isFinite(lastMs) && lastMs < sinceMs) return false;
+  if (Number.isFinite(untilMs) && Number.isFinite(firstMs) && firstMs > untilMs) return false;
+  return true;
+}
+
+export function toktopSessions(worktree, { harness = null, since = null, until = null } = {}) {
+  const missing = { entries: null, missing: ["sessions"] };
+  const bin = toktopBin();
+  if (!bin || !worktree) return missing;
+  const deadline = Date.now() + COST_TIMEOUT_MS;
+  if (!toktopSupportsSessionsCwd(bin, deadline)) return missing;
+  const timeout = deadline - Date.now();
+  if (timeout <= 0) return missing;
+  const r = spawnSync(bin, ["sessions", "--cwd", worktree, "--json"], {
+    encoding: "utf8",
+    timeout,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (r.error || r.status !== 0) return missing;
+  let report;
+  try {
+    report = JSON.parse(r.stdout);
+  } catch {
+    return missing;
+  }
+  if (!Array.isArray(report?.entries)) return missing;
+  const entries = report.entries
+    .map(normalizeSessionEntry)
+    .filter((e) => e && sessionInRun(e, { harness, since, until }));
+  return { entries };
 }
 
 function normalizeCostEntry(e) {
