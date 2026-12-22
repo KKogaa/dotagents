@@ -5343,3 +5343,208 @@ test("fleet-route runs --run <id> prints transcript paths and marks deleted file
   assert.equal(missingRun.code, 0);
   assert.match(missingRun.out, /No rows found for run 6b1f0a00-0000000000000999/);
 });
+
+const FAKE_OVERHEAD_TOKTOP_SCRIPT = `
+const fs = require("fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_TOKTOP_LOG, JSON.stringify(args) + "\\n");
+const cfg = JSON.parse(fs.readFileSync(process.env.FAKE_TOKTOP_COST_CFG, "utf8"));
+if (args[0] === "cost" && args[1] === "--help") {
+  if (cfg.failHelp) process.exit(1);
+  process.stdout.write(cfg.range ? "Usage: toktop cost --since <ts> --until <ts> --window <w>\\n" : "Usage: toktop cost --window <w>\\n");
+  process.exit(0);
+}
+if (args[0] === "cost") {
+  if (cfg.failCost) process.exit(2);
+  const cwdIdx = args.indexOf("--cwd");
+  const cwd = cwdIdx >= 0 ? args[cwdIdx + 1] : null;
+  const entries = (cfg.byCwd && cfg.byCwd[cwd]) || [];
+  process.stdout.write(JSON.stringify({ schema_version: 1, entries }));
+  process.exit(0);
+}
+process.exit(1);
+`;
+
+test("fleet-route runs --by shows orchestrator overhead line and separate JSON object", () => {
+  const t = setup();
+  installFakeCostToktop(t, FAKE_OVERHEAD_TOKTOP_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-overhead.json");
+  const logPath = path.join(t.dir, "toktop-overhead.log");
+  t.env.FAKE_TOKTOP_COST_CFG = cfgPath;
+  t.env.FAKE_TOKTOP_LOG = logPath;
+
+  const orchA = path.join(t.dir, "orch-a");
+  const orchB = path.join(t.dir, "orch-b");
+  const wt1 = path.join(t.dir, "wt-1");
+  const wt2 = path.join(t.dir, "wt-2");
+  const r1 = "6b1f0a00-0000000000000601";
+  const r2 = "6b1f0a00-0000000000000602";
+  const r2Child = "6b1f0a00-0000000000000603";
+
+  const files = writeRunData(t, {
+    headers: [
+      { id: r1, worktree_path: wt1, started_at: Date.parse("2026-01-10T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-10T11:00:00Z") / 1000 },
+      { id: r2, worktree_path: wt2, started_at: Date.parse("2026-01-10T12:00:00Z") / 1000, ended_at: Date.parse("2026-01-10T13:00:00Z") / 1000 },
+      { id: r2Child, parent_run_id: r2, worktree_path: wt2, started_at: Date.parse("2026-01-10T13:00:00Z") / 1000, ended_at: Date.parse("2026-01-10T14:00:00Z") / 1000 },
+    ],
+    facts: [
+      { schema_version: 1, run_id: r1, at: "2026-01-10T10:00:00Z", type: "start", harness: "claude-code", model: "sonnet", worktree_path: wt1, spawn_cwd: orchA },
+      { schema_version: 1, run_id: r1, at: "2026-01-10T11:00:00Z", type: "outcome", stop_reason: "merged", pr: 1, pr_state: "merged", ci: "pass", ended_at: "2026-01-10T11:00:00Z" },
+      { schema_version: 1, run_id: r1, at: "2026-01-10T11:00:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 1000, output: 0, cache_read: 0, cache_write: 0, cost_usd: 2.0, sessions: 1 }] },
+
+      { schema_version: 1, run_id: r2, at: "2026-01-10T12:00:00Z", type: "start", harness: "claude-code", model: "sonnet", worktree_path: wt2, spawn_cwd: orchA },
+      { schema_version: 1, run_id: r2, at: "2026-01-10T13:00:00Z", type: "outcome", stop_reason: "handoff", pr: null, pr_state: null, ended_at: "2026-01-10T13:00:00Z" },
+      { schema_version: 1, run_id: r2, at: "2026-01-10T13:00:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 500, output: 0, cache_read: 0, cache_write: 0, cost_usd: 1.0, sessions: 1 }] },
+
+      { schema_version: 1, run_id: r2Child, at: "2026-01-10T13:00:00Z", type: "start", harness: "claude-code", model: "sonnet", worktree_path: wt2, spawn_cwd: orchB, parent_run_id: r2, root_run_id: r2 },
+      { schema_version: 1, run_id: r2Child, at: "2026-01-10T14:00:00Z", type: "outcome", stop_reason: "merged", pr: 2, pr_state: "merged", ci: "pass", ended_at: "2026-01-10T14:00:00Z" },
+      { schema_version: 1, run_id: r2Child, at: "2026-01-10T14:00:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 500, output: 0, cache_read: 0, cache_write: 0, cost_usd: 1.0, sessions: 1 }] },
+    ],
+  });
+
+  fs.writeFileSync(cfgPath, JSON.stringify({
+    range: true,
+    byCwd: {
+      [orchA]: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 300, output: 100, cache_read: 50, cache_write: 50, cost_usd: 0.75, sessions: 1 }],
+      [orchB]: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 200, output: 50, cache_read: 0, cache_write: 0, cost_usd: 0.25, sessions: 1 }],
+    },
+  }));
+  fs.writeFileSync(logPath, "");
+
+  const before = snapshotFiles(files);
+  const res = t.run("runs", "--by", "harness", "--json");
+  assert.equal(res.code, 0, res.err);
+  const data = JSON.parse(res.out);
+
+  assert.deepEqual(data.orchestrator_overhead, {
+    available: true,
+    cwds: [orchA, orchB],
+    excluded_cwds: [],
+    scope: "run",
+    tokens: 750,
+    cost_usd: 1,
+    worker_cost_usd: 4,
+    pct_of_worker_cost: 25,
+  });
+  assert.equal(data.summary.total_runs, 2);
+  assert.equal(data.groups.length, 1);
+  assert.equal(data.groups[0].runs, 2);
+  assert.equal("orchestrator_overhead" in data.summary, false);
+  assert.equal("orchestrator_overhead" in data.groups[0], false);
+
+  const calls = fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const costCalls = calls.filter((a) => a[0] === "cost" && a[1] === "--cwd");
+  assert.equal(costCalls.length, 2);
+  assert.deepEqual(costCalls[0], ["cost", "--cwd", orchA, "--json", "--offline", "--since", "2026-01-10T10:00:00Z", "--until", "2026-01-10T14:00:00Z"]);
+  assert.deepEqual(costCalls[1], ["cost", "--cwd", orchB, "--json", "--offline", "--since", "2026-01-10T10:00:00Z", "--until", "2026-01-10T14:00:00Z"]);
+
+  const textRes = t.run("runs", "--by", "harness");
+  assert.equal(textRes.code, 0, textRes.err);
+  assert.match(textRes.out, /^orchestrator overhead: 750 tokens, \$1\.00 \(25% of worker cost\)$/m);
+  assert.deepEqual(snapshotFiles(files), before, "fleet-route runs --by must be read-only");
+});
+
+test("fleet-route runs --by excludes orchestrator cwd that is also a worker worktree", () => {
+  const t = setup();
+  installFakeCostToktop(t, FAKE_OVERHEAD_TOKTOP_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-overhead-dedup.json");
+  const logPath = path.join(t.dir, "toktop-overhead-dedup.log");
+  t.env.FAKE_TOKTOP_COST_CFG = cfgPath;
+  t.env.FAKE_TOKTOP_LOG = logPath;
+
+  const orchReal = path.join(t.dir, "orch-real");
+  const wt1 = path.join(t.dir, "wt-1");
+  const wt2 = path.join(t.dir, "wt-2");
+  const r1 = "6b1f0a00-0000000000000701";
+  const r2 = "6b1f0a00-0000000000000702";
+
+  writeRunData(t, {
+    headers: [
+      { id: r1, worktree_path: wt1, started_at: Date.parse("2026-01-10T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-10T11:00:00Z") / 1000 },
+      { id: r2, worktree_path: wt2, started_at: Date.parse("2026-01-10T12:00:00Z") / 1000, ended_at: Date.parse("2026-01-10T13:00:00Z") / 1000 },
+    ],
+    facts: [
+      { schema_version: 1, run_id: r1, at: "2026-01-10T10:00:00Z", type: "start", harness: "claude-code", model: "sonnet", worktree_path: wt1, spawn_cwd: wt2 },
+      { schema_version: 1, run_id: r1, at: "2026-01-10T11:00:00Z", type: "outcome", stop_reason: "merged", pr: 1, pr_state: "merged", ci: "pass", ended_at: "2026-01-10T11:00:00Z" },
+      { schema_version: 1, run_id: r1, at: "2026-01-10T11:00:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 100, output: 0, cache_read: 0, cache_write: 0, cost_usd: 2.0, sessions: 1 }] },
+
+      { schema_version: 1, run_id: r2, at: "2026-01-10T12:00:00Z", type: "start", harness: "claude-code", model: "sonnet", worktree_path: wt2, spawn_cwd: orchReal },
+      { schema_version: 1, run_id: r2, at: "2026-01-10T13:00:00Z", type: "outcome", stop_reason: "merged", pr: 2, pr_state: "merged", ci: "pass", ended_at: "2026-01-10T13:00:00Z" },
+      { schema_version: 1, run_id: r2, at: "2026-01-10T13:00:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 100, output: 0, cache_read: 0, cache_write: 0, cost_usd: 2.0, sessions: 1 }] },
+    ],
+  });
+
+  fs.writeFileSync(cfgPath, JSON.stringify({
+    range: false,
+    byCwd: {
+      [wt2]: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 9999, output: 0, cache_read: 0, cache_write: 0, cost_usd: 99.0, sessions: 1 }],
+      [orchReal]: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 400, output: 0, cache_read: 0, cache_write: 0, cost_usd: 0.4, sessions: 1 }],
+    },
+  }));
+  fs.writeFileSync(logPath, "");
+
+  const res = t.run("runs", "--by", "harness", "--json");
+  assert.equal(res.code, 0, res.err);
+  const data = JSON.parse(res.out);
+  assert.deepEqual(data.orchestrator_overhead, {
+    available: true,
+    cwds: [orchReal],
+    excluded_cwds: [wt2],
+    scope: "worktree",
+    tokens: 400,
+    cost_usd: 0.4,
+    worker_cost_usd: 4,
+    pct_of_worker_cost: 10,
+  });
+
+  const calls = fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const costCalls = calls.filter((a) => a[0] === "cost" && a[1] === "--cwd");
+  assert.deepEqual(costCalls, [["cost", "--cwd", orchReal, "--json", "--offline", "--window", "all"]]);
+});
+
+test("fleet-route runs --by prints 'not available' when toktop is missing or fails", () => {
+  const t = setup();
+  const orch = path.join(t.dir, "orch-miss");
+  const wt = path.join(t.dir, "wt-miss");
+  const r1 = "6b1f0a00-0000000000000801";
+
+  writeRunData(t, {
+    headers: [
+      { id: r1, worktree_path: wt, started_at: Date.parse("2026-01-10T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-10T11:00:00Z") / 1000 },
+    ],
+    facts: [
+      { schema_version: 1, run_id: r1, at: "2026-01-10T10:00:00Z", type: "start", harness: "claude-code", model: "sonnet", worktree_path: wt, spawn_cwd: orch },
+      { schema_version: 1, run_id: r1, at: "2026-01-10T11:00:00Z", type: "outcome", stop_reason: "merged", pr: 1, pr_state: "merged", ci: "pass", ended_at: "2026-01-10T11:00:00Z" },
+      { schema_version: 1, run_id: r1, at: "2026-01-10T11:00:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 100, output: 0, cache_read: 0, cache_write: 0, cost_usd: 1.0, sessions: 1 }] },
+    ],
+  });
+
+  t.env.FLEET_ROUTE_TOKTOP = path.join(t.dir, "missing", "toktop");
+  const missingText = t.run("runs", "--by", "harness");
+  assert.equal(missingText.code, 0, missingText.err);
+  assert.match(missingText.out, /Summary: 2026-01-10T10:00Z to 2026-01-10T10:00Z \| total runs: 1/);
+  assert.match(missingText.out, /^orchestrator overhead: not available$/m);
+
+  const missingJson = JSON.parse(t.run("runs", "--by", "harness", "--json").out);
+  assert.deepEqual(missingJson.orchestrator_overhead, {
+    available: false,
+    cwds: [orch],
+    excluded_cwds: [],
+    scope: null,
+    tokens: null,
+    cost_usd: null,
+    worker_cost_usd: 1,
+    pct_of_worker_cost: null,
+  });
+
+  installFakeCostToktop(t, FAKE_OVERHEAD_TOKTOP_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-fail.json");
+  t.env.FAKE_TOKTOP_COST_CFG = cfgPath;
+  t.env.FAKE_TOKTOP_LOG = path.join(t.dir, "toktop-fail.log");
+  fs.writeFileSync(cfgPath, JSON.stringify({ range: true, failCost: true }));
+
+  const failText = t.run("runs", "--by", "harness");
+  assert.equal(failText.code, 0, failText.err);
+  assert.match(failText.out, /^orchestrator overhead: not available$/m);
+  assert.equal(JSON.parse(t.run("runs", "--by", "harness", "--json").out).orchestrator_overhead.available, false);
+});
