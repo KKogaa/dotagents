@@ -364,8 +364,10 @@ change.
 
 ### `proposal`
 
-One row per improvement proposal opened as a PR. Its `run_id` is that of the run
-that opened it (`WORKMUX_RUN_ID`); outside a worker, `fleet-worker` generates one.
+One row per improvement proposal opened as a PR, written by `fleet-route propose --open`.
+Its `run_id` is that of the run that opened it (`WORKMUX_RUN_ID`); outside a worker,
+`propose` generates one. `config_commit` is the short commit of KKogaa/dotagents the
+proposal branch started from, so runs before and after can be compared.
 
 | Field | Type | Meaning |
 |---|---|---|

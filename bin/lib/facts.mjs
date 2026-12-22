@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { program } from "./cli.mjs";
@@ -6,6 +7,8 @@ import { STATE } from "./state.mjs";
 const FACTS = path.join(path.dirname(STATE), "run-facts.jsonl");
 const RUN_EVENTS = path.join(path.dirname(path.dirname(STATE)), "workmux", "run-events.jsonl");
 export const MAX_ROW_BYTES = 4096;
+
+export const newRunId = () => `${Math.floor(Date.now() / 1000).toString(16)}-${randomBytes(8).toString("hex")}`;
 
 export function tryAppendFact(type, runId, fields) {
   const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");

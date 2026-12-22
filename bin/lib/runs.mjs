@@ -289,6 +289,7 @@ function summarizeRun(bucket) {
     cost_usd,
     ...reviewTotals(ownReviews),
     _reviews: ownReviews,
+    _role: start?.role ?? null,
     _startedMs: startedMs,
     _endedMs: endedMs,
     _hasOutcome: outcome !== null,
@@ -399,6 +400,7 @@ function stripInternal(run) {
     _rootRunId,
     _spawnCwds,
     _reviews,
+    _role,
     ...publicRow
   } = run;
   return publicRow;
@@ -947,6 +949,12 @@ function printOrchestratorOverhead(overhead) {
     ? ` (${overhead.pct_of_worker_cost}% of worker cost)`
     : "";
   console.log(`orchestrator overhead: ${tokensText}, ${costText}${pctText}`);
+}
+
+/** One summarized row per run, with `success` as `runs --by` counts it (null when excluded). */
+export function loadRuns() {
+  return [...buildBuckets(readAllRunData()).values()].map(summarizeRun)
+    .map((r) => (isExcludedFromSuccess(r) ? { ...r, success: null } : r));
 }
 
 export function runsReport(opts = {}) {
