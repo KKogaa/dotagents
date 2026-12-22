@@ -13,7 +13,6 @@ import {
   KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, effectiveCap, liveWorkerCounts,
   markActive, markKeys, poolOf, quotaFor, toktopQuota, windowName,
 } from "./router.mjs";
-import { readLatestFacts } from "./facts.mjs";
 import { appendCycle } from "./foreman-log.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
 
