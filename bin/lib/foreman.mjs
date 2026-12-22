@@ -462,15 +462,21 @@ function foremanOutcomes(input, { repoSlug, prsOf, dispatchedAt }) {
   return input.in_flight.map((item) => itemOutcome(item, { input, repoSlug, dispatchedAt, prsOf, agents })).filter(Boolean);
 }
 
-function notesReader(gh) {
+function disjointConfig() {
+  const { file_extensions: extensions, reasons_shown: reasonsShown } = FOREMAN.disjoint || {};
+  if (!Array.isArray(extensions) || !(reasonsShown > 0)) die("config error: foreman.disjoint needs file_extensions and a positive reasons_shown");
+  return { extensions, reasonsShown };
+}
+
+function notesReader(gh, config) {
   const cache = new Map();
   const read = (item) => {
     const board = item.match(ITEM_RE);
-    if (!board) return storyNotes("", "");
+    if (!board) return storyNotes("", "", config);
     const [, slug, number] = board;
     const r = ghCall(gh, ["issue", "view", number, "-R", slug, "--json", "body"], slug);
     if (!r.ok) die(`could not read the notes of ${item}: ${r.err.split("\n")[0]}`);
-    return storyNotes(slug, JSON.parse(r.out).body);
+    return storyNotes(slug, JSON.parse(r.out).body, config);
   };
   return (item) => {
     if (!cache.has(item)) cache.set(item, { item, ...read(item) });
@@ -487,7 +493,8 @@ function activeItems(input, outcomes) {
 function foremanDecision(input, context, outcomes) {
   const held = new Set([...input.in_flight, ...input.parked, ...input.orchestrators.map((o) => o.item)]
     .map((i) => String(i).toLowerCase()));
-  const notesOf = notesReader(context.gh);
+  const { extensions, reasonsShown } = disjointConfig();
+  const notesOf = notesReader(context.gh, { extensions, repo: input.repo });
   const active = activeItems(input, outcomes).map(notesOf);
   const skipped = [];
   const disjoint = (x) => {
@@ -503,7 +510,7 @@ function foremanDecision(input, context, outcomes) {
     return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next),
       reason: next.reason ?? `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
   }
-  return { action: "idle", reason: skipped.length ? emptySlotReason(skipped) : "backlog empty" };
+  return { action: "idle", reason: skipped.length ? emptySlotReason(skipped, reasonsShown) : "backlog empty" };
 }
 
 function foremanAttemptLog(input, outcomes, dispatchedAt) {

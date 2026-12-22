@@ -333,7 +333,8 @@ prints the effective cap per window. Remove `quota.ramp` to turn ramping off.
 While any item is in flight, `fleet-route foreman-cycle` dispatches a board story only when it is provably
 separate from every one of them: both name an epic (`Part of #n`), the epics differ, both name files or
 folders on their `Boundaries:` paragraph (text after "Out of bounds" is ignored), and no path is equal to,
-inside, or a suffix of another. A story or an in-flight item without that information (including `ci:` and
+inside, or a suffix of another. A path counts when its extension is in `foreman.disjoint.file_extensions`, it
+ends with `/`, or its first folder exists in the repo (so prose like "and/or" is not a file). A story or an in-flight item without that information (including `ci:` and
 `alert:` fixes) is never paired; the cycle answers `idle` and the reason says why. With nothing in flight
 the usual priority order applies. The cap itself is enforced by workmux, and each cycle answers at most one
 dispatch.

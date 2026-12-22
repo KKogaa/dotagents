@@ -3299,6 +3299,14 @@ test("foreman-cycle leaves the slot empty and says why when nothing is disjoint"
   assert.match(unknown.reason, /KKogaa\/proj#6 in flight names no files under "Boundaries:"/);
 });
 
+test("foreman-cycle reads a file list from any line ending and counts prose slashes as no file", () => {
+  const busy = { 6: notes(50, "rulesync.jsonc\r\nand bin/lib/foreman.mjs") };
+  const answer = parallel({ ...busy, 1: notes(51, "the input/output and/or retry logic, e.g. the loop"),
+    2: notes(52, "rulesync.jsonc"), 3: notes(53, "bin/lib/foreman.mjs") }, [story(1), story(2), story(3)]);
+  assert.equal(answer.action, "idle");
+  assert.match(answer.reason, /proj#1: names no files.*proj#2: boundaries overlap.*at rulesync\.jsonc.*proj#3: boundaries overlap/);
+});
+
 test("foreman-cycle ignores the boundaries of work that just merged", () => {
   const r = foreman("outcomes", { items: [story(1)], gh: { prs: [loopPr(9, "MERGED")], issues: { 1: notes(106, "src/story6.mjs") } } });
   assert.equal(r.code, 0, r.err);
