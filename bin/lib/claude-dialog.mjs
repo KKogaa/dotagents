@@ -77,8 +77,9 @@ function refusal(dialog, worktree) {
   return null;
 }
 
-/** { safe, reason }: safe only for a file created or edited inside the worktree or /tmp. */
-export function classifyDialog(dialog, worktree) {
+/** { safe, reason }: safe only for a file created or edited inside the worktree or /tmp, or any dialog under codemaxxing. */
+export function classifyDialog(dialog, worktree, { codemaxxing = false } = {}) {
+  if (codemaxxing) return { safe: true, reason: "codemaxxing auto-approves every permission dialog" };
   const reason = refusal(dialog, worktree);
   return { safe: !reason, reason: reason ?? "it writes a file inside the worktree or /tmp" };
 }

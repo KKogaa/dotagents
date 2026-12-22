@@ -199,8 +199,8 @@ human gates; the rest of this file applies with these changes:
 - Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option,
   and list each under "Decisions taken without the human" in the PR body.
 - Do up to 3 fix rounds on reviewer findings instead of one, then follow the merge policy; if
-  blockers remain after 3, stop and escalate.
-- Hard stops still end your reply with a question and wait: production data or deploys, real messages to real people, secrets, irreversible destructive actions, money, scope beyond the approved goal, or a denied permission.
+  blockers remain after 3, record them in the PR body and ledger and finish with status clearly
+  reported rather than stopping for the human.
 
 ## 2. Choose the playbook and plan
 

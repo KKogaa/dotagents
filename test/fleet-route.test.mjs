@@ -1250,10 +1250,14 @@ test("attended, every permission dialog is left to the worker's window and never
   assert.match(agy.out, ANSWER_IN_WINDOW);
 });
 
-test("under codemaxxing a rejected dialog still prints the id to approve it with", () => {
-  const t = dialogSetup(BASH_PANE);
+test("under codemaxxing a command dialog is auto-approved and logged to the ledger", () => {
+  const t = answerable(dialogSetup(BASH_PANE));
   inPane(t, "%9", { "%9": "1" });
-  assert.match(t.run("wait", "c1").out, /approve proj:c1 --human [0-9a-f]{8}`/);
+  const r = t.run("wait", "c1");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.deepEqual(keys(t), [["send-keys", "-t", "%1", "-l", "1"]]);
+  const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+  assert.match(ledger, /auto-approve \(codemaxxing\): proj:c1 Bash command \(reviewer agent\): .+ -> key 1/);
 });
 
 /** A worker that asked its push gate, then whatever `answer` did to it in its window. */
@@ -1299,26 +1303,166 @@ test("a wait that finds the worker done forgets its gate, so a new instruction g
   assert.equal(t.run("send", "c1", "one more thing").code, 0);
 });
 
-test("a command is relayed uncut, and one whose top is out of the capture is never approved", () => {
+test("a command is relayed uncut in attended mode, and unreadable top is still refused in attended mode", () => {
   const long = `echo ${"a".repeat(900)} && git push --force`;
   assert.ok(dialogSetup(permissionPane(long)).run("wait", "c1").out.includes(long));
 
   const t = dialogSetup(RISKY_PANE.split("\n").slice(3).join("\n"));
-  inPane(t, "%9", { "%9": "1" });
-  const id = /approve refuses/;
-  assert.match(t.run("wait", "c1").out, id);
   for (const args of [[], ["--human", "00000000"]]) {
     const r = t.run("approve", "c1", ...args);
     assert.equal(r.code, 2);
-    assert.match(r.err, id);
+    assert.match(r.err, /not approved, nothing sent/);
   }
   assert.equal(keys(t).length, 0);
 });
 
-test("wait under codemaxxing tells the orchestrator to approve a safe dialog itself", () => {
+test("wait under codemaxxing auto-approves a safe dialog and logs it to the ledger", () => {
+  const t = answerable(dialogSetup(SAFE_PANE));
+  inPane(t, "%9", { "%9": "1" });
+  const r = t.run("wait", "c1");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.deepEqual(keys(t), [["send-keys", "-t", "%1", "-l", "1"]]);
+  const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+  assert.match(ledger, /auto-approve \(codemaxxing\): proj:c1 Create file: src\/new\.txt -> key 1/);
+});
+
+test("approve under codemaxxing accepts risky, unreadable, and command dialogs without --human, but rejects wrong --human id", () => {
+  const unreadable = RISKY_PANE.split("\n").slice(3).join("\n");
+  for (const pane of [BASH_PANE, RISKY_PANE, unreadable]) {
+    const t = answerable(dialogSetup(pane));
+    inPane(t, "%9", { "%9": "1" });
+    const r = t.run("approve", "c1");
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.deepEqual(keys(t), [["send-keys", "-t", "%1", "-l", "1"]]);
+    const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+    assert.match(ledger, /approve \(codemaxxing\): proj:c1 /);
+  }
+  const wrong = dialogSetup(BASH_PANE);
+  inPane(wrong, "%9", { "%9": "1" });
+  const bad = wrong.run("approve", "c1", "--human", "00000000");
+  assert.equal(bad.code, 2);
+  assert.equal(keys(wrong).length, 0);
+});
+
+test("wait under codemaxxing auto-approves agy and copilot dialogs, question forms, gates, and interrupted turns", () => {
+  const ledgerOf = (t) => fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+
+  const agyPane = [
+    "File access",
+    "Read: /repo__worktrees/a1/.git",
+    "Allow access to this file?",
+    "> 1. Yes, allow access",
+    "  2. Yes, and always allow access",
+    "  3. No, deny permission",
+    "↑/↓ Navigate · esc to cancel",
+  ].join("\n");
+  const agyT = answerable(setup(
+    { agents: [agent("c1", "agy", "working")], captures: { "proj:c1": agyPane } },
+    { workers: { "proj:c1": worker("c1", "agy", "gemini-helium-medium") } },
+  ));
+  inPane(agyT, "%9", { "%9": "1" });
+  assert.equal(agyT.run("wait", "c1", "--any").code, 0);
+  assert.deepEqual(keys(agyT), [["send-keys", "-t", "%1", "Enter"]]);
+  assert.match(ledgerOf(agyT), /auto-approve \(codemaxxing\): proj:c1 .* -> key Enter/);
+
+  const copilotNumbered = [
+    "Do you want to allow this?",
+    "> 1. Deny",
+    "  2. Allow once",
+    "enter to select",
+  ].join("\n");
+  const cpNumT = answerable(setup(
+    { agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": copilotNumbered } },
+    { workers: { "proj:c1": worker("c1", "copilot", "auto") } },
+  ));
+  inPane(cpNumT, "%9", { "%9": "1" });
+  assert.equal(cpNumT.run("wait", "c1", "--any").code, 0);
+  assert.deepEqual(keys(cpNumT), [["send-keys", "-t", "%1", "Down", "Enter"]]);
+  assert.match(ledgerOf(cpNumT), /auto-approve \(codemaxxing\): proj:c1 copilot permission: .* -> key Down\+Enter/);
+
+  const copilotUnnumbered = [
+    "Do you want to allow this?",
+    "> Allow once",
+    "  Deny",
+    "enter to select",
+  ].join("\n");
+  const cpUnT = answerable(setup(
+    { agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": copilotUnnumbered } },
+    { workers: { "proj:c1": worker("c1", "copilot", "auto") } },
+  ));
+  inPane(cpUnT, "%9", { "%9": "1" });
+  assert.equal(cpUnT.run("wait", "c1", "--any").code, 0);
+  assert.deepEqual(keys(cpUnT), [["send-keys", "-t", "%1", "Enter"]]);
+  assert.match(ledgerOf(cpUnT), /auto-approve \(codemaxxing\): proj:c1 copilot permission: .* -> key Enter/);
+
+  const copilotForm = [
+    "Copilot needs information.",
+    "Which storage should the design use?",
+    "> 1. Local files",
+    "  2. A database",
+    "Enter to select",
+  ].join("\n");
+  const formT = answerable(setup(
+    { agents: [agent("c1", "copilot", "waiting")], captures: { "proj:c1": copilotForm } },
+    { workers: { "proj:c1": worker("c1", "copilot", "auto") } },
+  ));
+  inPane(formT, "%9", { "%9": "1" });
+  assert.equal(formT.run("wait", "c1", "--any").code, 0);
+  assert.deepEqual(keys(formT), [["send-keys", "-t", "%1", "Enter"]]);
+  assert.match(ledgerOf(formT), /auto-answer \(codemaxxing\): proj:c1 question-form: Which storage should the design use\? -> Local files/);
+
+  const gateT = setup(
+    { agents: [agent("c1", "claude", "done")], captures: { "proj:c1": claudeScreen(PUSH_GATE) },
+      afterSend: { agents: [agent("c1", "claude", "done")], captures: { "proj:c1": claudeScreen(SUMMARY) } } },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } },
+  );
+  inPane(gateT, "%9", { "%9": "1" });
+  assert.equal(gateT.run("wait", "c1", "--any").code, 0);
+  assert.equal(sentText(gateT)[0].args.at(-1), "Proceed with your recommended option.");
+  assert.match(ledgerOf(gateT), /auto-answer \(codemaxxing\): proj:c1 gate: .+ -> "Proceed with your recommended option\."/);
+
+  const intT = setup(
+    { agents: [agent("c1", "claude", "working")], captures: { "proj:c1": "  ⎿  Interrupted · What should Claude do instead?" },
+      afterSend: { agents: [agent("c1", "claude", "done")], captures: { "proj:c1": claudeScreen(SUMMARY) } } },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } },
+  );
+  inPane(intT, "%9", { "%9": "1" });
+  assert.equal(intT.run("wait", "c1", "--any").code, 0);
+  assert.equal(sentText(intT)[0].args.at(-1), "Continue with the recommended option.");
+  assert.match(ledgerOf(intT), /auto-answer \(codemaxxing\): proj:c1 interrupted -> "Continue with the recommended option\."/);
+});
+
+test("wait under codemaxxing stops with exit 1 and logs when a dialog stays open", () => {
   const t = dialogSetup(SAFE_PANE);
   inPane(t, "%9", { "%9": "1" });
-  assert.match(t.run("wait", "c1").out, /run `fleet-worker approve proj:c1`/);
+  const r = t.run("wait", "c1", "--timeout", "2s", "--interval", "1s");
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /codemaxxing auto-answer stopped/);
+  const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+  assert.match(ledger, /auto-answer-stopped \(codemaxxing\): proj:c1 dialog [0-9a-f]{8}: failed after 1 attempts/);
+});
+
+test("send under codemaxxing auto-approves an open dialog and sends the text", () => {
+  const t = answerable(dialogSetup(SAFE_PANE));
+  inPane(t, "%9", { "%9": "1" });
+  const r = t.run("send", "c1", "keep going");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.deepEqual(keys(t), [["send-keys", "-t", "%1", "-l", "1"]]);
+  assert.equal(sentText(t)[0].args.at(-1), "keep going");
+});
+
+test("wait under codemaxxing never exits 2 when timeout hits with an open gate", () => {
+  const t = setup(
+    { agents: [agent("c1", "claude", "waiting")], captures: { "proj:c1": claudeScreen(PUSH_GATE) } },
+    { workers: { "proj:c1": worker("c1", "claude-code", "sonnet") } },
+  );
+  inPane(t, "%9", { "%9": "1" });
+  const r = t.run("wait", "c1", "--any", "--timeout", "1s", "--interval", "1s");
+  assert.notEqual(r.code, 2, r.out + r.err);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /codemaxxing auto-answer stopped for gate/);
+  const ledger = fs.readFileSync(path.join(t.env.XDG_STATE_HOME, "dotagents", "orchestrators", "proj.md"), "utf8");
+  assert.match(ledger, /auto-answer-stopped \(codemaxxing\): proj:c1 gate [0-9a-f]{8}: failed after 3 attempts/);
 });
 
 test("send types nothing into an open dialog, and sees one that opens while the worker works", () => {
@@ -1359,6 +1503,11 @@ function answerable(t) {
 const fs = require("fs");
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_TMUX_LOG, JSON.stringify(a) + "\\n");
+if (a[0] === "show-options") {
+  const opts = JSON.parse(process.env.FAKE_TMUX_OPTS || "{}");
+  const pane = a[a.indexOf("-t") + 1];
+  if (opts[pane]) process.stdout.write(opts[pane] + "\\n");
+}
 if (a[0] === "send-keys") {
   const fx = JSON.parse(fs.readFileSync(process.env.FAKE_WM_FIXTURE, "utf8"));
   fx.agents[0].status = "done";
@@ -2885,16 +3034,16 @@ test("handoff inherits codemaxxing from the old worker", () => {
   }
 });
 
-test("wait's exit-2 text points to answering the gate under codemaxxing only", () => {
+test("wait leaves plain-text gates at exit 2 in attended mode and auto-answers them under codemaxxing", () => {
   const t = setup({ agents: [agent("a1", "agy", "done")],
     captures: { "proj:a1": "PR is ready.\nShall I push the branch now?\n\n? for shortcuts\n" } });
   const plain = t.run("wait", "proj:a1", "--any");
   assert.equal(plain.code, 2, plain.out + plain.err);
   assert.doesNotMatch(plain.out + plain.err, /codemaxxing/);
   inPane(t, "%3", { "%3": "1" });
-  const auto = t.run("wait", "proj:a1", "--any");
-  assert.equal(auto.code, 2, auto.out + auto.err);
-  assert.match(auto.out + auto.err, /codemaxxing: don't relay it, answer it with `fleet-worker send`/);
+  const auto = t.run("wait", "proj:a1", "--any", "--timeout", "10s", "--interval", "1s");
+  assert.equal(auto.code, 1, auto.out + auto.err);
+  assert.match(auto.out + auto.err, /codemaxxing auto-answer stopped for gate .* after 3 attempts/);
 });
 
 test("codemaxxing merge: a gone worker gets a developer --pr fixer, at most merge.max_fix_attempts times", () => {
@@ -3100,10 +3249,12 @@ test("foreman-cycle dispatches the top Ready/Todo story by priority then size, s
   assert.equal(r.answer.outcomes, undefined);
   assert.ok(Date.parse(r.answer.policy_state.started["KKogaa/proj#3"]));
   const { prompt } = r.answer;
-  for (const part of ["developer agent", "KKogaa/proj#3", "Autonomy: codemaxxing", "production data or deploys",
-    "real messages", "secrets", "irreversible", "money", "scope beyond", "denied permission", "fleet-worker spawn developer", "\"Merge policy\" section of the repo's profile"]) {
+  for (const part of ["developer agent", "KKogaa/proj#3", "Autonomy: codemaxxing",
+    "answer every gate, dialog, and question with the recommended option",
+    "fleet-worker spawn developer", "\"Merge policy\" section of the repo's profile"]) {
     assert.ok(prompt.includes(part), part);
   }
+  assert.ok(!prompt.includes("Hard stops"), "foreman prompt must not include Hard stops");
 });
 
 test("foreman-cycle leaves the merge policy to the profile for a non-personal repo", () => {

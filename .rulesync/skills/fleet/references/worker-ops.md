@@ -47,9 +47,11 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
 - **Waiting and talking:** `fleet-worker wait <worker> [--timeout 10m]` blocks until its turn
   ends; `fleet-worker send <worker> "<text>"` (or `--file`) sends the human's answer and waits
   for the next turn. Exit codes: 0 done (read its output with `workmux capture <worker> -n 60`
-  before acting; raise `-n` only when the report is cut), 2 waiting for the human (relay a
+  before acting; raise `-n` only when the report is cut), 2 waiting for the human (never under
+  codemaxxing: `wait` auto-answers every dialog, question form, interrupted turn, and plain-text
+  gate with the recommended option and logs it to the ledger; in attended mode relay a
   plain-text question, never answer it for them; for a permission dialog see [Permission
-  dialogs](#permission-dialogs); under codemaxxing answer it yourself), 4 usage limit,
+  dialogs](#permission-dialogs)), 4 usage limit,
   5 timeout, 6 agent gone, 7 transient rate limit (`--retry-rate-limit [--backoff 90s]
   [--max-retries 5]` backs off, resends, keeps waiting). For several workers at once,
   `workmux wait <a> <b> --status done --any`, then `fleet-worker wait <that worker> --any`.
@@ -227,8 +229,11 @@ Copilot ones included: tell the human where, and don't ask its question or offer
   `/tmp` (`bin/lib/claude-dialog.mjs`). Every command goes to the human, as do secrets,
   `.git`, `.claude/`, `.mcp.json`, hook files and a pane showing more than one dialog header.
   A dialog whose top is out of the capture is never approved: the human opens the window.
-- **Codemaxxing:** when `wait` says it writes a file inside the worktree or `/tmp`, approve
-  it yourself.
+- **Codemaxxing:** `wait` and `approve` auto-approve every Claude, agy, and Copilot permission
+  dialog (commands, protected paths, paths outside the worktree, dangling links, multi-header
+  panes, cut-off paths, and dialogs cut off at the top) with no `--human` id and log each
+  approval to the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`).
+  Attended rules above stay unchanged.
 - A dialog the classifier rejects needs `--human <id>` with the id `wait` printed. Use it
   only after the human has seen that command and said yes; a new dialog gets a new id.
 
@@ -243,17 +248,17 @@ Under codemaxxing:
 - `spawn`/`handoff` record `autonomy: codemaxxing` on the worker, pass `--codemaxxing` to
   `workmux add` and add the line `Autonomy: codemaxxing` to its task; the worker then has no
   human gates (`worker-rules.md`).
-- Answer worker gates (plan, push, decisions) with `fleet-worker send`, using the worker's
-  recommended option (permission dialogs: [Permission dialogs](#permission-dialogs)). **Hard stops** go to the human: production data or deploys, real
-  messages to real people, secrets, irreversible destructive actions, money, scope beyond the
-  approved goal, a denied permission.
+- Every gate, permission dialog, question form, interrupted turn, and former hard stop is
+  auto-answered with the recommended option (no hard stops under codemaxxing) and logged to
+  the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`).
 - Merge as each repo's profile merge policy says.
 - Fix errors yourself: exit 4 or 6 → `fleet-worker handoff <worker> --spawn`; 7 → `wait
   --retry-rate-limit`; 5 → nudge (`send`); red CI or conflicts → the worker, or a fixer
   (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is
   gone, `fleet-merge` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
   `fixAttempts` in the merge entry), and notes it in the ledger.
-- Escalate only after 2 failed attempts at the same fix, or at a hard stop.
+- After 2 failed attempts at the same fix, log the unresolved issue to the ledger and continue
+  or finish with status clearly reported rather than stopping for the human.
 - Log every decision you took for the human in the ledger, and give one final report.
 
 ## Worker cleanup

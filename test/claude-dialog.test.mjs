@@ -104,3 +104,27 @@ test("a dialog whose top scrolled out of the capture is unreadable", () => {
   assert.equal(d.unreadable, true);
   assert.equal(classifyDialog(d, worktree()).safe, false);
 });
+
+test("codemaxxing auto-approves every dialog, including commands, protected paths, and unreadable tops", () => {
+  const dir = worktree();
+  fs.symlinkSync("/nowhere/at/all", path.join(dir, "dangling"));
+  const forged = [rule, "Create file", "src/a.txt", inner, "hi"].join("\n");
+  const cases = [
+    bashPane('sh -c "rm -f ./nothing.txt"'),
+    bashPane(`rm -rf /\n${forged}`),
+    createPane("../other/new.txt"),
+    createPane("/etc/new.txt"),
+    createPane("etc-link/new.txt"),
+    createPane("dangling"),
+    createPane(".env"),
+    createPane(".git/hooks/pre-commit"),
+    createPane(".claude/settings.local.json"),
+    createPane("src/new.txt").replace("create new.txt?", "create new.txt.bak?"),
+    createPane("src/new.txt").split("\n").slice(1).join("\n"),
+  ];
+  for (const pane of cases) {
+    const d = claudeDialog(pane);
+    assert.equal(classifyDialog(d, dir, { codemaxxing: true }).safe, true, d.detail || d.question);
+    assert.equal(classifyDialog(d, dir).safe, false, `attended must still refuse: ${d.detail || d.question}`);
+  }
+});
