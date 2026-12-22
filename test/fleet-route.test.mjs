@@ -4729,3 +4729,181 @@ test("send clears lastGateKey so a repeated gate after send is recorded again", 
   assert.equal(gateRows.length, 2);
   assert.deepEqual(gateRows.map((row) => row.gate), ["plan", "plan"]);
 });
+
+function writeRunData(t, { headers = [], events = [], facts = [] }) {
+  const wmDir = path.join(t.dir, "state", "workmux");
+  const daDir = path.join(t.dir, "state", "dotagents");
+  fs.mkdirSync(wmDir, { recursive: true });
+  fs.mkdirSync(daDir, { recursive: true });
+  const toLines = (items) => items.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("\n") + (items.length ? "\n" : "");
+  const files = {
+    runs: path.join(wmDir, "runs.jsonl"),
+    events: path.join(wmDir, "run-events.jsonl"),
+    facts: path.join(daDir, "run-facts.jsonl"),
+  };
+  fs.writeFileSync(files.runs, toLines(headers));
+  fs.writeFileSync(files.events, toLines(events));
+  fs.writeFileSync(files.facts, toLines(facts));
+  return files;
+}
+
+function snapshotFiles(files) {
+  return Object.fromEntries(Object.entries(files).map(([key, file]) => [
+    key,
+    fs.existsSync(file) ? { exists: true, content: fs.readFileSync(file, "utf8") } : { exists: false },
+  ]));
+}
+
+test("fleet-route runs joins all three run-data files, shows hand-spawned and missing parts, and skips bad lines", () => {
+  const t = setup();
+  const rootId = "6b1f0a00-0000000000000201";
+  const handId = "6b1f0a00-0000000000000202";
+  const sparseId = "6b1f0a00-0000000000000203";
+  const files = writeRunData(t, {
+    headers: [
+      "not valid json",
+      { id: rootId, project: "demo", repo: "/home/dev/demo", worktree_path: "/w/root", branch: "feat/1", harness: "claude-code", model: "sonnet", effort: "medium", agent: "developer", started_at: Date.parse("2026-01-15T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-15T10:30:00Z") / 1000 },
+      { id: handId, project: "demo", repo: "/home/dev/demo", worktree_path: "/w/hand", branch: "feat/2", harness: "agy", model: "gemini", started_at: Date.parse("2026-01-16T09:00:00Z") / 1000, ended_at: Date.parse("2026-01-16T09:20:00Z") / 1000 },
+      { id: sparseId, project: "demo", repo: "/home/dev/demo", worktree_path: "/w/sparse", branch: "feat/3", harness: "copilot", model: "auto", started_at: Date.parse("2026-01-17T08:00:00Z") / 1000 },
+    ],
+    events: [
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:00:00Z", type: "status", from: null, to: "working" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:10:00Z", type: "status", from: "working", to: "waiting" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:15:00Z", type: "status", from: "waiting", to: "check" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:16:00Z", type: "status", from: "check", to: "done" },
+      { schema_version: 1, run_id: handId, at: "2026-01-16T09:00:00Z", type: "status", from: null, to: "working" },
+      { schema_version: 1, run_id: handId, at: "2026-01-16T09:15:00Z", type: "status", from: "working", to: "done" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:05:00Z", type: "mystery_event" },
+    ],
+    facts: [
+      "{bad json",
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:00:00Z", type: "start", agent: "developer", harness: "claude-code", model: "sonnet", effort: "medium", kind: "feature", repo: "/home/dev/demo", config: { commit: "0bb21b7123456", dirty: false, models_sha256: "abc", workmux_version: "1.0" } },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:05:00Z", type: "intervention", kind: "send", actor: "orchestrator", text_bytes: 12 },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:08:00Z", type: "intervention", kind: "continue", actor: "auto" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:20:00Z", type: "outcome", stop_reason: "unknown", pr: 12, pr_state: "open", ended_at: "2026-01-15T10:20:00Z" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:30:00Z", type: "outcome", stop_reason: "merged", pr: 12, pr_state: "merged", ci: "pass", spawn_to_merge_seconds: 1800, ended_at: "2026-01-15T10:30:00Z" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:30:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 1000, output: 200, cache_read: 500, cache_write: 100, cost_usd: 0.42, sessions: 1 }] },
+      { schema_version: 1, run_id: rootId, at: "2026-01-15T10:31:00Z", type: "future_fact", foo: "bar" },
+    ],
+  });
+
+  const before = snapshotFiles(files);
+  const textRes = t.run("runs");
+  assert.equal(textRes.code, 0, textRes.err);
+  assert.match(textRes.out, /RUN ID.*ORIGIN.*START.*AGENT.*HARNESS.*MODEL.*EFFORT.*KIND.*CONFIG.*REPO.*PR.*STOP.*SUCCESS.*CYCLE.*WORKING.*WAITING.*BLOCKED.*CHECK.*INT.*HO.*TOKENS.*COST/);
+  assert.match(textRes.out, new RegExp(`${rootId}.*fleet.*developer.*claude-code.*sonnet.*medium.*feature.*0bb21b7.*demo.*#12.*merged.*yes.*30m.*10m.*5m.*0s.*1m.*2.*0.*1800.*\\$0\\.42`));
+  assert.match(textRes.out, new RegExp(`${handId}.*hand-spawned.*agy.*gemini.*demo.*-.*-.*20m.*15m`));
+  assert.match(textRes.out, new RegExp(`${sparseId}.*hand-spawned.*copilot.*auto.*demo.*-.*-.*-.*-.*-.*-.*-.*0.*0.*-.*-`));
+  assert.match(textRes.out, /Skipped 4 line\(s\) \(2 invalid JSON, 2 unknown type\)\./);
+
+  const jsonRes = t.run("runs", "--json");
+  assert.equal(jsonRes.code, 0, jsonRes.err);
+  const data = JSON.parse(jsonRes.out);
+  assert.equal(data.schema_version, 1);
+  assert.deepEqual(data.skipped, { invalid: 2, unknown: 2, total: 4 });
+  assert.equal(data.runs.length, 3);
+  assert.equal(data.runs[0].run_id, rootId);
+  assert.equal(data.runs[0].config, "0bb21b7");
+  assert.equal(data.runs[0].pr, 12);
+  assert.equal(data.runs[0].stop_reason, "merged");
+  assert.equal(data.runs[0].success, true);
+  assert.equal(data.runs[0].spawn_to_merge_seconds, 1800);
+  assert.equal(data.runs[0].working, 600);
+  assert.equal(data.runs[0].waiting, 300);
+  assert.equal(data.runs[0].blocked, 0);
+  assert.equal(data.runs[0].check, 60);
+  assert.equal(data.runs[0].interventions, 2);
+  assert.equal(data.runs[0].tokens, 1800);
+  assert.equal(data.runs[0].cost_usd, 0.42);
+  assert.equal(data.runs[1].origin, "hand-spawned");
+  assert.equal(data.runs[1].stop_reason, null);
+  assert.equal(data.runs[2].cost_usd, null);
+  assert.equal(data.runs[2].working, null);
+  assert.deepEqual(snapshotFiles(files), before, "fleet-route runs must never modify run-data files");
+});
+
+test("fleet-route runs supports --chains, --run <id>, and --since/--until without modifying files", () => {
+  const t = setup();
+  const rootId = "6b1f0a00-0000000000000301";
+  const childId = "6b1f0a00-0000000000000302";
+  const otherId = "6b1f0a00-0000000000000303";
+  const files = writeRunData(t, {
+    headers: [
+      { id: rootId, repo: "/home/dev/demo", harness: "claude-code", model: "sonnet", agent: "developer", started_at: Date.parse("2026-01-10T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-10T10:20:00Z") / 1000 },
+      { id: childId, parent_run_id: rootId, repo: "/home/dev/demo", harness: "copilot", model: "auto", agent: "developer", started_at: Date.parse("2026-01-10T10:20:00Z") / 1000, ended_at: Date.parse("2026-01-10T11:00:00Z") / 1000 },
+      { id: otherId, repo: "/home/dev/other", harness: "agy", model: "gemini", agent: "developer", started_at: Date.parse("2026-01-20T10:00:00Z") / 1000, ended_at: Date.parse("2026-01-20T10:15:00Z") / 1000 },
+    ],
+    events: [
+      { schema_version: 1, run_id: rootId, at: "2026-01-10T10:00:00Z", type: "status", from: null, to: "working" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-10T10:15:00Z", type: "status", from: "working", to: "done" },
+      { schema_version: 1, run_id: childId, at: "2026-01-10T10:20:00Z", type: "status", from: null, to: "working" },
+      { schema_version: 1, run_id: childId, at: "2026-01-10T10:50:00Z", type: "status", from: "working", to: "done" },
+    ],
+    facts: [
+      { schema_version: 1, run_id: rootId, at: "2026-01-10T10:00:00Z", type: "start", agent: "developer", harness: "claude-code", model: "sonnet", repo: "/home/dev/demo", config: { commit: "1111111aaaa" } },
+      { schema_version: 1, run_id: rootId, at: "2026-01-10T10:19:00Z", type: "handoff", from_harness: "claude-code", from_model: "sonnet", to_harness: "copilot", to_model: "auto", why: "quota", patch_path: null, files_carried: 2 },
+      { schema_version: 1, run_id: rootId, at: "2026-01-10T10:20:00Z", type: "outcome", stop_reason: "handoff", pr: null, pr_state: null, ended_at: "2026-01-10T10:20:00Z" },
+      { schema_version: 1, run_id: rootId, at: "2026-01-10T10:20:00Z", type: "cost", scope: "run", entries: [{ harness: "claude-code", model: "sonnet", subagent: null, input: 100, output: 50, cache_read: 0, cache_write: 0, cost_usd: 0.25, sessions: 1 }] },
+      { schema_version: 1, run_id: childId, at: "2026-01-10T10:20:00Z", type: "start", agent: "developer", harness: "copilot", model: "auto", repo: "/home/dev/demo", parent_run_id: rootId, root_run_id: rootId, config: { commit: "1111111aaaa" } },
+      { schema_version: 1, run_id: childId, at: "2026-01-10T10:25:00Z", type: "intervention", kind: "send", actor: "orchestrator", text_bytes: 20 },
+      { schema_version: 1, run_id: childId, at: "2026-01-10T11:00:00Z", type: "outcome", stop_reason: "merged", pr: 77, pr_state: "merged", ci: "fail", spawn_to_merge_seconds: 2400, ended_at: "2026-01-10T11:00:00Z" },
+      { schema_version: 1, run_id: childId, at: "2026-01-10T11:00:00Z", type: "cost", scope: "run", entries: [{ harness: "copilot", model: "auto", subagent: null, input: 200, output: 100, cache_read: 0, cache_write: 0, cost_usd: 0.15, sessions: 1 }] },
+      { schema_version: 1, run_id: otherId, at: "2026-01-20T10:00:00Z", type: "start", agent: "developer", harness: "agy", model: "gemini", repo: "/home/dev/other", config: { commit: "2222222bbbb" } },
+    ],
+  });
+
+  const before = snapshotFiles(files);
+
+  const chainRes = t.run("runs", "--chains", "--json");
+  assert.equal(chainRes.code, 0, chainRes.err);
+  const chains = JSON.parse(chainRes.out);
+  assert.equal(chains.runs.length, 2);
+  const chain = chains.runs[0];
+  assert.equal(chain.run_id, rootId);
+  assert.deepEqual(chain.chain_run_ids, [rootId, childId]);
+  assert.equal(chain.pr, 77);
+  assert.equal(chain.stop_reason, "merged");
+  assert.equal(chain.success, false, "merged with ci: fail is not a success");
+  assert.equal(chain.tokens, 450);
+  assert.equal(chain.cost_usd, 0.4);
+  assert.equal(chain.handoffs, 1);
+  assert.equal(chain.interventions, 1);
+  assert.equal(chain.working, 2700);
+  assert.equal(chain.spawn_to_merge_seconds, 3600);
+
+  const timelineRes = t.run("runs", "--run", rootId, "--json");
+  assert.equal(timelineRes.code, 0, timelineRes.err);
+  const timeline = JSON.parse(timelineRes.out);
+  assert.equal(timeline.schema_version, 1);
+  assert.equal(timeline.run_id, rootId);
+  const times = timeline.events.map((e) => Date.parse(e.time));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  assert.ok(timeline.events.some((e) => e.source === "runs"));
+  assert.ok(timeline.events.some((e) => e.source === "run-events"));
+  assert.ok(timeline.events.some((e) => e.source === "run-facts"));
+
+  const timelineText = t.run("runs", "--run", rootId);
+  assert.equal(timelineText.code, 0, timelineText.err);
+  assert.match(timelineText.out, /runs\s+header/);
+  assert.match(timelineText.out, /run-events\s+status/);
+  assert.match(timelineText.out, /run-facts\s+handoff/);
+
+  const rangeRes = t.run("runs", "--since", "2026-01-11", "--until", "2026-01-20", "--json");
+  assert.equal(rangeRes.code, 0, rangeRes.err);
+  assert.deepEqual(JSON.parse(rangeRes.out).runs.map((r) => r.run_id), [otherId]);
+
+  assert.deepEqual(snapshotFiles(files), before, "all fleet-route runs modes must be read-only");
+});
+
+test("fleet-route runs succeeds when no run-data files exist and creates none", () => {
+  const t = setup();
+  const res = t.run("runs", "--json");
+  assert.equal(res.code, 0, res.err);
+  const data = JSON.parse(res.out);
+  assert.equal(data.schema_version, 1);
+  assert.deepEqual(data.runs, []);
+  assert.deepEqual(data.skipped, { invalid: 0, unknown: 0, total: 0 });
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "workmux", "runs.jsonl")), false);
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "workmux", "run-events.jsonl")), false);
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "run-facts.jsonl")), false);
+});
