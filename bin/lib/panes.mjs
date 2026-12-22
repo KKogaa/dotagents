@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
-import fs from "node:fs";
 import { INTERRUPTED, claudeDialog } from "./claude-dialog.mjs";
+import { CONFIG } from "./config.mjs";
 
 export * from "./claude-dialog.mjs";
 
-const CONFIG = JSON.parse(fs.readFileSync(new URL("../../fleet-models.json", import.meta.url), "utf8"));
 const WORKMUX = { gate_lines: 12, ...(CONFIG.workmux || {}) };
 
 export const GATE = (WORKMUX.gate_patterns || []).map((p) => new RegExp(p, "i"));

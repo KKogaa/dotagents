@@ -6,7 +6,7 @@ import {
   UI_LINE, aboveInputBox,
 } from "./panes.mjs";
 import { die, parseDuration, parseUntil, shq } from "./cli.mjs";
-import { CONFIG, TERMINAL } from "./config.mjs";
+import { CONFIG, OVERLAY, TERMINAL } from "./config.mjs";
 import { targetOf, readSpawnReservations, readState, writeState, readWorkers } from "./state.mjs";
 
 const PROJECTS = path.join(os.homedir(), ".claude", "projects");
@@ -692,7 +692,14 @@ export function pick(target, opts, source) {
   const { role, choice, tried } = choose(target, new Set(splitList(opts.skip)), source);
   if (choice) {
     if (opts["agent-cmd"]) console.log(choice.agentCmd);
-    else if (opts.json) console.log(JSON.stringify({ role, ...choice, skipped: tried }, null, 2));
+    else if (opts.json) {
+      console.log(JSON.stringify({
+        role,
+        ...choice,
+        skipped: tried,
+        ...(OVERLAY.applied ? { overlay: OVERLAY } : {}),
+      }, null, 2));
+    }
     else {
       console.log(`${role}: ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}`);
       printBalanced(choice.balanced);
@@ -704,7 +711,14 @@ export function pick(target, opts, source) {
     }
     return;
   }
-  if (opts.json) console.log(JSON.stringify({ role, available: false, skipped: tried }, null, 2));
+  if (opts.json) {
+    console.log(JSON.stringify({
+      role,
+      available: false,
+      skipped: tried,
+      ...(OVERLAY.applied ? { overlay: OVERLAY } : {}),
+    }, null, 2));
+  }
   else for (const t of tried) console.error(`  ${t.harness} ${t.model}: ${t.skipped}`);
   die(`no harness available for ${role}`, 3);
 }
@@ -1006,6 +1020,7 @@ export function usageReport(json, source) {
     console.log(JSON.stringify(status, null, 2));
     return;
   }
+  if (OVERLAY.applied) console.log(`overlay: ${OVERLAY.path} (keys: ${OVERLAY.keys.join(", ")})`);
   const tq = toktopQuota();
   if (!tq.ok) console.log(`quota left: not read (${tq.why}); routing uses marks only. Install toktop to see it.`);
   for (const s of Object.values(status)) {
