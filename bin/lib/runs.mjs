@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { die } from "./cli.mjs";
 import { toktopCost } from "./router.mjs";
+import { refreshRework } from "./runs-rework.mjs";
 import { STATE } from "./state.mjs";
 
 const SCHEMA_VERSION = 1;
@@ -125,6 +126,7 @@ function emptyRunBucket(runId) {
     handoff: null,
     outcome: null,
     cost: null,
+    rework: null,
     interventions: [],
     reviews: new Map(),
     statusEvents: [],
@@ -149,6 +151,9 @@ function applyFact(bucket, row) {
       return;
     case "cost":
       bucket.cost = row;
+      return;
+    case "rework":
+      bucket.rework = row;
       return;
     case "intervention":
       bucket.interventions.push(row);
@@ -245,7 +250,7 @@ function reviewTotals(reviews) {
 }
 
 function summarizeRun(bucket) {
-  const { header, start, handoff, outcome, cost, interventions, reviews, statusEvents } = bucket;
+  const { header, start, handoff, outcome, cost, rework, interventions, reviews, statusEvents } = bucket;
   const startedAt = start?.at || toIsoFromUnix(header?.started_at) || null;
   const startedMs = parseIsoMs(startedAt);
   const endedAt = outcome?.ended_at || toIsoFromUnix(header?.ended_at) || outcome?.merged_at || null;
@@ -287,6 +292,7 @@ function summarizeRun(bucket) {
     _startedMs: startedMs,
     _endedMs: endedMs,
     _hasOutcome: outcome !== null,
+    _rework: rework,
     _workmuxVersion: start && start.config === null ? null : normalizeWorkmuxVersion(start?.config?.workmux_version ?? header?.workmux_version ?? null),
     _configCommit: shortCommit(start?.config?.commit),
     _parentRunId: start?.parent_run_id ?? header?.parent_run_id ?? null,
@@ -371,6 +377,7 @@ function collapseChains(runs) {
       _startedMs: root._startedMs,
       _endedMs: last._endedMs,
       _hasOutcome: last._hasOutcome,
+      _rework: last._rework,
       _workmuxVersion: root._workmuxVersion,
       _configCommit: root._configCommit,
       _spawnCwds: members.flatMap((m) => m._spawnCwds || []),
@@ -385,6 +392,7 @@ function stripInternal(run) {
     _startedMs,
     _endedMs,
     _hasOutcome,
+    _rework,
     _workmuxVersion,
     _configCommit,
     _parentRunId,
@@ -490,6 +498,8 @@ function summarizeGroup(entry, minN) {
   const eligible = runs.filter((r) => !isExcludedFromSuccess(r) && r.success !== null);
   const successes = eligible.filter((r) => r.success === true).length;
   const mergedPrs = runs.filter((r) => r.stop_reason === "merged").length;
+  const reworkChecked = runs.filter((r) => !isExcludedFromSuccess(r) && r._rework?.complete === true);
+  const reworked = reworkChecked.filter((r) => r._rework.reverted || r._rework.fix_prs.length > 0).length;
   const tooFew = totalRuns < minN;
 
   const timedRuns = runs.filter((r) => r._startedMs !== null).sort(compareByStart);
@@ -504,6 +514,8 @@ function summarizeGroup(entry, minN) {
     eligible_for_success: eligible.length,
     successes,
     merged_prs: mergedPrs,
+    rework_checked: reworkChecked.length,
+    reworked,
     excluded: {
       report: reportCount,
       hand_spawned: handSpawnedCount,
@@ -518,6 +530,7 @@ function summarizeGroup(entry, minN) {
     return {
       ...base,
       success_rate: null,
+      rework_rate: null,
       cycle_median_seconds: null,
       cycle_p90_seconds: null,
       cost_median_usd: null,
@@ -547,6 +560,7 @@ function summarizeGroup(entry, minN) {
   return {
     ...base,
     success_rate: eligible.length > 0 ? roundTo(successes / eligible.length, 4) : null,
+    rework_rate: reworkChecked.length > 0 ? roundTo(reworked / reworkChecked.length, 4) : null,
     cycle_median_seconds: cycleMed !== null ? Math.round(cycleMed) : null,
     cycle_p90_seconds: cycleP90 !== null ? Math.round(cycleP90) : null,
     cost_median_usd: costMed !== null ? roundTo(costMed, 6) : null,
@@ -637,7 +651,7 @@ function printGroupedTable(summary, groups) {
   const headers = [
     "GROUP", "RUNS", "REPORT", "HAND", "DEAD",
     "SUCCESS", "CYCLE MED", "CYCLE P90", "COST MED", "$/MERGED",
-    "TOK MED", "INT/RUN", "HO/RUN", "WAIT%",
+    "TOK MED", "INT/RUN", "HO/RUN", "WAIT%", "REWORK",
     "ROUNDS/RUN", "BLOCKERS/RUN",
   ];
   const fullRows = groups.map((g) => {
@@ -661,6 +675,7 @@ function printGroupedTable(summary, groups) {
         formatRate(g.interventions_per_run),
         formatRate(g.handoffs_per_run),
         formatPct(g.waiting_share),
+        formatPct(g.rework_rate),
         formatRate(g.review_rounds_per_run),
         formatRate(g.blockers_per_run),
       ],
@@ -935,6 +950,7 @@ function printOrchestratorOverhead(overhead) {
 }
 
 export function runsReport(opts = {}) {
+  if (opts.refresh) refreshRework();
   const data = readAllRunData();
   if (opts.run) {
     const events = collectRunTimeline(data, opts.run);
