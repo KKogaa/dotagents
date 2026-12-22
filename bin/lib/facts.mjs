@@ -41,6 +41,14 @@ export function readLatestFacts(type) {
   return latest;
 }
 
+function parseJsonLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
 export function readStatusEvents(runId) {
   const events = [];
   let text;
@@ -52,12 +60,7 @@ export function readStatusEvents(runId) {
   }
   for (const line of text.split("\n")) {
     if (!line) continue;
-    let row;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      continue;
-    }
+    const row = parseJsonLine(line);
     if (row && row.type === "status" && row.run_id === runId) events.push(row);
   }
   return events;

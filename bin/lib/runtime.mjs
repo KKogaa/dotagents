@@ -1589,9 +1589,9 @@ function runCleanup(opts, only = null) {
         const log = finished ? finalLog(w) : null;
         const savedText = log ? (capture(w, 200) || "") : null;
         if (log) fs.writeFileSync(log, savedText, { mode: 0o600 });
+        const finalText = capturedText ?? savedText ?? (agent ? captureOnce() : null);
         const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
-          const finalText = capturedText ?? savedText ?? (agent ? captureOnce() : null);
           if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);
           }
