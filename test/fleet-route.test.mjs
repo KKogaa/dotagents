@@ -5044,6 +5044,8 @@ test("fleet-route runs --by computes group metrics, exclusions, chains, and --mi
 
   const badBy = t.run("runs", "--by", "bogus");
   assert.notEqual(badBy.code, 0);
+  const missingBy = t.run("runs", "--by");
+  assert.notEqual(missingBy.code, 0);
   const badMin = t.run("runs", "--by", "harness", "--min-n", "0");
   assert.notEqual(badMin.code, 0);
 

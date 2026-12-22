@@ -376,6 +376,9 @@ function stripInternal(run) {
 }
 
 function parseByFlag(raw) {
+  if (raw === undefined || raw === null) {
+    die(`bad --by "" (comma-separated list of: ${[...GROUP_FIELDS].join(", ")})`);
+  }
   const fields = String(raw).split(",").map((s) => s.trim());
   if (!fields.length || fields.some((f) => !f)) {
     die(`bad --by "${raw}" (comma-separated list of: ${[...GROUP_FIELDS].join(", ")})`);
@@ -535,17 +538,21 @@ function compareByTime(a, b) {
   return am - bm || a.group.localeCompare(b.group);
 }
 
+function buildGroupKey(run, byFields) {
+  const keys = {};
+  const parts = [];
+  for (const field of byFields) {
+    const value = groupKeyValue(run, field);
+    keys[field] = value;
+    parts.push(value ?? "-");
+  }
+  return { keys, label: parts.join(" / ") };
+}
+
 function buildGroupSummary(runs, byFields, minN) {
   const grouped = new Map();
   for (const run of runs) {
-    const keys = {};
-    const parts = [];
-    for (const field of byFields) {
-      const value = groupKeyValue(run, field);
-      keys[field] = value;
-      parts.push(value ?? "-");
-    }
-    const label = parts.join(" / ");
+    const { keys, label } = buildGroupKey(run, byFields);
     if (!grouped.has(label)) grouped.set(label, { label, keys, runs: [] });
     grouped.get(label).runs.push(run);
   }
@@ -777,7 +784,8 @@ export function runsReport(opts = {}) {
   const untilMs = parseDateBound(opts.until, "--until", true);
 
   let runs = [...buildBuckets(data).values()].map(summarizeRun);
-  const useChains = Boolean(opts.chains || opts.by !== undefined);
+  const hasBy = Object.hasOwn(opts, "by");
+  const useChains = Boolean(opts.chains || hasBy);
   runs = useChains ? collapseChains(runs) : runs.sort(compareByStart);
   if (sinceMs !== null || untilMs !== null) {
     runs = runs.filter((r) => {
@@ -787,7 +795,7 @@ export function runsReport(opts = {}) {
       return true;
     });
   }
-  if (opts.by !== undefined) {
+  if (hasBy) {
     const byFields = parseByFlag(opts.by);
     const minN = parseMinN(opts["min-n"]);
     const endedRuns = runs.filter(isEndedRun);
