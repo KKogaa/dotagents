@@ -1,10 +1,9 @@
 import { program } from "./cli.mjs";
+import { CONFIG } from "./config.mjs";
 import { readLatestFacts, tryAppendFact } from "./facts.mjs";
 import { gitTry, makeGhHelper, parseRepoSlug } from "./git.mjs";
 
-const WINDOW_DAYS = 14;
-const WINDOW_MS = WINDOW_DAYS * 86400e3;
-const PR_LIMIT = 500;
+const DAY_MS = 86400e3;
 const FILE_LIST_CAP = 100;
 const FIX_TITLE = /^fix(\([^)]*\))?!?:/i;
 
@@ -21,7 +20,7 @@ function revertPattern(slug, number, sha) {
   return new RegExp(`This reverts commit ${sha}|Reverts (${slug.replace(/[.]/g, "\\.")})?#${number}(?!\\d)`, "i");
 }
 
-function wasReverted(gh, slug, pr, endMs) {
+function hasRevertCommit(gh, slug, pr, endMs) {
   const query = new URLSearchParams({
     sha: pr.baseRefName, since: pr.mergedAt, until: iso(endMs), per_page: "100",
   });
@@ -31,19 +30,28 @@ function wasReverted(gh, slug, pr, endMs) {
   return pages.flat().some((c) => pattern.test(c.commit?.message || ""));
 }
 
-function laterFixPrs(gh, slug, pr, files, endMs) {
+function mergedInWindow(gh, slug, pr, endMs) {
+  const limit = CONFIG.rework.pr_list_limit;
   const list = gh.json(["pr", "list", "-R", slug, "--state", "merged",
     "--search", `merged:${pr.mergedAt}..${iso(endMs)}`,
-    "--json", "number,title,mergedAt,files", "--limit", String(PR_LIMIT)], slug);
-  if (!Array.isArray(list) || list.length >= PR_LIMIT) return null;
+    "--json", "number,title,body,baseRefName,mergedAt,files", "--limit", String(limit)], slug);
+  if (!Array.isArray(list) || list.length >= limit) return null;
   const mergedMs = Date.parse(pr.mergedAt);
-  const candidates = list.filter((p) => {
+  return list.filter((p) => {
     const at = Date.parse(p.mergedAt);
-    return p.number !== pr.number && FIX_TITLE.test(p.title) && at >= mergedMs && at <= endMs;
+    return p.number !== pr.number && at >= mergedMs && at <= endMs;
   });
+}
+
+function hasRevertPr(slug, pr, later) {
+  const pattern = revertPattern(slug, pr.number, pr.mergeCommit.oid);
+  return later.some((p) => p.baseRefName === pr.baseRefName && pattern.test(p.body || ""));
+}
+
+function fixPrsOn(gh, slug, later, files) {
   const touched = new Set(files);
   const found = [];
-  for (const candidate of candidates) {
+  for (const candidate of later.filter((p) => FIX_TITLE.test(p.title))) {
     const theirs = filesOf(gh, slug, candidate);
     if (!theirs) return null;
     if (theirs.some((f) => touched.has(f))) found.push(candidate.number);
@@ -55,14 +63,18 @@ function checkRework(gh, slug, number, now) {
   const pr = gh.json(["pr", "view", String(number), "-R", slug,
     "--json", "number,mergedAt,mergeCommit,baseRefName,files"], slug);
   if (!pr?.mergedAt || !pr.mergeCommit?.oid) return null;
-  const endMs = Date.parse(pr.mergedAt) + WINDOW_MS;
+  const windowDays = CONFIG.rework.window_days;
+  const endMs = Date.parse(pr.mergedAt) + windowDays * DAY_MS;
   const files = filesOf(gh, slug, pr);
   if (!files) return null;
-  const reverted = wasReverted(gh, slug, pr, endMs);
-  if (reverted === null) return null;
-  const fixPrs = laterFixPrs(gh, slug, pr, files, endMs);
+  const revertCommit = hasRevertCommit(gh, slug, pr, endMs);
+  if (revertCommit === null) return null;
+  const later = mergedInWindow(gh, slug, pr, endMs);
+  if (!later) return null;
+  const fixPrs = fixPrsOn(gh, slug, later, files);
   if (!fixPrs) return null;
-  return { reverted, fix_prs: fixPrs, window_days: WINDOW_DAYS, complete: now >= endMs };
+  const reverted = revertCommit || hasRevertPr(slug, pr, later);
+  return { reverted, fix_prs: fixPrs, window_days: windowDays, complete: now >= endMs };
 }
 
 export function refreshRework() {

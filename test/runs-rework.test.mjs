@@ -94,6 +94,16 @@ test("refresh records a revert and the fix PRs on the same files inside the wind
   assert.equal(t.reworks().length, 1);
 });
 
+test("a revert PR is found by its body when no commit message names it", () => {
+  const t = setup({
+    views: { 10: view(10, daysAgo(20)) },
+    commits: [],
+    merged: [{ number: 11, title: 'Revert "x"', body: "Reverts KKogaa/demo#10", baseRefName: "main", mergedAt: daysAgo(15), files: files("a.mjs") }],
+  }, [10]);
+  t.run("--refresh");
+  assert.equal(t.reworks()[0].reverted, true);
+});
+
 test("inside the window the row is incomplete and each refresh appends another", () => {
   const t = setup({ views: { 10: view(10, daysAgo(2)) }, commits: [], merged: [] }, [10]);
   t.run("--refresh");

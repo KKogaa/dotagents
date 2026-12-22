@@ -329,7 +329,10 @@ Human rework after merge, written by `fleet-route runs --refresh` for runs whose
 latest outcome is `merged`. No row when `gh` fails; the command says how many runs
 it could not check. Each refresh appends a new row until one has `complete: true`.
 Only work merged within the window after the PR's merge counts. A revert is a commit
-on the PR's base branch saying `This reverts commit <merge sha>` or `Reverts #<pr>`.
+on the PR's base branch, or the body of a PR merged into it, saying
+`This reverts commit <merge sha>` or `Reverts #<pr>`. The window and the merged-PR
+list limit are `rework` in `fleet-models.json`; a list that reaches the limit counts
+as could not check.
 A `fix` PR is one whose title is a Conventional Commit of type `fix`.
 
 `runs --by` shows `rework_rate` (column `REWORK`): reverted or fixed runs over runs
