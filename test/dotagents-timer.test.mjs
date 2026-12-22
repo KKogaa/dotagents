@@ -14,7 +14,7 @@ after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true 
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "dotagents");
 
-function fakeEnv({ showOutput = "", extraEnv = {}, agyHooks = null } = {}) {
+function fakeEnv({ showOutput = "", extraEnv = {}, agyHooks = null, watchdog = "missing" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotagents-timer-test-"));
   tempDirs.push(dir);
   const bin = path.join(dir, "bin");
@@ -30,7 +30,40 @@ function fakeEnv({ showOutput = "", extraEnv = {}, agyHooks = null } = {}) {
   const tmuxDir = path.join(dir, "tmux", "bin");
   fs.mkdirSync(cargo, { recursive: true });
   fs.mkdirSync(tmuxDir, { recursive: true });
-  fs.writeFileSync(path.join(cargo, "workmux"), "#!/bin/sh\necho \"workmux 0.1.286\"\n", { mode: 0o755 });
+  const workmuxLog = path.join(dir, "workmux.log");
+  const watchdogUnit = path.join(xdgCfg, "systemd", "user", "workmux-foreman-watchdog.timer");
+  const fakeWorkmux = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const mode = ${JSON.stringify(watchdog)};
+const unitFile = ${JSON.stringify(watchdogUnit)};
+fs.appendFileSync(${JSON.stringify(workmuxLog)}, args.join(" ") + "\\n");
+if (args[0] === "--version") { console.log("workmux 0.1.286"); process.exit(0); }
+if (args[0] === "foreman" && args[1] === "watchdog") {
+  if (mode === "unsupported") { console.error("unrecognized subcommand 'watchdog'"); process.exit(2); }
+  if (args[2] === "--help") { console.log("Restore the tmux server and every foreman"); process.exit(0); }
+  if (args[2] === "install") {
+    if (mode === "fail") { console.error("systemctl failed"); process.exit(1); }
+    fs.mkdirSync(path.dirname(unitFile), { recursive: true });
+    fs.writeFileSync(unitFile, "[Timer]\\nOnBootSec=1min\\n");
+    console.log("enabled workmux-foreman-watchdog.timer");
+    process.exit(0);
+  }
+  if (args[2] === "status") {
+    if (mode === "disabled") {
+      console.log("installed: yes\\nenabled: disabled\\nlast run: never");
+    } else if (mode === "enabled" || fs.existsSync(unitFile)) {
+      console.log("installed: yes\\nenabled: enabled\\nlast run: Sun 2026-12-06 23:00:00 -05");
+    } else {
+      console.log("installed: no\\nenabled: not-found\\nlast run: never");
+    }
+    process.exit(0);
+  }
+}
+process.exit(0);
+`;
+  fs.writeFileSync(path.join(cargo, "workmux"), fakeWorkmux, { mode: 0o755 });
   fs.symlinkSync(path.join(cargo, "workmux"), path.join(bin, "workmux"));
   fs.writeFileSync(path.join(tmuxDir, "tmux"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const systemctlLog = path.join(dir, "systemctl.log");
@@ -55,7 +88,7 @@ process.stdout.write(${JSON.stringify(showOutput + "\n")});
     GH_TOKEN: "test-token",
     ...extraEnv,
   };
-  return { env, cargo, tmuxDir, systemctlLog, unitDir: path.join(xdgCfg, "systemd", "user") };
+  return { env, cargo, tmuxDir, systemctlLog, workmuxLog, watchdogUnit, unitDir: path.join(xdgCfg, "systemd", "user") };
 }
 
 function doctor(env) {
@@ -161,4 +194,64 @@ test("setup rewrites a stale cleanup unit with workmux's and tmux's dirs on PATH
   assert.deepEqual(fs.readFileSync(fake.systemctlLog, "utf8").trim().split("\n"), [
     "--user enable --now dotagents-cleanup.timer",
   ]);
+});
+
+function installWatchdog(env, opts = {}, platform = null) {
+  const patch = platform
+    ? `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} }); `
+    : "";
+  const code = `${patch}import { installWatchdogTimer } from ${JSON.stringify(SCRIPT)}; installWatchdogTimer(${JSON.stringify(opts)});`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+const watchdogResult = (res) => res.results.find((r) => r.message.includes("watchdog timer") || r.message.startsWith("watchdog:"));
+
+test("setup installs workmux watchdog timer when supported and skips cleanly otherwise", { skip: process.platform !== "linux" }, () => {
+  const supported = fakeEnv({ watchdog: "missing" });
+  const out = installWatchdog(supported.env);
+  assert.match(out, /workmux watchdog timer: enabled workmux-foreman-watchdog\.timer/);
+  assert.ok(fs.existsSync(supported.watchdogUnit));
+  const calls = fs.readFileSync(supported.workmuxLog, "utf8").trim().split("\n");
+  assert.ok(calls.includes("foreman watchdog --help"), calls.join("\n"));
+  assert.ok(calls.includes("foreman watchdog install"), calls.join("\n"));
+
+  const unsupported = fakeEnv({ watchdog: "unsupported" });
+  assert.match(installWatchdog(unsupported.env), /watchdog: needs a newer workmux/);
+  assert.equal(fs.existsSync(unsupported.watchdogUnit), false);
+
+  const noTimerFlag = fakeEnv({ watchdog: "missing" });
+  assert.match(installWatchdog(noTimerFlag.env, { "no-timer": true }), /skipped workmux watchdog timer.*--no-timer/);
+  assert.equal(fs.existsSync(noTimerFlag.workmuxLog), false);
+
+  const optOutEnv = fakeEnv({ watchdog: "missing", extraEnv: { DOTAGENTS_NO_WATCHDOG: "1" } });
+  assert.match(installWatchdog(optOutEnv.env), /skipped workmux watchdog timer.*DOTAGENTS_NO_WATCHDOG=1/);
+  assert.equal(fs.existsSync(optOutEnv.workmuxLog), false);
+
+  const mac = fakeEnv({ watchdog: "missing" });
+  assert.match(installWatchdog(mac.env, {}, "darwin"), /workmux watchdog timer: launchd not yet supported on macOS/);
+  assert.equal(fs.existsSync(mac.workmuxLog), false);
+});
+
+test("dotagents doctor reports missing, disabled, opted-out, unsupported, and enabled watchdog timer on Linux", { skip: process.platform !== "linux" }, () => {
+  const missing = watchdogResult(doctor(fakeEnv({ watchdog: "missing" }).env));
+  assert.equal(missing?.level, "warn");
+  assert.match(missing.message, /not installed.*workmux foreman watchdog install/);
+
+  const disabled = watchdogResult(doctor(fakeEnv({ watchdog: "disabled" }).env));
+  assert.equal(disabled?.level, "warn");
+  assert.match(disabled.message, /disabled.*workmux foreman watchdog install/);
+
+  const optedOut = watchdogResult(doctor(fakeEnv({ watchdog: "missing", extraEnv: { DOTAGENTS_NO_WATCHDOG: "1" } }).env));
+  assert.equal(optedOut?.level, "skip");
+  assert.match(optedOut.message, /DOTAGENTS_NO_WATCHDOG=1/);
+
+  const unsupported = watchdogResult(doctor(fakeEnv({ watchdog: "unsupported" }).env));
+  assert.equal(unsupported?.level, "skip");
+  assert.match(unsupported.message, /watchdog: needs a newer workmux/);
+
+  const enabled = watchdogResult(doctor(fakeEnv({ watchdog: "enabled" }).env));
+  assert.equal(enabled?.level, "ok");
+  assert.match(enabled.message, /installed \(enabled, last run Sun 2026-12-06 23:00:00 -05\)/);
 });
