@@ -4579,3 +4579,153 @@ test("cleanup truncates oversized cost rows keeping highest cost_usd first and n
   assert.equal(costRow.entries[0].cost_usd, 0.39);
   assert.ok(costRow.entries.every((e) => e.cost_usd !== null));
 });
+
+test("send appends an intervention row with byte size and never the text or token", () => {
+  const runId = "6b1f0a00-0000000000000031";
+  const workers = { "proj:s1": { ...worker("s1", "claude-code", "sonnet"), runId } };
+  const t = setup({ agents: [agent("s1", "claude-code", "done")] }, { workers });
+  const text = `Use token ${SECRET} — café`;
+  const r = t.run("send", "s1", text);
+  assert.equal(r.code, 0, r.err + r.out);
+  const rows = facts(t);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].schema_version, 1);
+  assert.equal(rows[0].run_id, runId);
+  assert.equal(rows[0].type, "intervention");
+  assert.equal(rows[0].kind, "send");
+  assert.equal(rows[0].actor, "orchestrator");
+  assert.equal(rows[0].text_bytes, Buffer.byteLength(text, "utf8"));
+  assert.equal(rows[0].gate, undefined);
+  assert.ok(!fs.readFileSync(factsFile(t), "utf8").includes(SECRET));
+  assert.ok(!fs.readFileSync(factsFile(t), "utf8").includes("café"));
+});
+
+test("send with --file records file byte size and no file content", () => {
+  const runId = "6b1f0a00-0000000000000032";
+  const workers = { "proj:s2": { ...worker("s2", "claude-code", "sonnet"), runId } };
+  const t = setup({ agents: [agent("s2", "claude-code", "done")] }, { workers });
+  const file = path.join(t.dir, "msg.txt");
+  const content = `Bearer ${SECRET}\n`;
+  fs.writeFileSync(file, content);
+  const r = t.run("send", "s2", "--file", file);
+  assert.equal(r.code, 0, r.err + r.out);
+  const rows = facts(t);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, "send");
+  assert.equal(rows[0].actor, "orchestrator");
+  assert.equal(rows[0].text_bytes, Buffer.byteLength(content, "utf8"));
+  assert.ok(!fs.readFileSync(factsFile(t), "utf8").includes(SECRET));
+});
+
+test("send still succeeds when the facts file cannot be written", () => {
+  const runId = "6b1f0a00-0000000000000033";
+  const workers = { "proj:s3": { ...worker("s3", "claude-code", "sonnet"), runId } };
+  const t = setup({ agents: [agent("s3", "claude-code", "done")] }, { workers });
+  fs.mkdirSync(factsFile(t), { recursive: true });
+  const r = t.run("send", "s3", "continue please");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.err, /run facts not written/);
+});
+
+test("send without a runId writes no intervention row", () => {
+  const workers = { "proj:s4": worker("s4", "claude-code", "sonnet") };
+  const t = setup({ agents: [agent("s4", "claude-code", "done")] }, { workers });
+  const r = t.run("send", "s4", "hello");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(fs.existsSync(factsFile(t)), false);
+});
+
+test("wait automatic continue appends an intervention row with kind continue and actor auto", () => {
+  const runId = "6b1f0a00-0000000000000034";
+  const workers = { "proj:r1": { ...worker("r1", "claude-code", "sonnet"), runId } };
+  const t = setup({
+    agents: [agent("r1", "claude-code", "done")],
+    captures: { "proj:r1": "HTTP 429 Too Many Requests" },
+  }, { workers });
+  const r = t.run("wait", "r1", "--any", "--retry-rate-limit", "--max-retries", "1", "--backoff", "0s", "--timeout", "1s", "--interval", "1s");
+  assert.equal(r.code, 5, r.err + r.out);
+  const rows = facts(t);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].run_id, runId);
+  assert.equal(rows[0].type, "intervention");
+  assert.equal(rows[0].kind, "continue");
+  assert.equal(rows[0].actor, "auto");
+  assert.equal(rows[0].text_bytes, undefined);
+  assert.equal(rows[0].gate, undefined);
+});
+
+test("wait records a gate intervention once per gate and clears on send", () => {
+  const cases = [
+    {
+      name: "permission",
+      harness: "copilot",
+      status: "waiting",
+      capture: [
+        "Copilot needs information.",
+        "Do you want to allow this?",
+        "> Allow once",
+        "  Deny",
+        "enter to select",
+      ].join("\n"),
+    },
+    {
+      name: "plan",
+      harness: "claude-code",
+      status: "waiting",
+      capture: "Should I proceed with this plan?",
+    },
+    {
+      name: "approval",
+      harness: "claude-code",
+      status: "waiting",
+      capture: "Do you approve the push gate?",
+    },
+    {
+      name: "question",
+      harness: "claude-code",
+      status: "waiting",
+      capture: "Would you like option A or option B?",
+    },
+  ];
+  for (const c of cases) {
+    const runId = `6b1f0a00-000000000000004${cases.indexOf(c)}`;
+    const workers = { "proj:g1": { ...worker("g1", c.harness, "auto"), runId } };
+    const t = setup({ agents: [agent("g1", c.harness, c.status)], captures: { "proj:g1": c.capture } }, { workers });
+    const first = t.run("wait", "g1", "--any", "--timeout", "1s", "--interval", "1s");
+    assert.equal(first.code, 2, `${c.name}: ${first.out}`);
+    const second = t.run("wait", "g1", "--any", "--timeout", "1s", "--interval", "1s");
+    assert.equal(second.code, 2, `${c.name}: ${second.out}`);
+    const rows = facts(t);
+    assert.equal(rows.length, 1, `${c.name}: expected one gate row, got ${rows.length}`);
+    assert.equal(rows[0].kind, "gate");
+    assert.equal(rows[0].gate, c.name);
+    assert.equal(rows[0].actor, undefined);
+    assert.equal(rows[0].text_bytes, undefined);
+  }
+});
+
+test("wait without a runId writes no gate intervention row", () => {
+  const workers = { "proj:g2": worker("g2", "claude-code", "sonnet") };
+  const t = setup({
+    agents: [agent("g2", "claude-code", "waiting")],
+    captures: { "proj:g2": "Should I proceed with this plan?" },
+  }, { workers });
+  const r = t.run("wait", "g2", "--any", "--timeout", "1s", "--interval", "1s");
+  assert.equal(r.code, 2, r.out);
+  assert.equal(fs.existsSync(factsFile(t)), false);
+});
+
+test("send clears lastGateKey so a repeated gate after send is recorded again", () => {
+  const runId = "6b1f0a00-0000000000000050";
+  const workers = { "proj:g3": { ...worker("g3", "claude-code", "sonnet"), runId } };
+  const t = setup({
+    agents: [agent("g3", "claude-code", "waiting")],
+    captures: { "proj:g3": "Should I proceed with this plan?" },
+  }, { workers });
+  assert.equal(t.run("wait", "g3", "--any", "--timeout", "1s", "--interval", "1s").code, 2);
+  assert.equal(t.run("send", "g3", "yes", "--force").code, 2);
+  assert.equal(t.run("wait", "g3", "--any", "--timeout", "1s", "--interval", "1s").code, 2);
+  const gateRows = facts(t).filter((row) => row.kind === "gate");
+  assert.equal(gateRows.length, 2);
+  assert.deepEqual(gateRows.map((row) => row.gate), ["plan", "plan"]);
+});
