@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { ROOT } from "./config.mjs";
 import { ghCall, gitTry, isPersonalSlug, PERSONAL_OWNER } from "./git.mjs";
 
@@ -46,7 +47,7 @@ function explorerPrompt(context, { open, closed, wanted }) {
   const commits = gitTry(input.repo, ["log", `-${config.signal_items}`, "--format=%s"]) || "";
   const list = (issues) => issues.slice(0, config.signal_items).map((i) => `- ${i.title}`).join("\n") || "- none";
   return [
-    `Lens: technical. Repo: ${input.repo} (${slug}).`,
+    `Lens: technical. Repo: ${slug}, checked out in the current directory.`,
     `Objective: ${input.objective}`,
     "",
     "The approved backlog is empty. Explore this repo and propose the next improvements toward the objective, each small enough for one pull request.",
@@ -69,16 +70,23 @@ function explorerPrompt(context, { open, closed, wanted }) {
   ].join("\n");
 }
 
-/** stdout goes to a file, so a grandchild of a killed explorer can't hold the cycle open. */
+/**
+ * The explorer reads a clone of the committed files, so ignored local files can't end up in an issue.
+ * stdout goes to a file, so a grandchild of a killed explorer can't hold the cycle open.
+ */
 function runExplorer({ input, config, timeout }, prompt) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foreman-proposer-"));
   const outFile = path.join(dir, "out");
+  const checkout = path.join(dir, "repo");
   const fd = fs.openSync(outFile, "w");
   try {
+    if (gitTry(input.repo, ["clone", "--quiet", "--depth", "1", pathToFileURL(input.repo).href, checkout]) === null) {
+      throw new Error("could not clone the repo for the explorer");
+    }
     const { TMUX, TMUX_PANE, ...env } = process.env;
     const [command, ...args] = config.command.map((a) => a.replace("{root}", () => ROOT));
     const r = spawnSync(command, args, {
-      cwd: input.repo, env, input: prompt, encoding: "utf8", stdio: ["pipe", fd, "ignore"],
+      cwd: checkout, env, input: prompt, encoding: "utf8", stdio: ["pipe", fd, "ignore"],
       timeout: timeout * 1000, killSignal: "SIGKILL",
     });
     if (r.error?.code === "ETIMEDOUT") throw new Error(`explorer timed out after ${Math.floor(timeout)}s`);

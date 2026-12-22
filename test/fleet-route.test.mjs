@@ -3356,7 +3356,7 @@ test("foreman-cycle leaves the merge policy to the profile for a non-personal re
 
 const fakeExplorer = (log, fixture) => `#!/usr/bin/env node
 const fs = require("fs");
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), prompt: fs.readFileSync(0, "utf8"), cwd: process.cwd() }) + "\\n");
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), prompt: fs.readFileSync(0, "utf8"), cwd: process.cwd(), files: fs.readdirSync(".") }) + "\\n");
 const fx = JSON.parse(fs.readFileSync(${JSON.stringify(fixture)}, "utf8"));
 if (fx.sleepMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, fx.sleepMs);
 process.stdout.write(fx.output ?? "\`\`\`json\\n" + JSON.stringify({ proposals: fx.proposals }) + "\\n\`\`\`\\n");
@@ -3368,7 +3368,7 @@ const issue = (number, title, { state = "open", ageDays = 1, marked = false } = 
   number, title, state, createdAt: iso(-ageDays * 86400e3), body: marked ? "x\n<!-- foreman-proposal -->" : "x", author: { login: "KKogaa" },
 });
 
-function proposing({ proposals = [], explorer = {}, gh = {}, config = null, toktop, items = [], state = {} } = {}) {
+function proposing({ proposals = [], explorer = {}, gh = {}, config = null, toktop, items = [], state = {}, input = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-explorer-"));
   tempDirs.push(dir);
   const fixture = path.join(dir, "explorer.json");
@@ -3381,7 +3381,7 @@ function proposing({ proposals = [], explorer = {}, gh = {}, config = null, tokt
     m.foreman.proposer.command[0] = script;
     config?.(m);
   };
-  const r = foreman("idle", { items, gh, config: configure, input: { parked: [], policy_state: state }, ...(toktop ? { toktop } : {}) });
+  const r = foreman("idle", { items, gh, config: configure, input: { parked: [], policy_state: state, ...input }, ...(toktop ? { toktop } : {}) });
   assert.equal(r.code, 0, r.err);
   const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
   const ghCalls = () => lines(r.t.env.FAKE_GH_LOG).map((l) => l.args);
@@ -3399,7 +3399,8 @@ test("foreman-cycle files needs-decision stories from product-explorer when boar
   assert.equal(flag(run.args, "--tools"), "Read,Grep,Glob");
   assert.match(flag(run.args, "--append-system-prompt-file"), /\/\.rulesync\/subagents\/product-explorer\.md$/);
   assert.ok(flag(run.args, "--disallowedTools").includes("Bash"));
-  assert.equal(run.cwd, fs.realpathSync(r.repo));
+  assert.notEqual(run.cwd, fs.realpathSync(r.repo));
+  assert.ok(!fs.existsSync(run.cwd));
   assert.match(run.prompt, /Objective: keep improving proj/);
   assert.match(run.prompt, /At most 3 proposals/);
   const [first] = r.created();
@@ -3410,6 +3411,19 @@ test("foreman-cycle files needs-decision stories from product-explorer when boar
   assert.ok(r.ghCalls().some((a) => a[0] === "project" && a[1] === "item-add"));
   assert.ok(r.ghCalls().some((a) => a[0] === "project" && a[1] === "item-edit" && a.includes("OPT_TODO")));
   assert.ok(r.answer.policy_state.proposer.last_run_at);
+});
+
+test("the explorer sees only committed files of the repo", () => {
+  const origin = "https://github.com/KKogaa/proj.git";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-checkout-"));
+  tempDirs.push(dir);
+  const repo = repoAt(path.join(dir, "repo"), { origin });
+  fs.writeFileSync(path.join(repo, "tracked.md"), "x");
+  git(repo, "add", "tracked.md");
+  git(repo, "commit", "-q", "-m", "add tracked");
+  fs.writeFileSync(path.join(repo, "secret.local"), "x");
+  const r = proposing({ input: { repo } });
+  assert.deepEqual(r.explorerCalls()[0].files.sort(), [".git", "tracked.md"]);
 });
 
 test("a filed proposal is not dispatched until needs-decision is removed", () => {
