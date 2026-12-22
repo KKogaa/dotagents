@@ -951,7 +951,6 @@ function printOrchestratorOverhead(overhead) {
   console.log(`orchestrator overhead: ${tokensText}, ${costText}${pctText}`);
 }
 
-/** One summarized row per run, with `success` as `runs --by` counts it (null when excluded). */
 export function loadRuns() {
   return [...buildBuckets(readAllRunData()).values()].map(summarizeRun)
     .map((r) => (isExcludedFromSuccess(r) ? { ...r, success: null } : r));
