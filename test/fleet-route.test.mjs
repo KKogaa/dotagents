@@ -4083,8 +4083,12 @@ test("cleanup appends outcome rows with PR fields, run_id in log output, and ski
   assert.ok(!fs.readFileSync(factsFile(t), "utf8").includes(SECRET));
 
   const rows = facts(t);
-  assert.equal(rows.length, 3, "legacy worker without runId writes no row");
-  const byRun = Object.fromEntries(rows.map((r) => [r.run_id, r]));
+  const outcomeRows = rows.filter((r) => r.type === "outcome");
+  const costRows = rows.filter((r) => r.type === "cost");
+  assert.equal(outcomeRows.length, 3, "legacy worker without runId writes no row");
+  assert.equal(costRows.length, 3, "each outcome gets a cost row");
+  assert.ok(costRows.every((r) => r.entries === null && r.scope === undefined && r.missing?.[0] === "cost"));
+  const byRun = Object.fromEntries(outcomeRows.map((r) => [r.run_id, r]));
 
   const m = byRun["6b1f0a00-0000000000000001"];
   assert.equal(m.type, "outcome");
@@ -4213,7 +4217,7 @@ test("cleanup --self writes an outcome row before scheduling removal", () => {
     }]);
   const r = t.runIn(repos.merged.w.path, "cleanup", "--self", "--json");
   assert.equal(r.code, 0, r.out + r.err);
-  const [row] = facts(t);
+  const [row] = facts(t).filter((r) => r.type === "outcome");
   assert.equal(row.type, "outcome");
   assert.equal(row.run_id, "6b1f0a00-0000000000000099");
   assert.equal(row.stop_reason, "merged");
@@ -4361,4 +4365,217 @@ test("cleanup assigns coded stop reasons for handoff, report-saved, quota, dead-
   assert.equal(byRun[wWorked.w.runId].stop_reason, "abandoned");
   assert.equal(byRun[wDeadFb.w.runId].stop_reason, "dead-spawn");
   assert.equal(byRun[wOpen.w.runId].stop_reason, "unknown");
+});
+
+function installFakeCostToktop(t, scriptBody) {
+  const binDir = path.join(t.dir, "cost-toktop-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const binPath = path.join(binDir, "toktop");
+  fs.writeFileSync(binPath, `#!/usr/bin/env node\n${scriptBody}\n`, { mode: 0o755 });
+  t.env.FLEET_ROUTE_TOKTOP = binPath;
+  return binPath;
+}
+
+const FAKE_COST_SCRIPT = `
+const fs = require("fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_TOKTOP_LOG, JSON.stringify(args) + "\\n");
+const cfg = JSON.parse(fs.readFileSync(process.env.FAKE_TOKTOP_COST_CFG, "utf8"));
+if (args[0] === "cost" && args[1] === "--help") {
+  if (cfg.failHelp) process.exit(1);
+  process.stdout.write(cfg.range ? "Usage: toktop cost --since <ts> --until <ts> --window <w>\\n" : "Usage: toktop cost --window <w>\\n");
+  process.exit(0);
+}
+if (args[0] === "cost") {
+  if (cfg.failCost) process.exit(2);
+  if (cfg.rawStdout !== undefined) {
+    process.stdout.write(cfg.rawStdout);
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify({ schema_version: 1, entries: cfg.entries || [] }));
+  process.exit(0);
+}
+process.exit(1);
+`;
+
+test("cleanup records cost row with --window all and separate subagent entries when toktop lacks --since/--until", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  installFakeCostToktop(t, FAKE_COST_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-cost.json");
+  t.env.FAKE_TOKTOP_COST_CFG = cfgPath;
+  const spawnedAt = "2026-01-15T10:00:00Z";
+  const merged = workerRepo(t, "w-cost-wt", "feat/18-wt", { runId: "6b1f0a00-0000000000000101", spawnedAt });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-cost-wt": merged.w } }));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [{
+      number: 18, state: "MERGED", headRefName: "feat/18-wt", headRefOid: merged.headOid,
+      createdAt: "2026-01-15T10:10:00Z", mergedAt: "2026-01-15T10:30:00Z", closedAt: "2026-01-15T10:30:00Z",
+      reviewDecision: "APPROVED", mergeCommit: { oid: "c18" }, statusCheckRollup: [], commits: [{ oid: "1" }], files: [],
+    }],
+  }));
+  fs.writeFileSync(cfgPath, JSON.stringify({
+    range: false,
+    entries: [
+      {
+        cwd: merged.w.path, harness: "claude-code", model: "sonnet", subagent: null,
+        input: 1200, output: 5300, cache_read: 238000, cache_write: 82000, cost_usd: 0.28, sessions: 1,
+        first_at: "2026-01-15T10:01:00Z", last_at: "2026-01-15T10:25:00Z",
+      },
+      {
+        cwd: merged.w.path, harness: "claude-code", model: "haiku", subagent: "research",
+        input: 400, output: 900, cache_read: 12000, cache_write: 0, cost_usd: 0.03, sessions: 2,
+      },
+    ],
+  }));
+
+  const r = t.run("cleanup", "--kill");
+  assert.equal(r.code, 0, r.err);
+  const calls = fs.readFileSync(t.env.FAKE_TOKTOP_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(calls[0], ["cost", "--help"]);
+  assert.deepEqual(calls[1], ["cost", "--cwd", merged.w.path, "--json", "--offline", "--window", "all"]);
+
+  const costRow = facts(t).find((row) => row.type === "cost" && row.run_id === merged.w.runId);
+  assert.equal(costRow.scope, "worktree");
+  assert.equal(costRow.missing, undefined);
+  assert.deepEqual(costRow.entries, [
+    {
+      harness: "claude-code", model: "sonnet", subagent: null,
+      input: 1200, output: 5300, cache_read: 238000, cache_write: 82000, cost_usd: 0.28, sessions: 1,
+    },
+    {
+      harness: "claude-code", model: "haiku", subagent: "research",
+      input: 400, output: 900, cache_read: 12000, cache_write: 0, cost_usd: 0.03, sessions: 2,
+    },
+  ]);
+});
+
+test("cleanup records cost row with --since/--until and scope run when supported, including removed worktrees", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  installFakeCostToktop(t, FAKE_COST_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-cost.json");
+  t.env.FAKE_TOKTOP_COST_CFG = cfgPath;
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const gonePath = path.join(t.dir, "already-removed-worktree");
+  const gone = worker("w-gone-cost", "agy", "gemini-helium-medium", {
+    repo, path: gonePath, branch: "feat/18-gone",
+    runId: "6b1f0a00-0000000000000102", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-gone-cost": gone } }));
+  fs.writeFileSync(cfgPath, JSON.stringify({
+    range: true,
+    entries: [{
+      harness: "agy", model: "gemini-helium-medium", subagent: null,
+      input: 500, output: 200, cache_read: 1000, cache_write: 0, cost_usd: 0.05, sessions: 1,
+    }],
+  }));
+
+  const r = t.run("cleanup", "--kill");
+  assert.equal(r.code, 0, r.err);
+  const calls = fs.readFileSync(t.env.FAKE_TOKTOP_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(calls[0], ["cost", "--help"]);
+  assert.equal(calls[1][0], "cost");
+  assert.deepEqual(calls[1].slice(1, 6), ["--cwd", gonePath, "--json", "--offline", "--since"]);
+  assert.equal(calls[1][6], "2026-01-15T10:00:00Z");
+  assert.equal(calls[1][7], "--until");
+  assert.match(calls[1][8], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+
+  const costRow = facts(t).find((row) => row.type === "cost" && row.run_id === gone.runId);
+  assert.equal(costRow.scope, "run");
+  assert.equal(costRow.entries.length, 1);
+  assert.equal(costRow.entries[0].harness, "agy");
+  assert.deepEqual(Object.keys(t.state().workers), []);
+});
+
+test("cleanup records missing cost without blocking when toktop is absent, fails, or returns invalid JSON, and preserves prior entries on refresh", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const makeGone = (name, runId) => worker(name, "copilot", "auto", {
+    repo, path: path.join(t.dir, `missing-${name}`), branch: `feat/${name}`,
+    runId, spawnedAt: "2026-01-15T10:00:00Z",
+  });
+
+  t.env.FLEET_ROUTE_TOKTOP = path.join(t.dir, "does-not-exist", "toktop");
+  const wMissing = makeGone("w-miss", "6b1f0a00-0000000000000103");
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-miss": wMissing } }));
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const missRow = facts(t).find((row) => row.type === "cost" && row.run_id === wMissing.runId);
+  assert.deepEqual(missRow.missing, ["cost"]);
+  assert.equal(missRow.entries, null);
+  assert.equal(missRow.scope, undefined);
+
+  installFakeCostToktop(t, FAKE_COST_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-cost.json");
+  t.env.FAKE_TOKTOP_COST_CFG = cfgPath;
+  const wFail = makeGone("w-fail", "6b1f0a00-0000000000000104");
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-fail": wFail } }));
+  fs.writeFileSync(cfgPath, JSON.stringify({ range: false, failCost: true }));
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  assert.deepEqual(facts(t).find((row) => row.type === "cost" && row.run_id === wFail.runId).missing, ["cost"]);
+
+  const wBadJson = makeGone("w-bad", "6b1f0a00-0000000000000105");
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-bad": wBadJson } }));
+  fs.writeFileSync(cfgPath, JSON.stringify({ range: false, rawStdout: "not json" }));
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  assert.deepEqual(facts(t).find((row) => row.type === "cost" && row.run_id === wBadJson.runId).missing, ["cost"]);
+
+  const wRefresh = makeGone("w-ref", "6b1f0a00-0000000000000106");
+  fs.appendFileSync(factsFile(t), [
+    JSON.stringify({ schema_version: 1, run_id: wRefresh.runId, at: "2026-01-15T10:00:00Z", type: "start", repo, branch: wRefresh.branch, worktree_path: wRefresh.path, harness: "copilot", model: "auto" }),
+    JSON.stringify({ schema_version: 1, run_id: wRefresh.runId, at: "2026-01-15T10:30:00Z", type: "outcome", stop_reason: "unknown", pr: 30, pr_state: "open", ended_at: "2026-01-15T10:30:00Z" }),
+    JSON.stringify({ schema_version: 1, run_id: wRefresh.runId, at: "2026-01-15T10:30:00Z", type: "cost", scope: "worktree", entries: [{ harness: "copilot", model: "auto", subagent: null, input: 10, output: 20, cache_read: 0, cache_write: 0, cost_usd: 0.01, sessions: 1 }] }),
+    "",
+  ].join("\n"));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [{
+      number: 30, state: "MERGED", headRefName: wRefresh.branch, headRefOid: "r30",
+      createdAt: "2026-01-15T10:05:00Z", mergedAt: "2026-01-15T11:00:00Z", closedAt: "2026-01-15T11:00:00Z",
+      reviewDecision: null, mergeCommit: { oid: "m30" }, statusCheckRollup: [], commits: [], files: [],
+    }],
+  }));
+  t.env.FLEET_ROUTE_TOKTOP = "off";
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const refreshCosts = facts(t).filter((row) => row.type === "cost" && row.run_id === wRefresh.runId);
+  assert.equal(refreshCosts.length, 1, "refresh must not append missing cost over existing entries");
+  assert.equal(refreshCosts[0].entries.length, 1);
+});
+
+test("cleanup truncates oversized cost rows keeping highest cost_usd first and null last within 4096 bytes", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  installFakeCostToktop(t, FAKE_COST_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-cost.json");
+  t.env.FAKE_TOKTOP_COST_CFG = cfgPath;
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const wBig = worker("w-big-cost", "claude-code", "sonnet", {
+    repo, path: path.join(t.dir, "missing-big"), branch: "feat/18-big",
+    runId: "6b1f0a00-0000000000000107", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-big-cost": wBig } }));
+  const entries = [
+    { harness: "claude-code", model: "null-cost", subagent: null, input: 1, output: 1, cache_read: 0, cache_write: 0, cost_usd: null, sessions: 1 },
+    ...Array.from({ length: 40 }, (_, i) => ({
+      harness: "claude-code", model: `model-${String(i).padStart(2, "0")}-${"x".repeat(20)}`, subagent: null,
+      input: i, output: i * 2, cache_read: 0, cache_write: 0, cost_usd: i * 0.01, sessions: 1,
+    })),
+  ];
+  fs.writeFileSync(cfgPath, JSON.stringify({ range: false, entries }));
+
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const line = fs.readFileSync(factsFile(t), "utf8").split("\n").find((l) => l.includes('"type":"cost"'));
+  assert.ok(Buffer.byteLength(`${line}\n`) <= 4096);
+  const costRow = JSON.parse(line);
+  assert.equal(costRow.truncated, true);
+  assert.equal(costRow.entries[0].cost_usd, 0.39);
+  assert.ok(costRow.entries.every((e) => e.cost_usd !== null));
 });

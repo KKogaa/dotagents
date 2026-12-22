@@ -5,7 +5,7 @@ import { STATE } from "./state.mjs";
 
 const FACTS = path.join(path.dirname(STATE), "run-facts.jsonl");
 const RUN_EVENTS = path.join(path.dirname(path.dirname(STATE)), "workmux", "run-events.jsonl");
-const MAX_ROW_BYTES = 4096;
+export const MAX_ROW_BYTES = 4096;
 
 export function tryAppendFact(type, runId, fields) {
   const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");

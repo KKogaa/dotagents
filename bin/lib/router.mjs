@@ -328,6 +328,70 @@ export function toktopQuota(now = Date.now()) {
   return (quotaCache = { ok: true, why: null, rows, disabled });
 }
 
+const COST_TIMEOUT_MS = 10e3;
+const costRangeCache = new Map();
+
+function toktopBin() {
+  const setting = process.env.FLEET_ROUTE_TOKTOP || "";
+  if (setting === "off") return null;
+  return setting && setting !== "offline" ? setting : "toktop";
+}
+
+function toktopSupportsRange(bin, deadline) {
+  if (costRangeCache.has(bin)) return costRangeCache.get(bin);
+  const timeout = deadline - Date.now();
+  if (timeout <= 0) return null;
+  const r = spawnSync(bin, ["cost", "--help"], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status !== 0) return null;
+  const help = `${r.stdout || ""}${r.stderr || ""}`;
+  const supported = /--since\b/.test(help) && /--until\b/.test(help);
+  costRangeCache.set(bin, supported);
+  return supported;
+}
+
+function normalizeCostEntry(e) {
+  return {
+    harness: String(e?.harness ?? ""),
+    model: String(e?.model ?? ""),
+    subagent: e?.subagent === null || e?.subagent === undefined ? null : String(e.subagent),
+    input: Number.isFinite(e?.input) ? Math.trunc(e.input) : 0,
+    output: Number.isFinite(e?.output) ? Math.trunc(e.output) : 0,
+    cache_read: Number.isFinite(e?.cache_read) ? Math.trunc(e.cache_read) : 0,
+    cache_write: Number.isFinite(e?.cache_write) ? Math.trunc(e.cache_write) : 0,
+    cost_usd: typeof e?.cost_usd === "number" && Number.isFinite(e.cost_usd) ? e.cost_usd : null,
+    sessions: Number.isFinite(e?.sessions) ? Math.trunc(e.sessions) : 0,
+  };
+}
+
+export function toktopCost(worktree, { since = null, until = null } = {}) {
+  const missing = { entries: null, missing: ["cost"] };
+  const bin = toktopBin();
+  if (!bin || !worktree) return missing;
+  const deadline = Date.now() + COST_TIMEOUT_MS;
+  const supportsRange = toktopSupportsRange(bin, deadline);
+  if (supportsRange === null) return missing;
+  const timeout = deadline - Date.now();
+  if (timeout <= 0) return missing;
+  const useRange = supportsRange && Boolean(since && until);
+  const args = [
+    "cost", "--cwd", worktree, "--json", "--offline",
+    ...(useRange ? ["--since", since, "--until", until] : ["--window", "all"]),
+  ];
+  const r = spawnSync(bin, args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status !== 0) return missing;
+  let report;
+  try {
+    report = JSON.parse(r.stdout);
+  } catch {
+    return missing;
+  }
+  if (!Array.isArray(report?.entries)) return missing;
+  return {
+    scope: useRange ? "run" : "worktree",
+    entries: report.entries.map(normalizeCostEntry),
+  };
+}
+
 export const windowName = (w) => ({ five_hour: "5h", weekly: "weekly" })[w] || w;
 
 const quotaText = (q) => `toktop: ${windowName(q.window)} quota ${Math.round(q.used_pct)}% used${q.resets_at ? `, resets ${q.resets_at}` : ""}${q.cap_note ? ` (${q.cap_note})` : ""}`;
