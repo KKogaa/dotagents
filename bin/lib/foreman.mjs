@@ -509,11 +509,36 @@ function foremanParked(input, { gh, outcomes, dispatchedAt }) {
   return { unpark, errors, state: { attempt_log: log, unparked, spent_parks: spent } };
 }
 
+function reconcileBoard({ slug, gh, project }) {
+  const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "board"), "reconcile", "--json", "--repo", slug,
+    ...(project ? ["--project", project] : [])], { encoding: "utf8", env: gh.envFor(slug), timeout: FOREMAN.board_timeout_seconds * 1000 });
+  let data = null;
+  let parseErr = null;
+  try {
+    data = JSON.parse(r.stdout || "null");
+  } catch (err) {
+    parseErr = err;
+  }
+  if (data && Array.isArray(data.actions) && Array.isArray(data.failures)) {
+    const notes = [];
+    if (data.actions.length && data.summary) notes.push(data.summary);
+    for (const f of data.failures) notes.push(`reconcile failed #${f.number}: ${String(f.error || "").split("\n")[0]}`);
+    return notes;
+  }
+  if (r.error || r.status !== 0) {
+    const err = (r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n")[0];
+    return [`reconcile failed: ${err}`];
+  }
+  if (parseErr) return [`reconcile failed: invalid JSON (${parseErr.message})`];
+  return [];
+}
+
 export function foremanCycle(opts) {
   const input = readForemanInput();
   const slug = parseRepoSlug(gitTry(input.repo, ["remote", "get-url", "origin"])) ||
     die(`${input.repo} is not a git repo with a GitHub origin`);
   const gh = makeGhHelper();
+  const reconciled = reconcileBoard({ slug, gh, project: opts.project });
   const dispatchedAt = input.policy_state?.started || {};
   const prsOf = prLister(gh);
   const outcomes = foremanOutcomes(input, { repoSlug: slug, prsOf, dispatchedAt });
@@ -532,7 +557,8 @@ export function foremanCycle(opts) {
   }
   const hasAssignments = Object.keys(assignments).length > 0 || input.policy_state?.assignments !== undefined;
   const specFields = !quota.pause && quota.spec ? quota.spec : {};
-  const reasonParts = [decision.action === "dispatch" && quota.tag ? `${decision.reason} ${quota.tag}` : decision.reason, ...park.errors];
+  const reasonParts = [decision.action === "dispatch" && quota.tag ? `${decision.reason} ${quota.tag}` : decision.reason,
+    ...reconciled, ...park.errors];
   console.log(JSON.stringify({ v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: reasonParts.join("; "),
     ...(outcomes.length ? { outcomes } : {}), ...(park.unpark.length ? { unpark: park.unpark } : {}),
     policy_state: { ...input.policy_state, started, ...(hasAssignments ? { assignments } : {}), ...park.state,
