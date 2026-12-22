@@ -17,7 +17,7 @@ import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
 import {
-  poolOf, markActive, quotaFor, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost,
+  poolOf, markActive, quotaFor, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
 } from "./router.mjs";
 
 const asSnapshot = (a) => ({
@@ -1390,10 +1390,28 @@ function costFactFields(runId, cost) {
   return { scope: cost.scope, entries: kept, truncated: true };
 }
 
+const sessionSort = (a, b) => (Date.parse(b.last_at) || 0) - (Date.parse(a.last_at) || 0);
+
+function sessionsFactFields(runId, sessions) {
+  if (sessions.missing) return { entries: null, missing: sessions.missing };
+  const sorted = [...sessions.entries].sort(sessionSort);
+  const fits = (payload) => Buffer.byteLength(`${JSON.stringify({
+    schema_version: 1, run_id: runId, at: "0000-00-00T00:00:00Z", type: "sessions", ...payload,
+  })}\n`) <= MAX_ROW_BYTES;
+  const full = { entries: sorted };
+  if (fits(full)) return full;
+  const kept = [];
+  for (const entry of sorted) {
+    if (!fits({ entries: [...kept, entry], truncated: true })) break;
+    kept.push(entry);
+  }
+  return { entries: kept, truncated: true };
+}
+
 function recordOutcome(w, {
   pr, ghFailed, reason, agent, handoffs, now,
   finalText = null, reportSaved = false,
-  spawnedAt = w.spawnedAt, endedAt = null, target = targetOf(w), recordCost = true,
+  spawnedAt = w.spawnedAt, endedAt = null, target = targetOf(w), recordCost = true, recordSessions = true,
 }) {
   if (!w.runId) return false;
   const { fields, missing } = outcomeFromPr(pr, ghFailed, spawnedAt);
@@ -1405,6 +1423,14 @@ function recordOutcome(w, {
     const hasCostEntries = Array.isArray(prevCost?.entries);
     if (!(hasCostEntries && cost.missing)) {
       tryAppendFact("cost", w.runId, costFactFields(w.runId, cost));
+    }
+  }
+  if (recordSessions) {
+    const sessions = toktopSessions(w.path, { harness: w.harness || null, since: toRfc3339(spawnedAt), until: endTs });
+    const prevSessions = readLatestFacts("sessions").get(w.runId);
+    const hasSessionEntries = Array.isArray(prevSessions?.entries);
+    if (!(hasSessionEntries && sessions.missing)) {
+      tryAppendFact("sessions", w.runId, sessionsFactFields(w.runId, sessions));
     }
   }
   const quota = Boolean(w.harness && (hasQuotaMark(w.harness, w.model, lastMs) ||
@@ -1435,6 +1461,7 @@ function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }
   if (!outcomes.size) return;
   const starts = readLatestFacts("start");
   const costs = readLatestFacts("cost");
+  const sessionsByRun = readLatestFacts("sessions");
   for (const [runId, prev] of outcomes) {
     if (recordedRunIds.has(runId)) continue;
     const needsRefresh = prev.pr_state === "open" || (Array.isArray(prev.missing) && prev.missing.includes("pr"));
@@ -1448,12 +1475,18 @@ function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }
     const prevCost = costs.get(runId);
     const hasCostEntries = Array.isArray(prevCost?.entries);
     const cost = toktopCost(start.worktree_path ?? null, { since: toRfc3339(start.at), until: prev.ended_at ?? null });
+    const prevSessions = sessionsByRun.get(runId);
+    const hasSessionEntries = Array.isArray(prevSessions?.entries);
+    const sessions = toktopSessions(start.worktree_path ?? null, { harness: start.harness || null, since: toRfc3339(start.at), until: prev.ended_at ?? null });
     recordOutcome(
       { runId, path: start.worktree_path ?? null, harness: start.harness, model: start.model, repo: start.repo, branch: start.branch, spawnedAt: start.at },
-      { pr, ghFailed: false, reason: null, agent: null, handoffs, now, spawnedAt: start.at, endedAt: prev.ended_at ?? null, target: "", recordCost: false },
+      { pr, ghFailed: false, reason: null, agent: null, handoffs, now, spawnedAt: start.at, endedAt: prev.ended_at ?? null, target: "", recordCost: false, recordSessions: false },
     );
     if (!(hasCostEntries && cost.missing)) {
       tryAppendFact("cost", runId, costFactFields(runId, cost));
+    }
+    if (!(hasSessionEntries && sessions.missing)) {
+      tryAppendFact("sessions", runId, sessionsFactFields(runId, sessions));
     }
   }
 }

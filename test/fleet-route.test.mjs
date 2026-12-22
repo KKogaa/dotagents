@@ -4085,9 +4085,12 @@ test("cleanup appends outcome rows with PR fields, run_id in log output, and ski
   const rows = facts(t);
   const outcomeRows = rows.filter((r) => r.type === "outcome");
   const costRows = rows.filter((r) => r.type === "cost");
+  const sessionRows = rows.filter((r) => r.type === "sessions");
   assert.equal(outcomeRows.length, 3, "legacy worker without runId writes no row");
   assert.equal(costRows.length, 3, "each outcome gets a cost row");
+  assert.equal(sessionRows.length, 3, "each outcome gets a sessions row");
   assert.ok(costRows.every((r) => r.entries === null && r.scope === undefined && r.missing?.[0] === "cost"));
+  assert.ok(sessionRows.every((r) => r.entries === null && r.missing?.[0] === "sessions"));
   const byRun = Object.fromEntries(outcomeRows.map((r) => [r.run_id, r]));
 
   const m = byRun["6b1f0a00-0000000000000001"];
@@ -5082,4 +5085,261 @@ test("fleet-route runs --by config groups by commit and workmux version in time 
     ["bbbbbbb (0.1.100)", 1],
     ["bbbbbbb (0.1.200)", 2],
   ]);
+});
+
+const FAKE_SESSIONS_SCRIPT = `
+const fs = require("fs");
+const args = process.argv.slice(2);
+if (process.env.FAKE_TOKTOP_LOG) fs.appendFileSync(process.env.FAKE_TOKTOP_LOG, JSON.stringify(args) + "\\n");
+const cfg = JSON.parse(fs.readFileSync(process.env.FAKE_TOKTOP_SESSIONS_CFG, "utf8"));
+if (args[0] === "cost" && args[1] === "--help") {
+  process.stdout.write("Usage: toktop cost --window <w>\\n");
+  process.exit(0);
+}
+if (args[0] === "cost") {
+  process.stdout.write(JSON.stringify({ schema_version: 1, entries: [] }));
+  process.exit(0);
+}
+if (args[0] === "sessions" && args[1] === "--help") {
+  if (cfg.failHelp) process.exit(1);
+  process.stdout.write(cfg.cwd ? "Usage: toktop sessions --cwd <PATH> --json\\n" : "Usage: toktop sessions --project <PROJECT>\\n");
+  process.exit(0);
+}
+if (args[0] === "sessions") {
+  if (cfg.failSessions) process.exit(2);
+  if (cfg.rawStdout !== undefined) {
+    process.stdout.write(cfg.rawStdout);
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify({ schema_version: 1, entries: cfg.entries || [] }));
+  process.exit(0);
+}
+process.exit(1);
+`;
+
+test("cleanup records sessions row with missing when toktop lacks --cwd or fails, without blocking cleanup", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  installFakeCostToktop(t, FAKE_SESSIONS_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-sessions.json");
+  t.env.FAKE_TOKTOP_SESSIONS_CFG = cfgPath;
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+
+  const wNoCwd = worker("w-sess-nocwd", "claude-code", "sonnet", {
+    repo, path: path.join(t.dir, "missing-nocwd"), branch: "feat/24-nocwd",
+    runId: "6b1f0a00-0000000000000201", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-sess-nocwd": wNoCwd } }));
+  fs.writeFileSync(cfgPath, JSON.stringify({ cwd: false, entries: [] }));
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const noCwdRow = facts(t).find((row) => row.type === "sessions" && row.run_id === wNoCwd.runId);
+  assert.equal(noCwdRow.entries, null);
+  assert.deepEqual(noCwdRow.missing, ["sessions"]);
+
+  const wFail = worker("w-sess-fail", "claude-code", "sonnet", {
+    repo, path: path.join(t.dir, "missing-fail"), branch: "feat/24-fail",
+    runId: "6b1f0a00-0000000000000202", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  const binFail = path.join(t.dir, "toktop-fail-bin", "toktop");
+  fs.mkdirSync(path.dirname(binFail), { recursive: true });
+  fs.writeFileSync(binFail, `#!/usr/bin/env node\n${FAKE_SESSIONS_SCRIPT}\n`, { mode: 0o755 });
+  t.env.FLEET_ROUTE_TOKTOP = binFail;
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-sess-fail": wFail } }));
+  fs.writeFileSync(cfgPath, JSON.stringify({ cwd: true, failSessions: true }));
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const failRow = facts(t).find((row) => row.type === "sessions" && row.run_id === wFail.runId);
+  assert.equal(failRow.entries, null);
+  assert.deepEqual(failRow.missing, ["sessions"]);
+
+  const wBadJson = worker("w-sess-bad", "claude-code", "sonnet", {
+    repo, path: path.join(t.dir, "missing-bad"), branch: "feat/24-bad",
+    runId: "6b1f0a00-0000000000000203", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-sess-bad": wBadJson } }));
+  fs.writeFileSync(cfgPath, JSON.stringify({ cwd: true, rawStdout: "not-json" }));
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const badRow = facts(t).find((row) => row.type === "sessions" && row.run_id === wBadJson.runId);
+  assert.equal(badRow.entries, null);
+  assert.deepEqual(badRow.missing, ["sessions"]);
+});
+
+test("cleanup filters sessions by harness and time range and strips extra fields", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  installFakeCostToktop(t, FAKE_SESSIONS_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-sessions.json");
+  t.env.FAKE_TOKTOP_SESSIONS_CFG = cfgPath;
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const wt = path.join(t.dir, "missing-handoff");
+
+  const parent = worker("w-sess-p", "claude-code", "sonnet", {
+    repo, path: wt, branch: "feat/24-chain",
+    runId: "6b1f0a00-0000000000000210", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  const child = worker("w-sess-c", "agy", "gemini-helium-high", {
+    repo, path: wt, branch: "feat/24-chain",
+    runId: "6b1f0a00-0000000000000211", spawnedAt: "2026-01-15T10:30:00Z",
+  });
+
+  const sessions = [
+    {
+      harness: "claude-code",
+      session_id: "sess-parent",
+      transcript_path: "/tmp/claude-parent.jsonl",
+      first_at: "2026-01-15T10:05:00Z",
+      last_at: "2026-01-15T10:25:00Z",
+      prompt_text: `LEAK ${SECRET}`,
+      content: "must not be recorded",
+    },
+    {
+      harness: "claude-code",
+      session_id: "sess-before",
+      transcript_path: "/tmp/claude-before.jsonl",
+      first_at: "2026-01-15T08:00:00Z",
+      last_at: "2026-01-15T09:00:00Z",
+    },
+    {
+      harness: "agy",
+      session_id: "sess-child",
+      transcript_path: "/tmp/agy-child",
+      first_at: "2026-01-15T10:31:00Z",
+      last_at: "2026-01-15T10:50:00Z",
+    },
+    {
+      harness: "opencode",
+      session_id: "sess-other",
+      transcript_path: null,
+      first_at: "2026-01-15T10:35:00Z",
+      last_at: "2026-01-15T10:40:00Z",
+    },
+  ];
+  fs.writeFileSync(cfgPath, JSON.stringify({ cwd: true, entries: sessions }));
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-sess-p": parent, "proj:w-sess-c": child } }));
+
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const raw = fs.readFileSync(factsFile(t), "utf8");
+  assert.ok(!raw.includes(SECRET));
+  assert.ok(!raw.includes("must not be recorded"));
+  assert.ok(!raw.includes("prompt_text"));
+
+  const rows = facts(t).filter((r) => r.type === "sessions");
+  const parentRow = rows.find((r) => r.run_id === parent.runId);
+  const childRow = rows.find((r) => r.run_id === child.runId);
+  assert.deepEqual(parentRow.entries.map((e) => e.session_id), ["sess-parent"]);
+  assert.deepEqual(childRow.entries.map((e) => e.session_id), ["sess-child"]);
+  assert.deepEqual(Object.keys(parentRow.entries[0]).sort(), ["first_at", "harness", "last_at", "session_id", "transcript_path"]);
+});
+
+test("cleanup truncates oversized sessions rows keeping latest last_at first within 4096 bytes", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  installFakeCostToktop(t, FAKE_SESSIONS_SCRIPT);
+  const cfgPath = path.join(t.dir, "toktop-sessions.json");
+  t.env.FAKE_TOKTOP_SESSIONS_CFG = cfgPath;
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const wBig = worker("w-big-sess", "claude-code", "sonnet", {
+    repo, path: path.join(t.dir, "missing-big-sess"), branch: "feat/24-big",
+    runId: "6b1f0a00-0000000000000220", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-big-sess": wBig } }));
+  const entries = Array.from({ length: 40 }, (_, i) => ({
+    harness: "claude-code",
+    session_id: `sess-${String(i).padStart(2, "0")}`,
+    transcript_path: `/tmp/${"a".repeat(60)}/sess-${String(i).padStart(2, "0")}.jsonl`,
+    first_at: "2026-01-15T10:00:00Z",
+    last_at: `2026-01-15T10:${String(i).padStart(2, "0")}:00Z`,
+  }));
+  fs.writeFileSync(cfgPath, JSON.stringify({ cwd: true, entries }));
+
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const line = fs.readFileSync(factsFile(t), "utf8").split("\n").find((l) => l.includes('"type":"sessions"'));
+  assert.ok(Buffer.byteLength(`${line}\n`) <= 4096);
+  const sessRow = JSON.parse(line);
+  assert.equal(sessRow.truncated, true);
+  assert.equal(sessRow.entries[0].session_id, "sess-39");
+});
+
+test("refresh does not overwrite existing sessions entries with missing", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const wRefresh = worker("w-sess-refresh", "claude-code", "sonnet", {
+    repo, path: path.join(t.dir, "missing-sess-refresh"), branch: "feat/24-refresh",
+    runId: "6b1f0a00-0000000000000230", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.mkdirSync(path.dirname(factsFile(t)), { recursive: true });
+  fs.writeFileSync(factsFile(t), [
+    JSON.stringify({
+      schema_version: 1, run_id: wRefresh.runId, at: "2026-01-15T10:00:00Z", type: "start",
+      repo, branch: wRefresh.branch, harness: "claude-code", worktree_path: wRefresh.path,
+    }),
+    JSON.stringify({
+      schema_version: 1, run_id: wRefresh.runId, at: "2026-01-15T10:30:00Z", type: "sessions",
+      entries: [{
+        harness: "claude-code", session_id: "sess-keep", transcript_path: "/tmp/keep.jsonl",
+        first_at: "2026-01-15T10:05:00Z", last_at: "2026-01-15T10:25:00Z",
+      }],
+    }),
+    JSON.stringify({
+      schema_version: 1, run_id: wRefresh.runId, at: "2026-01-15T10:30:00Z", type: "outcome",
+      stop_reason: "unknown", pr: 31, pr_state: "open", ended_at: "2026-01-15T10:30:00Z",
+    }),
+  ].join("\n") + "\n");
+  fs.writeFileSync(path.join(t.dir, "gh.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [{
+      number: 31, state: "MERGED", headRefName: wRefresh.branch, headRefOid: "r31",
+      createdAt: "2026-01-15T10:05:00Z", mergedAt: "2026-01-15T11:00:00Z", closedAt: "2026-01-15T11:00:00Z",
+      reviewDecision: null, mergeCommit: { oid: "m31" }, statusCheckRollup: [], commits: [], files: [],
+    }],
+  }));
+  t.env.FLEET_ROUTE_TOKTOP = "off";
+  assert.equal(t.run("cleanup", "--kill").code, 0);
+  const refreshSessions = facts(t).filter((row) => row.type === "sessions" && row.run_id === wRefresh.runId);
+  assert.equal(refreshSessions.length, 1, "refresh must not append missing sessions over existing entries");
+  assert.equal(refreshSessions[0].entries[0].session_id, "sess-keep");
+});
+
+test("fleet-route runs --run <id> prints transcript paths and marks deleted files", () => {
+  const t = setup();
+  const runId = "6b1f0a00-0000000000000240";
+  const presentPath = path.join(t.dir, "present.jsonl");
+  const deletedPath = path.join(t.dir, "deleted.jsonl");
+  fs.writeFileSync(presentPath, "{}\n");
+  fs.mkdirSync(path.dirname(factsFile(t)), { recursive: true });
+  fs.writeFileSync(factsFile(t), [
+    JSON.stringify({
+      schema_version: 1, run_id: runId, at: "2026-01-15T11:00:00Z", type: "sessions",
+      entries: [
+        {
+          harness: "claude-code", session_id: "sess-live", transcript_path: presentPath,
+          first_at: "2026-01-15T10:00:00Z", last_at: "2026-01-15T10:30:00Z",
+        },
+        {
+          harness: "claude-code", session_id: "sess-gone", transcript_path: deletedPath,
+          first_at: "2026-01-15T10:31:00Z", last_at: "2026-01-15T10:59:00Z",
+        },
+        {
+          harness: "opencode", session_id: "sess-null", transcript_path: null,
+          first_at: "2026-01-15T10:40:00Z", last_at: "2026-01-15T10:45:00Z",
+        },
+      ],
+    }),
+  ].join("\n") + "\n");
+
+  const r = t.run("runs", "--run", runId);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /Transcripts:/);
+  assert.ok(r.out.includes(presentPath));
+  assert.ok(!r.out.includes(`${presentPath} (missing)`));
+  assert.ok(r.out.includes(`${deletedPath} (missing)`));
+  assert.match(r.out, /sess-null\s+\(none\)/);
+
+  const missingRun = t.run("runs", "--run", "6b1f0a00-0000000000000999");
+  assert.equal(missingRun.code, 0);
+  assert.match(missingRun.out, /No rows found for run 6b1f0a00-0000000000000999/);
 });
