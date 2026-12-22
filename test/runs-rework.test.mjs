@@ -142,5 +142,5 @@ test("runs --by shows rework rate in its own column without lowering success", (
   assert.equal(group.success_rate, 1);
   assert.equal(group.rework_rate, 0.5);
   assert.equal(group.rework_checked, 2);
-  assert.match(t.run("--by", "model", "--min-n", "1").stdout, /WAIT%\s+REWORK\n.*100%.*50%/);
+  assert.match(t.run("--by", "model", "--min-n", "1").stdout, /WAIT%\s+REWORK\s+ROUNDS\/RUN\s+BLOCKERS\/RUN\n.*100%.*50%/);
 });

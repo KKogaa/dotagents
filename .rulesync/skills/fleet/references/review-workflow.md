@@ -355,12 +355,23 @@ already starts with that marker, update it instead of adding another
    {
      "commit_id": "<head sha>",
      "event": "COMMENT",
-     "body": "<the report from ## Verdict on, then a last line: <sub>reviewed by the dotagents reviewer</sub>>",
+     "body": "<the report from ## Verdict on, then the machine-readable line, then a last line: <sub>reviewed by the dotagents reviewer</sub>>",
      "comments": [
        {"path": "<path>", "line": <last line>, "side": "RIGHT", "start_line": <first line>, "start_side": "RIGHT", "body": "<the finding with its suggestion block>"}
      ]
    }
    ```
+   The machine-readable line is a hidden HTML comment on its own line, outside any
+   code fence, exactly once, on every review and re-review:
+
+   `<!-- dotagents-review verdict=<ready|blockers|discussion> commit=<head sha> blocker=<n> important=<n> suggestion=<n> -->`
+
+   `verdict` is the one under `## Verdict` (`ready`: Ready to merge; `blockers`: Ready
+   once the blockers are fixed; `discussion`: Needs discussion). The counts are the
+   findings this review reports for the first time, per severity, including those under
+   `## Scope`, `## Control flow` and `## Notes for the PR`; never the ones listed under
+   `## Previous findings`. Write `0` for none.
+
    Leave out `start_line` and `start_side` for one-line anchors. Escape strings as
    JSON (`\n`, `\"`, `\\`). If the call fails, show the error and post nothing else.
 

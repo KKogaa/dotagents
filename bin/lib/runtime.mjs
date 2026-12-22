@@ -10,6 +10,7 @@ import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
 import { MAX_ROW_BYTES, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact } from "./facts.mjs";
+import { reviewRounds } from "./reviews.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -1453,6 +1454,7 @@ function recordOutcome(w, {
     ended_at: endTs,
     ...(missing.length ? { missing } : {}),
   });
+  for (const round of reviewRounds(pr)) tryAppendFact("review", w.runId, round);
   return true;
 }
 
