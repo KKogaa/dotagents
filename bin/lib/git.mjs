@@ -124,7 +124,7 @@ export function makeGhHelper() {
   };
   const json = (args, slug, opts = {}) => {
     const r = spawnSync("gh", args, {
-      encoding: "utf8", env: envFor(slug), timeout: 20000, stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8", env: envFor(slug), timeout: 20000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
     });
     try {
