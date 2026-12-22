@@ -3819,3 +3819,196 @@ test("foreman-cycle reserves in-flight quota per harness and migrates flat basel
   assert.equal(unknownItem.answer.action, "pause_until");
   assert.equal(unknownItem.answer.policy_state.quota.opencode.weekly.reserved_pct, 5);
 });
+
+test("cleanup appends outcome rows with PR fields, run_id in log output, and skips dry runs and workers without runId", () => {
+  const t = setup({ agents: [], list: [{ handle: "w-idle", is_open: true }] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  const spawnedAt = "2026-01-15T10:00:00Z";
+  const merged = workerRepo(t, "w-merged", "feat/1-m", { runId: "6b1f0a00-0000000000000001", spawnedAt });
+  const closed = workerRepo(t, "w-closed", "feat/2-c", { runId: "6b1f0a00-0000000000000002", spawnedAt });
+  git(closed.w.path, "update-ref", "refs/remotes/origin/feat/2-c", closed.headOid);
+  const idleOpencode = workerRepo(t, "w-idle", "feat/3-i", {
+    commits: 0, harness: "opencode", model: "zai-coding-plan/glm-5.4",
+    runId: "6b1f0a00-0000000000000003", spawnedAt: iso(-26 * 3600e3),
+  });
+  const legacy = workerRepo(t, "w-legacy", "feat/4-l", { spawnedAt });
+  const workers = Object.fromEntries([merged, closed, idleOpencode, legacy].map((x) => [`proj:${x.w.name}`, x.w]));
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({ marks: {}, workers }));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [
+      {
+        number: 11, state: "MERGED", headRefName: "feat/1-m", headRefOid: merged.headOid,
+        title: `secret-title-${SECRET}`,
+        createdAt: "2026-01-15T10:20:00Z", mergedAt: "2026-01-15T11:00:00Z", closedAt: "2026-01-15T11:00:00Z",
+        reviewDecision: "APPROVED", mergeCommit: { oid: "d8bc241" },
+        statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        commits: [{ oid: "a" }, { oid: "b" }],
+        files: [{ path: "a.js", additions: 10, deletions: 2 }, { path: "b.js", additions: 5, deletions: 1 }],
+      },
+      {
+        number: 12, state: "CLOSED", headRefName: "feat/2-c", headRefOid: closed.headOid,
+        createdAt: "2026-01-15T10:15:00Z", mergedAt: null, closedAt: "2026-01-15T10:45:00Z",
+        reviewDecision: "CHANGES_REQUESTED", mergeCommit: null,
+        statusCheckRollup: [{ status: "COMPLETED", conclusion: "FAILURE" }],
+        commits: [{ oid: "c" }],
+        files: [{ path: "c.js", additions: 3, deletions: 4 }],
+      },
+      {
+        number: 13, state: "MERGED", headRefName: "feat/4-l", headRefOid: legacy.headOid,
+        createdAt: "2026-01-15T10:10:00Z", mergedAt: "2026-01-15T10:50:00Z", closedAt: "2026-01-15T10:50:00Z",
+        reviewDecision: null, mergeCommit: { oid: "abc" }, statusCheckRollup: [], commits: [], files: [],
+      },
+    ],
+  }));
+
+  const dry = t.run("cleanup");
+  assert.equal(dry.code, 0, dry.err);
+  assert.equal(fs.existsSync(factsFile(t)), false, "dry run writes no outcome row");
+  assert.match(dry.out, /6b1f0a00-0000000000000001/);
+
+  const kill = t.run("cleanup", "--kill");
+  assert.equal(kill.code, 0, kill.err);
+  assert.match(kill.out, /\[run: 6b1f0a00-0000000000000001\]/);
+  assert.match(kill.out, /\[run: 6b1f0a00-0000000000000002\]/);
+  assert.match(kill.out, /\[run: 6b1f0a00-0000000000000003\]/);
+  assert.ok(!fs.readFileSync(factsFile(t), "utf8").includes(SECRET));
+
+  const rows = facts(t);
+  assert.equal(rows.length, 3, "legacy worker without runId writes no row");
+  const byRun = Object.fromEntries(rows.map((r) => [r.run_id, r]));
+
+  const m = byRun["6b1f0a00-0000000000000001"];
+  assert.equal(m.type, "outcome");
+  assert.equal(m.stop_reason, "merged");
+  assert.equal(m.pr, 11);
+  assert.equal(m.pr_state, "merged");
+  assert.equal(m.pr_created_at, "2026-01-15T10:20:00Z");
+  assert.equal(m.merged_at, "2026-01-15T11:00:00Z");
+  assert.equal(m.closed_at, "2026-01-15T11:00:00Z");
+  assert.equal(m.spawn_to_merge_seconds, 3600);
+  assert.equal(m.ci, "pass");
+  assert.equal(m.review_decision, "approved");
+  assert.equal(m.merge_commit, "d8bc241");
+  assert.equal(m.commits, 2);
+  assert.equal(m.changed_files, 2);
+  assert.equal(m.additions, 15);
+  assert.equal(m.deletions, 3);
+  assert.match(m.ended_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.equal(m.missing, undefined);
+
+  const c = byRun["6b1f0a00-0000000000000002"];
+  assert.equal(c.stop_reason, "closed");
+  assert.equal(c.pr, 12);
+  assert.equal(c.pr_state, "closed");
+  assert.equal(c.ci, "fail");
+  assert.equal(c.review_decision, "changes_requested");
+  assert.equal(c.commits, 1);
+  assert.equal(c.changed_files, 1);
+  assert.equal(c.additions, 3);
+  assert.equal(c.deletions, 4);
+
+  const i = byRun["6b1f0a00-0000000000000003"];
+  assert.equal(i.stop_reason, "abandoned");
+  assert.equal(i.pr, null);
+  assert.equal(i.missing, undefined);
+  assert.match(i.ended_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, "opencode worker gets ended_at");
+
+  assert.deepEqual(Object.keys(t.state().workers), []);
+});
+
+test("cleanup worktree-gone looks up PR by branch, records missing fields, handles gh failures, and refreshes open/missing outcomes later", () => {
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const gonePartial = worker("w-gone-partial", "copilot", "auto", {
+    repo, path: path.join(t.dir, "missing-1"), branch: "feat/10-gone",
+    runId: "6b1f0a00-0000000000000010", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  const goneFail = worker("w-gone-fail", "copilot", "auto", {
+    repo, path: path.join(t.dir, "missing-2"), branch: "feat/11-fail",
+    runId: "6b1f0a00-0000000000000011", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-gone-partial": gonePartial, "proj:w-gone-fail": goneFail } }));
+  fs.writeFileSync(factsFile(t), [
+    JSON.stringify({ schema_version: 1, run_id: gonePartial.runId, at: "2026-01-15T10:00:00Z", type: "start", repo, branch: gonePartial.branch, harness: "copilot", model: "auto" }),
+    JSON.stringify({ schema_version: 1, run_id: goneFail.runId, at: "2026-01-15T10:00:00Z", type: "start", repo, branch: goneFail.branch, harness: "copilot", model: "auto" }),
+    "",
+  ].join("\n"));
+
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [{ number: 20, state: "OPEN", headRefName: "feat/10-gone", headRefOid: "111" }],
+  }));
+  const r1 = t.run("cleanup", "--kill");
+  assert.equal(r1.code, 0, r1.err);
+  assert.deepEqual(Object.keys(t.state().workers), []);
+
+  const afterPartial = facts(t).filter((r) => r.type === "outcome" && r.run_id === gonePartial.runId).at(-1);
+  assert.equal(afterPartial.pr, 20);
+  assert.equal(afterPartial.pr_state, "open");
+  assert.equal(afterPartial.ci, null);
+  assert.ok(afterPartial.missing.includes("pr_created_at"));
+  assert.ok(afterPartial.missing.includes("ci"));
+  assert.ok(afterPartial.missing.includes("commits"));
+  assert.match(afterPartial.ended_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-gone-fail": goneFail } }));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({ tokens: { KKogaa: SECRET }, failPrList: true, prs: [] }));
+  const r2 = t.run("cleanup", "--kill");
+  assert.equal(r2.code, 0, r2.err);
+  const afterFail = facts(t).filter((r) => r.type === "outcome" && r.run_id === goneFail.runId).at(-1);
+  assert.equal(afterFail.pr, null);
+  assert.deepEqual(afterFail.missing, ["pr"]);
+
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [
+      {
+        number: 20, state: "MERGED", headRefName: "feat/10-gone", headRefOid: "111",
+        createdAt: "2026-01-15T10:10:00Z", mergedAt: "2026-01-15T11:30:00Z", closedAt: "2026-01-15T11:30:00Z",
+        reviewDecision: null, mergeCommit: { oid: "m20" }, statusCheckRollup: [], commits: [{ oid: "x" }], files: [{ path: "x.js", additions: 1, deletions: 0 }],
+      },
+      {
+        number: 21, state: "CLOSED", headRefName: "feat/11-fail", headRefOid: "222",
+        createdAt: "2026-01-15T10:10:00Z", mergedAt: null, closedAt: "2026-01-15T11:40:00Z",
+        reviewDecision: null, mergeCommit: null, statusCheckRollup: [{ status: "IN_PROGRESS", conclusion: null }], commits: [], files: [],
+      },
+    ],
+  }));
+  const r3 = t.run("cleanup", "--kill");
+  assert.equal(r3.code, 0, r3.err);
+
+  const refreshedMerged = facts(t).filter((r) => r.type === "outcome" && r.run_id === gonePartial.runId).at(-1);
+  assert.equal(refreshedMerged.pr_state, "merged");
+  assert.equal(refreshedMerged.stop_reason, "merged");
+  assert.equal(refreshedMerged.ci, "none");
+  assert.equal(refreshedMerged.spawn_to_merge_seconds, 5400);
+  assert.equal(refreshedMerged.ended_at, afterPartial.ended_at);
+
+  const refreshedClosed = facts(t).filter((r) => r.type === "outcome" && r.run_id === goneFail.runId).at(-1);
+  assert.equal(refreshedClosed.pr_state, "closed");
+  assert.equal(refreshedClosed.stop_reason, "closed");
+  assert.equal(refreshedClosed.ci, "pending");
+  assert.equal(refreshedClosed.ended_at, afterFail.ended_at);
+});
+
+test("cleanup --self writes an outcome row before scheduling removal", () => {
+  const { t, repos } = pruneSetup({ agents: [agent("merged", "agy", "working")], list: [] },
+    { merged: { runId: "6b1f0a00-0000000000000099", spawnedAt: "2026-01-15T10:00:00Z" } },
+    (r) => [{
+      number: 99, state: "MERGED", headRefName: "feat/merged", headRefOid: r.merged.headOid,
+      createdAt: "2026-01-15T10:05:00Z", mergedAt: "2026-01-15T10:30:00Z", closedAt: "2026-01-15T10:30:00Z",
+      reviewDecision: "APPROVED", mergeCommit: { oid: "f99" }, statusCheckRollup: [], commits: [{ oid: "1" }], files: [],
+    }]);
+  const r = t.runIn(repos.merged.w.path, "cleanup", "--self", "--json");
+  assert.equal(r.code, 0, r.out + r.err);
+  const [row] = facts(t);
+  assert.equal(row.type, "outcome");
+  assert.equal(row.run_id, "6b1f0a00-0000000000000099");
+  assert.equal(row.stop_reason, "merged");
+  assert.equal(row.pr, 99);
+  assert.equal(row.spawn_to_merge_seconds, 1800);
+});
