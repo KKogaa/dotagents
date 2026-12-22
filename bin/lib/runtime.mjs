@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  GATE, agyBackgroundTask, asksHuman, awaitsSubagent, classifyDialog, finalReport, interrupted, isRunningFooter, openAgyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+  GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, openAgyDialog, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
@@ -329,10 +329,13 @@ export function spawnCmd(target, branch, opts) {
 
 const handoffHint = (w) => `hand off with \`fleet-worker handoff ${targetOf(w)}\``;
 
-/** Under codemaxxing the orchestrator answers worker gates itself instead of relaying them. */
-function codemaxxingHint() {
-  return workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing"
-    ? "; codemaxxing: don't relay it, answer it with `fleet-worker send` unless it is a hard stop (see fleet worker-ops)"
+const isCodemaxxing = (w) =>
+  workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing" || w?.autonomy === "codemaxxing";
+
+/** Under codemaxxing the runtime auto-answers worker gates instead of relaying them. */
+function codemaxxingHint(w) {
+  return isCodemaxxing(w)
+    ? "; codemaxxing: auto-answered with the recommended option and logged to the ledger"
     : "";
 }
 
@@ -379,19 +382,104 @@ function windowOwned(w) {
   return `tell the human that ${targetOf(w)} (${w.harness}) is at a permission dialog, to answer in that worker's window (\`workmux dashboard\`); don't ask them its question yourself or offer to answer it, and fix the standing permissions instead (\`fleet-route permissions\`)`;
 }
 
-/** What the orchestrator needs to answer a Claude Code permission dialog, or point the human at it. */
+/** What the orchestrator needs to answer a permission dialog, or point the human at it. */
 function dialogResult(w, dialog) {
-  const { safe, reason } = classifyDialog(dialog, w.path);
+  const codemaxxing = isCodemaxxing(w);
+  const { safe, reason } = classifyDialog(dialog, w.path, { codemaxxing });
   const sel = targetOf(w);
   const who = dialog.agent ? `its ${dialog.agent} subagent` : "the worker";
   const deny = `\`fleet-worker deny ${sel}\``;
-  let next = `${windowOwned(w)} (dialog id ${dialog.id})`;
-  if (workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing") {
-    if (dialog.unreadable) next = `${reason}, so approve refuses: ask the human to open the worker's window, or ${deny}`;
-    else if (safe) next = `codemaxxing and ${reason}: run \`fleet-worker approve ${sel}\` (or ${deny})`;
-    else next = `relay it to the human (${reason}); if they approve: \`fleet-worker approve ${sel} --human ${dialog.id}\`, else ${deny}`;
-  }
+  const next = codemaxxing
+    ? `codemaxxing and ${reason}: auto-approving (or ${deny})`
+    : `${windowOwned(w)} (dialog id ${dialog.id})`;
   return { outcome: `permission dialog open, raised by ${who}: ${dialog.tool}: ${oneLine(dialog.detail, Infinity)} | next: ${next}`, code: 2 };
+}
+
+const AUTO_ANSWER_MAX_ATTEMPTS = 2;
+const AUTO_ANSWER_GATE_TEXT = "Proceed with your recommended option.";
+const AUTO_ANSWER_CONTINUE_TEXT = "Continue with the recommended option.";
+
+function dialogStepKeys(dialog, verb = "approve") {
+  if (!dialog.harness || dialog.harness === "claude-code") {
+    const key = verb === "approve" ? dialog.yes : dialog.no;
+    return { args: ["-l", String(key)], label: String(key) };
+  }
+  const target = dialog.harness === "agy"
+    ? (verb === "approve" ? dialog.yes : dialog.no)
+    : (verb === "approve" ? dialog.yesIndex : dialog.noIndex);
+  const cursor = dialog.harness === "agy" ? dialog.cursor : dialog.cursorIndex;
+  if (target === null || target === undefined) return { args: ["Enter"], label: "Enter" };
+  const delta = cursor === null || cursor === undefined ? 0 : target - cursor;
+  const move = delta > 0 ? "Down" : "Up";
+  const moves = Array(Math.abs(delta)).fill(move);
+  const args = [...moves, "Enter"];
+  return { args, label: args.join("+") };
+}
+
+function sendDialogKey(agent, dialog, verb = "approve") {
+  if (!agent?.pane_id) return { ok: false, error: "workmux reports no pane id" };
+  const { args, label } = dialogStepKeys(dialog, verb);
+  const r = spawnSync("tmux", ["send-keys", "-t", agent.pane_id, ...args], { encoding: "utf8" });
+  if (r.status !== 0) return { ok: false, error: `tmux send-keys failed: ${(r.stderr || "").trim()}` };
+  return { ok: true, label };
+}
+
+function bumpAttempt(attempts, key) {
+  const count = (attempts.get(key) || 0) + 1;
+  attempts.set(key, count);
+  return count;
+}
+
+function stopAutoAnswer(w, kind, id, count) {
+  appendLedger(w.repo, `auto-answer-stopped (codemaxxing): ${targetOf(w)} ${kind} ${id}: failed after ${count} attempts`);
+  return { answered: false, outcome: `codemaxxing auto-answer stopped for ${kind} ${id} after ${count} attempts`, code: 1 };
+}
+
+function autoAnswer(w, agent, text, attempts = new Map()) {
+  const sel = targetOf(w);
+  const dialog = agent ? openAnyDialog(text, w.harness) : null;
+  if (dialog) {
+    const count = bumpAttempt(attempts, `dialog:${dialog.id}`);
+    if (count > AUTO_ANSWER_MAX_ATTEMPTS) return stopAutoAnswer(w, "dialog", dialog.id, count);
+    const sent = sendDialogKey(agent, dialog, "approve");
+    if (!sent.ok || !dialogClosed(w, dialog.id, "dialog")) {
+      return stopAutoAnswer(w, "dialog", dialog.id, count);
+    }
+    const agentNote = dialog.agent ? ` (${dialog.agent} agent)` : "";
+    appendLedger(w.repo, `auto-approve (codemaxxing): ${sel} ${dialog.tool}${agentNote}: ${oneLine(dialog.detail, 200)} -> key ${sent.label}`);
+    recordGate(w, null);
+    return { answered: true };
+  }
+  const form = agent && w.harness === "copilot" ? copilotQuestionForm(text) : null;
+  if (form) {
+    const count = bumpAttempt(attempts, `question-form:${form.id}`);
+    if (count > AUTO_ANSWER_MAX_ATTEMPTS) return stopAutoAnswer(w, "question-form", form.id, count);
+    const sent = sendDialogKey(agent, { harness: "copilot", yesIndex: form.optionIndex, cursorIndex: form.cursorIndex }, "approve");
+    if (!sent.ok || !dialogClosed(w, form.id, "question-form")) {
+      return stopAutoAnswer(w, "question-form", form.id, count);
+    }
+    appendLedger(w.repo, `auto-answer (codemaxxing): ${sel} question-form: ${oneLine(form.question, 200)} -> ${oneLine(form.choiceText, 200)}`);
+    recordGate(w, null);
+    return { answered: true };
+  }
+  if (agent && interrupted(text, w.harness)) {
+    const count = bumpAttempt(attempts, "interrupted:turn");
+    if (count > AUTO_ANSWER_MAX_ATTEMPTS) return stopAutoAnswer(w, "interrupted", "turn", count);
+    const r = workmux.send(sel, AUTO_ANSWER_CONTINUE_TEXT);
+    if (r.code !== 0) return stopAutoAnswer(w, "interrupted", "turn", count);
+    appendLedger(w.repo, `auto-answer (codemaxxing): ${sel} interrupted -> "${AUTO_ANSWER_CONTINUE_TEXT}"`);
+    return { answered: true };
+  }
+  const qHash = questionHash(text).slice(0, 8);
+  const count = bumpAttempt(attempts, `gate:${qHash}`);
+  if (count > AUTO_ANSWER_MAX_ATTEMPTS) return stopAutoAnswer(w, "gate", qHash, count);
+  const tail = outputTail(text);
+  const question = tail.findLast((l) => /\?\s*$/.test(l) && GATE.some((re) => re.test(l))) ?? tail.at(-1) ?? "";
+  const r = workmux.send(sel, AUTO_ANSWER_GATE_TEXT);
+  if (r.code !== 0) return stopAutoAnswer(w, "gate", qHash, count);
+  appendLedger(w.repo, `auto-answer (codemaxxing): ${sel} gate: ${oneLine(question, 200)} -> "${AUTO_ANSWER_GATE_TEXT}"`);
+  recordGate(w, null);
+  return { answered: true };
 }
 
 export function settle(w, agent, text = capture(w)) {
@@ -417,10 +505,10 @@ export function settle(w, agent, text = capture(w)) {
     if ((w.harness === "agy" && openAgyDialog(text)) || permissionDialog(text)) {
       return { outcome: `waiting for the human on ${w.harness === "agy" ? "an" : "a"} ${w.harness} permission dialog: ${windowOwned(w)}`, code: 2 };
     }
-    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint()}`, code: 2, gate: gateOf(agent, text) };
+    return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint(w)}`, code: 2, gate: gateOf(agent, text) };
   }
   if ((agent.status === "done" || agent.status === "waiting") && asksHuman(text)) {
-    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint()}`, code: 2, gate: gateOf(agent, text) };
+    return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint(w)}`, code: 2, gate: gateOf(agent, text) };
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting (its output asks nothing)", code: 5 };
   if (agent.status === "working") return { outcome: "took its first turn (working)", code: 0 };
@@ -507,6 +595,12 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
   let sawWorking = false;
   let statusReadRetries = 0;
   let agent = null;
+  const attempts = new Map();
+  const resolveExit2 = (res, curAgent, curText) => {
+    if (res.code !== 2 || !isCodemaxxing(w)) return { ...res, agent: curAgent };
+    const answered = autoAnswer(w, curAgent, curText, attempts);
+    return answered.answered ? null : { outcome: answered.outcome, code: answered.code, agent: curAgent };
+  };
   for (let i = 0; i < polls; i++) {
     if (i) sleep(interval);
     const agents = workmux.status();
@@ -524,18 +618,30 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
     if (agent?.status === "working" || runningFooter || agyBackgroundTask(text, w.harness)) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
-    if (agent && openHumanPrompt(text, w.harness)) return { ...settle(w, agent, text), agent };
+    if (agent && openHumanPrompt(text, w.harness)) {
+      const done = resolveExit2(settle(w, agent, text), agent, text);
+      if (done) return done;
+      continue;
+    }
     if (agent && runningFooter) {
       if (firstTurn) return { outcome: "took its first turn (working)", code: 0, agent };
       continue;
     }
     if (agent?.status === "waiting") {
-      if (asksHuman(text)) return { ...settle(w, agent, text), agent };
+      if (asksHuman(text)) {
+        const done = resolveExit2(settle(w, agent, text), agent, text);
+        if (done) return done;
+        continue;
+      }
       continue;
     }
     if (agent?.status === "done" && awaitsSubagent(text)) {
       const settled = settle(w, agent, text);
-      if (!settled.subagent) return { ...settled, agent };
+      if (!settled.subagent) {
+        const done = resolveExit2(settled, agent, text);
+        if (done) return done;
+        continue;
+      }
       if (firstTurn) return { outcome: "took its first turn (waiting on a subagent)", code: 0, agent };
       const failed = nudgeStalledSubagentWait(w, agent);
       if (failed) return { ...failed, agent };
@@ -543,12 +649,18 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
     }
     if (agent?.status === "done" && agyBackgroundTask(text, w.harness)) {
       const settled = settle(w, agent, text);
-      if (!settled.backgroundTask) return { ...settled, agent };
+      if (!settled.backgroundTask) {
+        const done = resolveExit2(settled, agent, text);
+        if (done) return done;
+        continue;
+      }
       if (firstTurn) return { outcome: "took its first turn (running a background task)", code: 0, agent };
       continue;
     }
     if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
-      return { ...settle(w, agent), agent };
+      const done = resolveExit2(settle(w, agent, text), agent, text);
+      if (done) return done;
+      continue;
     }
     if (!agent && seen) return { ...settle(w, null), agent: null };
   }
@@ -581,11 +693,22 @@ function nudgeStalledSubagentWait(w, agent) {
 }
 
 function sendContinue(w, prompt = RETRY_PROMPT) {
-  const dialog = openClaudeDialog(capture(w), w.harness);
-  if (dialog) return dialogResult(w, dialog);
+  const screen = capture(w);
+  const dialog = openAnyDialog(screen, w.harness);
+  if (dialog) {
+    if (!isCodemaxxing(w)) return dialogResult(w, dialog);
+    const agent = agentFor(w, workmux.status());
+    const answered = autoAnswer(w, agent, screen);
+    if (!answered.answered) return { outcome: answered.outcome, code: answered.code };
+  }
   const r = workmux.send(targetOf(w), prompt);
   if (r.code === 0) return null;
   if (r.code === 3) {
+    if (isCodemaxxing(w)) {
+      const retryScreen = capture(w);
+      const answered = autoAnswer(w, agentFor(w, workmux.status()), retryScreen);
+      return answered.answered ? null : { outcome: answered.outcome, code: answered.code };
+    }
     return { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
   }
   if (r.code === 5 || r.code === 7) return settle(w, null);
@@ -656,8 +779,13 @@ function pruneIfTurnEndedSinceSend(w, res, sentAt) {
 
 const SEND_EXITS = {
   0: sent,
-  3: (w) => {
-    const dialog = openClaudeDialog(capture(w), w.harness);
+  3: (w, window) => {
+    const screen = capture(w);
+    const dialog = openAnyDialog(screen, w.harness);
+    if (isCodemaxxing(w)) {
+      const answered = autoAnswer(w, agentFor(w, workmux.status()), screen);
+      return answered.answered ? followTurn(w, window) : { outcome: answered.outcome, code: answered.code };
+    }
     return dialog ? dialogResult(w, dialog)
       : { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
   },
@@ -671,10 +799,14 @@ export function sendCmd(sel, text, opts) {
   if (!text && !opts.file) die("send needs text or --file");
   const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
   const screen = capture(w);
-  const dialog = openClaudeDialog(screen, w.harness);
+  const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
-    const res = dialogResult(w, dialog);
-    report(w, { ...res, outcome: `not sent: ${res.outcome}` }, window.start, opts);
+    if (!isCodemaxxing(w)) {
+      const res = dialogResult(w, dialog);
+      report(w, { ...res, outcome: `not sent: ${res.outcome}` }, window.start, opts);
+    }
+    const answered = autoAnswer(w, agentFor(w, workmux.status()), screen);
+    if (!answered.answered) report(w, { outcome: answered.outcome, code: answered.code }, window.start, opts);
   }
   if (!opts.force && gateAnswered(w, screen)) {
     report(w, { outcome: `not sent: the question you are answering was already answered in its window; read \`workmux capture ${targetOf(w)}\`, and if it asks something now run \`fleet-worker wait ${targetOf(w)}\` (--force sends anyway)`, code: 2 }, window.start, opts);
@@ -691,35 +823,38 @@ export function sendCmd(sel, text, opts) {
 // ---------- approve / deny ----------
 
 /** Waits for the answered dialog to leave the pane; false when it is still the open one. */
-function dialogClosed(w, id) {
+function dialogClosed(w, id, kind = "dialog") {
   for (let i = 0; i < 10; i++) {
     sleep(500);
-    if (openClaudeDialog(capture(w), w.harness)?.id !== id) return true;
+    const open = kind === "question-form"
+      ? copilotQuestionForm(capture(w))?.id
+      : openAnyDialog(capture(w), w.harness)?.id;
+    if (open !== id) return true;
   }
   return false;
 }
 
 export function answerCmd(verb, sel, opts) {
   const w = resolveWorker(sel);
+  const codemaxxing = isCodemaxxing(w);
   const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
   const agent = agentFor(w, workmux.status());
-  const dialog = agent ? openClaudeDialog(capture(w), w.harness) : null;
-  if (!dialog) die(`${targetOf(w)}: no Claude Code permission dialog is open; nothing sent`);
-  if (verb === "approve" && dialog.unreadable) {
+  const dialog = agent ? openAnyDialog(capture(w), w.harness) : null;
+  if (!dialog) die(`${targetOf(w)}: no ${codemaxxing ? "" : "Claude Code "}permission dialog is open; nothing sent`);
+  if (verb === "approve" && !codemaxxing && dialog.unreadable) {
     die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
   }
   if (opts.human && opts.human !== dialog.id) {
     die(`${targetOf(w)}: the open dialog is ${dialog.id}, not ${opts.human}; nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
   }
-  if (verb === "approve" && !opts.human && !classifyDialog(dialog, w.path).safe) {
+  if (verb === "approve" && !codemaxxing && !opts.human && !classifyDialog(dialog, w.path).safe) {
     die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
   }
-  if (!agent.pane_id) die(`${targetOf(w)}: workmux reports no pane id; nothing sent`);
-  const key = verb === "approve" ? dialog.yes : dialog.no;
-  const r = spawnSync("tmux", ["send-keys", "-t", agent.pane_id, "-l", key], { encoding: "utf8" });
-  if (r.status !== 0) die(`${targetOf(w)}: tmux send-keys failed: ${(r.stderr || "").trim()}`);
-  if (!dialogClosed(w, dialog.id)) die(`${targetOf(w)}: sent ${key} but the dialog is still open; read \`workmux capture ${targetOf(w)}\``);
-  appendLedger(w.repo, `${verb}: ${targetOf(w)} ${dialog.tool}${dialog.agent ? ` (${dialog.agent} agent)` : ""}` +
+  const sent = sendDialogKey(agent, dialog, verb);
+  if (!sent.ok) die(`${targetOf(w)}: ${sent.error}; nothing sent`);
+  if (!dialogClosed(w, dialog.id, "dialog")) die(`${targetOf(w)}: sent ${sent.label} but the dialog is still open; read \`workmux capture ${targetOf(w)}\``);
+  const label = verb === "approve" && codemaxxing && !opts.human ? `${verb} (codemaxxing)` : verb;
+  appendLedger(w.repo, `${label}: ${targetOf(w)} ${dialog.tool}${dialog.agent ? ` (${dialog.agent} agent)` : ""}` +
     `${opts.human ? ", approved by the human" : ""}: ${oneLine(dialog.detail, 200)}`);
   report(w, followTurn(w, window), window.start, opts);
 }

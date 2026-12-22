@@ -36,12 +36,14 @@ test("codemaxxing is documented where the orchestrator and every gated agent rea
   assert.match(fs.readFileSync(SKILL, "utf8"), /fleet-worker autonomy/);
   const ops = read("skills", "fleet", "references", "worker-ops.md");
   assert.match(ops, /## Codemaxxing/);
-  for (const needle of ["fleet-worker autonomy", "fleet-worker handoff <worker> --spawn", "--retry-rate-limit", "max_fix_attempts", "Hard stops"]) {
+  for (const needle of ["fleet-worker autonomy", "fleet-worker handoff <worker> --spawn", "--retry-rate-limit", "max_fix_attempts", "no hard stops under codemaxxing"]) {
     assert.ok(ops.includes(needle), `worker-ops.md mentions ${needle}`);
   }
+  assert.doesNotMatch(read("skills", "fleet", "references", "worker-rules.md"), /Hard stops still end/);
   for (const f of [["skills", "fleet", "references", "worker-rules.md"], ["subagents", "developer.md"], ["subagents", "planner.md"],
     ["subagents", "product-owner.md"], ["subagents", "tech-lead.md"]]) {
     assert.match(read(...f), /Autonomy: codemaxxing/, f.join("/"));
+    assert.doesNotMatch(read(...f), /Hard stops still end/, f.join("/"));
   }
   assert.match(read("subagents", "planner.md"), /approved by planner \(codemaxxing\)/);
   assert.match(read("subagents", "developer.md"), /Decisions taken without the human/);

@@ -23,3 +23,6 @@ When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only
   `merge.poll_seconds`, and writes to the ledger if an unreviewed commit got merged first.
   The profile's merge policy says what to do before pushing to an armed PR.
 - A reboot or tmux server exit kills the watcher: run `fleet-merge` again.
+- Under codemaxxing, failed merges, missing checks, and conflicts are handled automatically by
+  the worker or `fleet-merge` fixer without stopping for the human; quality checks (reviewer
+  verdict, CI, and the profile's merge policy) stay unchanged.

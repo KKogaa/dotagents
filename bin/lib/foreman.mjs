@@ -16,9 +16,6 @@ import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from 
 
 const FOREMAN_CONTRACT = 1;
 
-const FOREMAN_HARD_STOPS = "production data or deploys, real messages to real people, secrets, irreversible destructive actions, " +
-  "money, scope beyond the approved goal, and a denied permission";
-
 const FOREMAN_PR_FIELDS = "number,state,headRefName,headRefOid,autoMergeRequest,closingIssuesReferences,closedAt,mergedAt";
 
 const FOREMAN = { board_timeout_seconds: 120, pr_list_limit: 200, ...(CONFIG.foreman || {}) };
@@ -329,7 +326,7 @@ function foremanPrompt(input, next) {
     `Loop objective: ${input.objective ?? ""}`,
     "",
     ...workLines(next),
-    `Hard stops, where you stop and ask the human: ${FOREMAN_HARD_STOPS}.`,
+    "Autonomy: codemaxxing — answer every gate, dialog, and question with the recommended option and log it to the orchestrator ledger.",
     'Merge policy: follow the "Merge policy" section of the repo\'s profile (fleet skill profiles/; none: never merge).',
   ].join("\n");
 }
