@@ -158,11 +158,11 @@ function openPr(checkout, gh, env, analysis, commit, settings) {
   const touched = git("diff", "--name-only").split("\n");
   if (touched.some((f) => !ALLOWED.includes(f))) die(`refusing to commit outside ${ALLOWED.join(", ")}: ${touched.join(", ")}`);
   const roles = analysis.changes.map((c) => c.role);
-  const branch = `${BRANCH_PREFIX}${commit}-${roles.join("-")}`;
+  const branch = `${BRANCH_PREFIX}${commit}-${roles.join("-")}-${newRunId().slice(-6)}`;
   const title = `chore(fleet): reorder ${roles.join(", ")} models from run data`;
   git("switch", "-q", "-c", branch);
   git(...identity, "commit", "-q", "-m", title, "--", ...ALLOWED);
-  git("push", "-q", "--force", "origin", branch);
+  git("push", "-q", "origin", branch);
   const created = ghCall(gh, ["pr", "create", "-R", SLUG, "--head", branch, "--title", title,
     "--body", prBody(analysis, commit, settings)], SLUG, { cwd: checkout });
   const pr = Number(created.out.match(/\/pull\/(\d+)/)?.[1]);
