@@ -38,7 +38,7 @@ else if (a[0] === "api" && a[1] === "graphql") {
   ] }] });
 } else if (a[0] === "pr" && a[1] === "list") {
   if (fx.failPrList) process.exit(1);
-  out(fx.openPrs || []);
+  out(a.includes("all") ? (fx.allPrs || fx.openPrs || []) : (fx.openPrs || []));
 } else if (a[0] === "api" && a[1].includes("/branches")) {
   out((fx.branches || []).join("\\n") + "\\n");
 } else if (a[0] === "issue" && a[1] === "edit") {
@@ -72,7 +72,7 @@ function item(num, status, assignees = ["KKogaa"]) {
   };
 }
 
-function setup({ items, openPrs = [], branches = [], worktrees = [], failPrList = false }) {
+function setup({ items, openPrs = [], allPrs = null, branches = [], worktrees = [], failPrList = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-test-"));
   tempDirs.push(dir);
   const bin = path.join(dir, "bin");
@@ -89,7 +89,7 @@ function setup({ items, openPrs = [], branches = [], worktrees = [], failPrList 
   }
   const ghFixture = path.join(dir, "gh.json");
   const wmFixture = path.join(dir, "workmux.json");
-  fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, branches, failPrList }));
+  fs.writeFileSync(ghFixture, JSON.stringify({ items, openPrs, allPrs, branches, failPrList }));
   fs.writeFileSync(wmFixture, JSON.stringify(worktrees.map((w) => ({
     project: w.repo, project_path: repos[w.repo], handle: w.handle, branch: w.branch, path: path.join(`${repos[w.repo]}__worktrees`, w.handle),
     is_main: false, mode: "window", has_uncommitted_changes: false, is_open: w.is_open, agent_statuses: w.agent_statuses || [], created_at: 0,
@@ -172,5 +172,80 @@ test("board stale --release fails closed if gh pr list fails", () => {
   });
   const r = t.run("stale", "--repo", "KKogaa/toktop", "--release");
   assert.equal(r.code, 1);
+  assert.ok(!t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit"));
+});
+
+test("board move done refuses when a linked PR is open", () => {
+  const t = setup({
+    items: [item(75, "In Progress")],
+    allPrs: [{ number: 101, state: "OPEN", mergedAt: null, headRefName: "fix/75-done-on-merge", title: "fix: done on merge", body: "Closes #75" }],
+  });
+  const r = t.run("move", "75", "done", "--repo", "KKogaa/toktop");
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /#101/);
+  assert.match(r.err, /open/i);
+  assert.ok(!t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit"));
+});
+
+test("board move done refuses when a linked PR was closed without merging", () => {
+  const t = setup({
+    items: [item(75, "In Progress")],
+    allPrs: [{ number: 102, state: "CLOSED", mergedAt: null, headRefName: "fix/75-old", title: "old attempt", body: "Closes #75" }],
+  });
+  const r = t.run("move", "75", "done", "--repo", "KKogaa/toktop");
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /#102/);
+  assert.match(r.err, /closed without merging/i);
+  assert.ok(!t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit"));
+});
+
+test("board move done --force overrides an unmerged linked PR and says so", () => {
+  const t = setup({
+    items: [item(75, "In Progress")],
+    allPrs: [{ number: 101, state: "OPEN", mergedAt: null, headRefName: "fix/75-done-on-merge", title: "fix: done on merge", body: "Closes #75" }],
+  });
+  const r = t.run("move", "75", "done", "--force", "--repo", "KKogaa/toktop");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /forced/i);
+  assert.match(r.out, /#101/);
+  assert.ok(t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_75") && c.includes("OPT_DONE")));
+});
+
+test("board move done moves the card when the story has no linked PR", () => {
+  const t = setup({
+    items: [item(75, "In Progress")],
+    allPrs: [{ number: 99, state: "OPEN", mergedAt: null, headRefName: "feat/99-unrelated", title: "unrelated", body: "" }],
+  });
+  const r = t.run("move", "75", "done", "--repo", "KKogaa/toktop");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /#75 -> "Done"/);
+  assert.ok(t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_75") && c.includes("OPT_DONE")));
+});
+
+test("board move done moves the card when the linked PR is merged", () => {
+  const t = setup({
+    items: [item(75, "In Progress")],
+    allPrs: [
+      { number: 102, state: "CLOSED", mergedAt: null, headRefName: "fix/75-old", title: "old attempt", body: "Closes #75" },
+      { number: 103, state: "MERGED", mergedAt: "2026-12-21T00:00:00Z", headRefName: "fix/75-done-on-merge", title: "fix: done on merge", body: "Closes #75" },
+    ],
+  });
+  const r = t.run("move", "75", "done", "--repo", "KKogaa/toktop");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /#75 -> "Done"/);
+  assert.ok(t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit" && c.includes("ITEM_75") && c.includes("OPT_DONE")));
+});
+
+test("board move done refuses if an open linked PR exists even alongside a merged one", () => {
+  const t = setup({
+    items: [item(75, "In Progress")],
+    allPrs: [
+      { number: 103, state: "MERGED", mergedAt: "2026-12-21T00:00:00Z", headRefName: "fix/75-part1", title: "part 1", body: "Refs #75" },
+      { number: 104, state: "OPEN", mergedAt: null, headRefName: "fix/75-part2", title: "part 2", body: "Closes #75" },
+    ],
+  });
+  const r = t.run("move", "75", "done", "--repo", "KKogaa/toktop");
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /#104/);
   assert.ok(!t.ghCalls().some((c) => c[0] === "project" && c[1] === "item-edit"));
 });

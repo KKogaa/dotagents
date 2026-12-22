@@ -192,7 +192,7 @@ bin/board status
 ## Review: verified PR reviews
 
 The `reviewer` agent is the fleet's read-only code reviewer and **single verifier**
-gate to move a story to Done:
+gate before merging:
 
 - Every project gets the same workflow
   (`fleet/references/review-workflow.md`), with Blocker and Important findings verified
@@ -204,9 +204,15 @@ gate to move a story to Done:
   **[Blocker]** and **[Important]** findings, and
   re-reviews once.
 - When `reviewer` passes (**Ready to merge**, with no failed check),
-  the story's board card moves to **Done** (`bin/board move <issue> done`). With
-  blockers or **Needs discussion**, it moves back to **In
-  Progress**.
+  the story's board card stays **In Review** and the issue stays open; the report
+  says **`VERIFIED — READY TO MERGE`**. With blockers or **Needs discussion**, it
+  moves back to **In Progress**.
+- A card moves to **Done** (and the issue closes) only when its PR merges into the
+  default branch via `Closes #<n>` plus the GitHub Project's workflow, never when
+  the PR opens or passes review. `bin/board move <issue> done` refuses if a linked PR
+  is open or closed without merging (pass `--force` to override). On
+  `KKogaa/dotagents` Project 6, the **Auto-close issue** workflow is safe because a
+  card reaches Done only on merge, so it can no longer close an issue early.
 - Publishing comments to the PR still requires explicit human confirmation (comment
   only; never approve or merge). Supports re-review after new commits.
 
@@ -221,7 +227,7 @@ The `fleet` skill routes work to the agents above, and when
 review work to workers: each one a git worktree and branch next to its repo
 (`<repo>__worktrees/<name>`) with the agent in its own tmux window, the prompt naming
 the agent, and `reviewer` running inside the developer flow as the single verifier gate
-to Done. The human's own session is the orchestrator: it starts workers, blocks on them
+before merging. The human's own session is the orchestrator: it starts workers, blocks on them
 and relays their questions. Without workmux the fleet runs agents in the current session.
 
 ```bash

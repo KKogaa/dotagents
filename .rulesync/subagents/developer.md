@@ -396,11 +396,14 @@ changes small, root-cause focused, and backed by behavioral tests.
     # Resolve each fixed thread
     gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}' -f id=<thread-id>
     ```
-- **Move to Done**: the task is complete when the full local checks pass, their
-  evidence is in the PR body, the review passes (**Ready to merge**) and all confirmed findings are resolved (and their PR
-  threads resolved). CI is not part of Done:
-  1. Move the GitHub Project board card to Done (`~/.aiglobal/bin/board move <issue>
-     done`, when the repo has a Project and it hasn't been moved already).
+- **Ready to merge**: the task is ready to merge when the full local checks pass, their
+  evidence is in the PR body, the review passes (**Ready to merge** / **VERIFIED — READY TO MERGE**) and all confirmed findings are resolved (and their PR
+  threads resolved). CI is checked at merge time, not here:
+  1. Do **not** move the GitHub Project board card to Done or close the issue before
+     the PR merges. Leave the card **In Review**; merging a PR with `Closes #<issue>`
+     closes the issue and moves the card to Done through GitHub (which keeps
+     Project workflows such as Project 6's Auto-close issue from closing anything
+     early).
   2. When running as a fleet worker (your prompt starts with the fleet worker rules), end
      your turn with the final report those rules describe (when abandoning, its outcome is
      `Abandoned: <why>`), and do
@@ -408,7 +411,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
-  If blockers remain after one fix round (three under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not move it to Done — stop and escalate to the human.
+  If blockers remain after one fix round (three under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not merge it or move it to Done — stop and escalate to the human.
 - **After the reviewer gate**, follow the profile's merge policy (none: never merge).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read

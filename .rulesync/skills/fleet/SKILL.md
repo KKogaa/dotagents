@@ -29,10 +29,10 @@ don't substitute another workflow for it.
 | A new project: stack, ADRs, repo setup, walking skeleton, CI, AGENTS.md; or one technical decision that needs an ADR | `tech-lead` | Run after `product-owner` for a new product. |
 | Plan before any code (see "Plan first") | `planner` | Read-only on code; writes a plan file the human approves. |
 | Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
-| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate to move a story to Done. Runs the fleet's own review workflow in every project, verified by `review-verifier`. Posts to the PR only after the human confirms; read-only (never approves or merges itself). The profile's merge policy says what passing unlocks. |
+| Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate before merging. Runs the fleet's own review workflow in every project, verified by `review-verifier`. Leaves the card In Review on pass (Done happens on merge). Posts to the PR only after the human confirms; read-only (never approves or merges itself). The profile's merge policy says what passing unlocks. |
 
 The order for a new product is product-owner → tech-lead → developer (running ready
-independent stories in parallel when safe, each verified by `reviewer` before Done). For greenfield design and architectural
+independent stories in parallel when safe, each verified by `reviewer` before merging; a card moves to Done only when its PR merges via `Closes #<n>` and the Project workflow, never on review pass). For greenfield design and architectural
 health, use `grill-with-docs` (backed by `grilling` and `domain-modeling` for
 `GLOSSARY.md` + ADRs), `codebase-design`, and `improve-codebase-architecture`. For
 an existing repo, start at developer (or use the standalone pre-dev & craft skills
