@@ -9,7 +9,7 @@ import {
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
-import { readLatestFacts, tryAppendFact } from "./facts.mjs";
+import { readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact } from "./facts.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -1275,27 +1275,56 @@ function outcomeFromPr(pr, ghFailed, spawnedAt) {
   };
 }
 
-function stopReasonFor({ handoff, prState, reason, quota, hasPr }) {
+export const STOP_REASON_ORDER = [
+  "handoff",
+  "merged",
+  "closed",
+  "report-saved",
+  "quota",
+  "dead-spawn",
+  "abandoned",
+  "unknown",
+];
+
+function isDeadSpawn({ statusEvents, tokens, reason, hasPr }) {
+  if (Array.isArray(statusEvents) && statusEvents.length > 0) {
+    return !statusEvents.some((e) => e.to === "working") && tokens === 0;
+  }
+  if (tokens === 0 && !hasPr) return true;
+  return reason === "dead-spawn" && (tokens === null || tokens === undefined);
+}
+
+export function stopReasonFor({ handoff, prState, reportSaved, quota, statusEvents, tokens, reason, hasPr }) {
   if (handoff) return "handoff";
   if (prState === "merged") return "merged";
   if (prState === "closed") return "closed";
+  if (reportSaved) return "report-saved";
   if (quota) return "quota";
-  if (reason === "dead-spawn") return "dead-spawn";
+  if (isDeadSpawn({ statusEvents, tokens, reason, hasPr })) return "dead-spawn";
   if (!hasPr) return "abandoned";
   return "unknown";
 }
 
-function recordOutcome(w, { pr, ghFailed, reason, agent, handoffs, now, finalText = null, spawnedAt = w.spawnedAt, endedAt = null, target = targetOf(w) }) {
+function recordOutcome(w, {
+  pr, ghFailed, reason, agent, handoffs, now,
+  finalText = null, reportSaved = false,
+  spawnedAt = w.spawnedAt, endedAt = null, target = targetOf(w),
+}) {
   if (!w.runId) return false;
   const { fields, missing } = outcomeFromPr(pr, ghFailed, spawnedAt);
   const lastMs = agentAt(agent) || now;
   const quota = Boolean(w.harness && (hasQuotaMark(w.harness, w.model, lastMs) ||
-    (finalText && classifyWorker(w, agent, finalText)?.kind === "quota")));
+    (finalText && classifyWorker(w, agent && asSnapshot(agent), finalText)?.kind === "quota")));
+  const statusEvents = readStatusEvents(w.runId);
+  const tokens = tokensForRun(w.runId);
   const stopReason = stopReasonFor({
     handoff: Boolean(handoffs[target]),
     prState: fields.pr_state,
-    reason,
+    reportSaved: Boolean(w.kind === "report" && reportSaved),
     quota,
+    statusEvents,
+    tokens,
+    reason,
     hasPr: Boolean(pr),
   });
   const endTs = endedAt ?? toRfc3339(lastMs);
@@ -1542,7 +1571,8 @@ function runCleanup(opts, only = null) {
         const log = finalLog(w);
         saveWorker({ ...w, pruned: { at: new Date(now).toISOString(), log } });
         if (schedulePrune(w, log, only.checked)) {
-          if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText: capturedText })) {
+          const finalText = capturedText ?? (agent ? captureOnce() : null);
+          if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);
           }
           item.action = "scheduled";
@@ -1557,10 +1587,12 @@ function runCleanup(opts, only = null) {
         }
       } else {
         const log = finished ? finalLog(w) : null;
-        if (log) fs.writeFileSync(log, capture(w, 200) || "", { mode: 0o600 });
+        const savedText = log ? (capture(w, 200) || "") : null;
+        if (log) fs.writeFileSync(log, savedText, { mode: 0o600 });
         const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
-          if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText: capturedText })) {
+          const finalText = capturedText ?? savedText ?? (agent ? captureOnce() : null);
+          if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);
           }
           item.action = "killed";
