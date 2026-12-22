@@ -4205,6 +4205,57 @@ test("cleanup appends outcome rows with PR fields, run_id in log output, and ski
   assert.deepEqual(Object.keys(t.state().workers), []);
 });
 
+test("cleanup appends one review row per round, from the machine-readable line, older headings, or nothing for another reviewer", () => {
+  const sign = "<sub>reviewed by the dotagents reviewer</sub>";
+  const fence = "```";
+  const marker = (verdict, blocker) => `<!-- dotagents-review verdict=${verdict} commit=0bb21b7 blocker=${blocker} important=1 suggestion=2 -->`;
+  const review = (body, n, extra = {}) => ({ state: "COMMENTED", body, submittedAt: `2026-01-15T1${n}:00:00Z`, commit: { oid: `aaaaaa${n}` }, ...extra });
+  const older = ["## Verdict", "Needs discussion · Reviewed commit: `1111111`", "## Previous findings", "### [Blocker] old secret finding",
+    "## Findings", "### [Blocker] a", "### [Important] b", fence, "### [Blocker] quoted", marker("ready", 9), fence, sign].join("\n");
+  const reviews = [
+    review(["## Verdict", "Ready to merge", "### [Important] c", marker("blockers", 3), sign].join("\n"), 3),
+    review(older, 1),
+    review("", 2),
+    review(`free text ${sign}`, 4),
+    review("## Verdict\nReady to merge\n### [Blocker] from another reviewer", 5),
+    review("draft", 6, { state: "PENDING" }),
+  ];
+  const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  const gone = worker("w-rev", "copilot", "auto", {
+    repo, path: path.join(t.dir, "missing"), branch: "feat/26-rev",
+    runId: "6b1f0a00-0000000000000026", spawnedAt: "2026-01-15T10:00:00Z",
+  });
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:w-rev": gone } }));
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({
+    tokens: { KKogaa: SECRET },
+    prs: [{ number: 30, state: "OPEN", headRefName: "feat/26-rev", headRefOid: "111", reviews }],
+  }));
+
+  const r = t.run("cleanup", "--kill");
+  assert.equal(r.code, 0, r.err);
+  const rows = facts(t).filter((f) => f.type === "review");
+  assert.deepEqual(rows.map(({ round, verdict, commit, findings }) => ({ round, verdict, commit, findings })), [
+    { round: 1, verdict: "discussion", commit: "aaaaaa1", findings: { blocker: 1, important: 1, suggestion: 0 } },
+    { round: 2, verdict: "blockers", commit: "0bb21b7", findings: { blocker: 3, important: 1, suggestion: 2 } },
+    { round: 3, verdict: null, commit: "aaaaaa4", findings: null },
+    { round: 4, verdict: null, commit: "aaaaaa5", findings: null },
+  ]);
+  assert.doesNotMatch(fs.readFileSync(factsFile(t), "utf8"), /secret finding|quoted|free text/);
+
+  const run = JSON.parse(t.run("runs", "--json").out).runs.find((x) => x.run_id === gone.runId);
+  assert.equal(run.review_rounds, 4);
+  assert.equal(run.blockers, 4);
+  assert.match(t.run("runs").out, /ROUNDS\s+BLOCKERS\n.*\s4\s+4\s*$/m);
+
+  const grouped = JSON.parse(t.run("runs", "--by", "harness", "--min-n", "1", "--json").out).groups[0];
+  assert.equal(grouped.review_rounds_per_run, 4);
+  assert.equal(grouped.blockers_per_run, 4);
+  assert.match(t.run("runs", "--by", "harness", "--min-n", "1").out, /ROUNDS\/RUN\s+BLOCKERS\/RUN\n.*4\.00\s+4\.00$/m);
+});
+
 test("cleanup worktree-gone looks up PR by branch, records missing fields, handles gh failures, and refreshes open/missing outcomes later", () => {
   const t = setup({ agents: [], list: [] }, { gh: { tokens: { KKogaa: SECRET }, prs: [] } });
   const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));

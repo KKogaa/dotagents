@@ -307,7 +307,19 @@ an earlier one that has `entries`.
 
 ### `review`
 
-One row per review round on the run's PR.
+One row per review round on the run's PR, written with every outcome row (and by
+`runs backfill`) from the PR's reviews in submission order. Pending reviews and
+empty-bodied comment reviews (thread replies) are not rounds.
+
+A review ending in the dotagents reviewer's signature is read from its hidden
+`<!-- dotagents-review ... -->` line (format in the fleet skill's
+`references/review-workflow.md`). Without that line, `verdict` comes from the line
+under `## Verdict` and the counts from the `### [Severity]` headings outside code
+fences and `## Previous findings`; with neither, both are null. Any other review
+has a null `verdict` and `findings`. No finding text is stored.
+
+`fleet-route runs` shows the rounds and the known blockers per run (`-` when
+unknown); `runs --by` shows their means over the runs that have them.
 
 | Field | Type | Meaning |
 |---|---|---|

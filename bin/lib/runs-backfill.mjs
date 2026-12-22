@@ -3,6 +3,7 @@ import path from "node:path";
 import { program } from "./cli.mjs";
 import { MAX_ROW_BYTES, readLatestFacts, readStatusEvents, tokensForRun } from "./facts.mjs";
 import { checkResults, gitTry, makeGhHelper, parseRepoSlug, resolvePrForWorker } from "./git.mjs";
+import { reviewRounds } from "./reviews.mjs";
 import { STATE } from "./state.mjs";
 
 const DEFAULT_BASE_BRANCHES = new Set(["main", "master", "develop"]);
@@ -285,6 +286,7 @@ export function runsBackfill(opts = {}) {
     })) {
       written += 1;
     }
+    for (const round of reviewRounds(pr)) appendFactAt(paths.facts, "review", header.id, nowAt, round);
   }
 
   if (dryRun) {
