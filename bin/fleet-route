@@ -49,12 +49,14 @@
 //       `block_at_used_pct`: non-zero, no stdout.
 //   fleet-route permissions [--json]
 //       Permission settings per harness (modes and counts only, never values).
-//   fleet-route runs [--chains] [--run <id>] [--since <date>] [--until <date>] [--json]
+//   fleet-route runs [--chains] [--by <fields>] [--min-n <n>] [--run <id>] [--since <date>] [--until <date>] [--json]
 //       Join the three run-data files by run id into one row per run (input, config, outcome,
 //       cycle time, time in each status, interventions, handoffs, tokens and cost). Shows
 //       hand-spawned runs and dashes for missing parts; skips and counts invalid or unknown
-//       lines. --chains collapses each handoff chain into one row for its root run; --run
-//       prints every row for that run in time order. Read-only.
+//       lines. --chains collapses each handoff chain into one row for its root run; --by groups
+//       ended chains by agent, harness, model, effort, kind or config (comma-separated) with
+//       counts and rates above --min-n (default 5); --run prints every row for that run in time
+//       order. Read-only.
 //   fleet-route roles
 //       The roles, their agents and candidates from fleet-models.json.
 //

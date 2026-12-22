@@ -17,6 +17,8 @@ const FACT_TYPES = new Set([
 ]);
 const EVENT_TYPES = new Set(["status"]);
 const STATUS_KEYS = ["working", "waiting", "blocked", "check"];
+const GROUP_FIELDS = new Set(["agent", "harness", "model", "effort", "kind", "config"]);
+const DEFAULT_MIN_N = 5;
 
 function runDataPaths() {
   const dotagentsDir = path.dirname(STATE);
@@ -225,6 +227,11 @@ function shortCommit(commit) {
   return commit.slice(0, 7);
 }
 
+function normalizeWorkmuxVersion(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  return raw.trim().replace(/^workmux\s+/, "");
+}
+
 function summarizeRun(bucket) {
   const { header, start, handoff, outcome, cost, interventions, statusEvents } = bucket;
   const startedAt = start?.at || toIsoFromUnix(header?.started_at) || null;
@@ -262,6 +269,10 @@ function summarizeRun(bucket) {
     tokens,
     cost_usd,
     _startedMs: startedMs,
+    _endedMs: endedMs,
+    _hasOutcome: outcome !== null,
+    _workmuxVersion: normalizeWorkmuxVersion(start?.config?.workmux_version ?? header?.workmux_version ?? null),
+    _configCommit: shortCommit(start?.config?.commit),
     _parentRunId: start?.parent_run_id ?? header?.parent_run_id ?? null,
     _rootRunId: start?.root_run_id ?? null,
   };
@@ -340,6 +351,10 @@ function collapseChains(runs) {
       cost_usd: sumNullable(members.map((m) => m.cost_usd), true),
       chain_run_ids: members.map((m) => m.run_id),
       _startedMs: root._startedMs,
+      _endedMs: last._endedMs,
+      _hasOutcome: last._hasOutcome,
+      _workmuxVersion: root._workmuxVersion,
+      _configCommit: root._configCommit,
     });
   }
   chained.sort(compareByStart);
@@ -347,8 +362,287 @@ function collapseChains(runs) {
 }
 
 function stripInternal(run) {
-  const { _startedMs, _parentRunId, _rootRunId, ...publicRow } = run;
+  const {
+    _startedMs,
+    _endedMs,
+    _hasOutcome,
+    _workmuxVersion,
+    _configCommit,
+    _parentRunId,
+    _rootRunId,
+    ...publicRow
+  } = run;
   return publicRow;
+}
+
+function parseByFlag(raw) {
+  const fields = String(raw).split(",").map((s) => s.trim());
+  if (!fields.length || fields.some((f) => !f)) {
+    die(`bad --by "${raw}" (comma-separated list of: ${[...GROUP_FIELDS].join(", ")})`);
+  }
+  const unique = [];
+  for (const field of fields) {
+    if (!GROUP_FIELDS.has(field)) {
+      die(`unknown --by field "${field}" (use: ${[...GROUP_FIELDS].join(", ")})`);
+    }
+    if (!unique.includes(field)) unique.push(field);
+  }
+  return unique;
+}
+
+function parseMinN(raw) {
+  if (raw === undefined) return DEFAULT_MIN_N;
+  const text = String(raw);
+  if (!/^\d+$/.test(text) || Number(text) < 1) {
+    die(`bad --min-n "${text}" (use a positive integer)`);
+  }
+  return Number(text);
+}
+
+function roundTo(value, digits) {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function finiteNumbers(values) {
+  return values.filter((v) => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
+}
+
+function median(sortedValues) {
+  const n = sortedValues.length;
+  if (!n) return null;
+  const mid = Math.floor(n / 2);
+  return n % 2 === 1 ? sortedValues[mid] : (sortedValues[mid - 1] + sortedValues[mid]) / 2;
+}
+
+function percentile90(sortedValues) {
+  const n = sortedValues.length;
+  if (!n) return null;
+  return sortedValues[Math.ceil(0.9 * n) - 1];
+}
+
+function groupKeyValue(run, field) {
+  if (field === "config") {
+    const commit = run._configCommit;
+    const wm = run._workmuxVersion;
+    if (!commit && !wm) return null;
+    if (commit && wm) return `${commit} (${wm})`;
+    return commit || wm;
+  }
+  return run[field] ?? null;
+}
+
+function isExcludedFromSuccess(run) {
+  return run.kind === "report" || run.origin === "hand-spawned" || run.stop_reason === "dead-spawn";
+}
+
+function isEndedRun(run) {
+  return run._endedMs !== null || (run._hasOutcome && run.stop_reason !== null);
+}
+
+function computeWaitingShare(runs) {
+  let waiting = 0;
+  let total = 0;
+  for (const r of runs) {
+    if (r.waiting === null || r.working === null) continue;
+    const rowTotal = (r.working || 0) + (r.waiting || 0) + (r.blocked || 0) + (r.check || 0);
+    if (rowTotal <= 0) continue;
+    waiting += r.waiting;
+    total += rowTotal;
+  }
+  return total > 0 ? roundTo(waiting / total, 4) : null;
+}
+
+function summarizeGroup(entry, minN) {
+  const { label, keys, runs } = entry;
+  const totalRuns = runs.length;
+  const reportCount = runs.filter((r) => r.kind === "report").length;
+  const handSpawnedCount = runs.filter((r) => r.origin === "hand-spawned").length;
+  const deadSpawnCount = runs.filter((r) => r.stop_reason === "dead-spawn").length;
+  const eligible = runs.filter((r) => !isExcludedFromSuccess(r) && r.success !== null);
+  const successes = eligible.filter((r) => r.success === true).length;
+  const mergedPrs = runs.filter((r) => r.stop_reason === "merged").length;
+  const tooFew = totalRuns < minN;
+
+  const timedRuns = runs.filter((r) => r._startedMs !== null).sort(compareByStart);
+  const firstRun = timedRuns[0] ?? null;
+  const lastRun = timedRuns[timedRuns.length - 1] ?? null;
+
+  const base = {
+    group: label,
+    keys,
+    runs: totalRuns,
+    too_few_runs: tooFew,
+    eligible_for_success: eligible.length,
+    successes,
+    merged_prs: mergedPrs,
+    excluded: {
+      report: reportCount,
+      hand_spawned: handSpawnedCount,
+      dead_spawn: deadSpawnCount,
+    },
+    first_started_at: firstRun?.started_at ?? null,
+    last_started_at: lastRun?.started_at ?? null,
+    _firstStartedMs: firstRun?._startedMs ?? null,
+  };
+
+  if (tooFew) {
+    return {
+      ...base,
+      success_rate: null,
+      cycle_median_seconds: null,
+      cycle_p90_seconds: null,
+      cost_median_usd: null,
+      cost_per_merged_pr_usd: null,
+      tokens_median: null,
+      interventions_per_run: null,
+      handoffs_per_run: null,
+      waiting_share: null,
+    };
+  }
+
+  const cycles = finiteNumbers(runs.map((r) => r.spawn_to_merge_seconds));
+  const costs = finiteNumbers(runs.map((r) => r.cost_usd));
+  const tokens = finiteNumbers(runs.map((r) => r.tokens));
+  const totalCost = costs.reduce((sum, v) => sum + v, 0);
+  const cycleMed = median(cycles);
+  const cycleP90 = percentile90(cycles);
+  const costMed = median(costs);
+  const tokMed = median(tokens);
+  const totalInterventions = runs.reduce((sum, r) => sum + r.interventions, 0);
+  const totalHandoffs = runs.reduce((sum, r) => sum + r.handoffs, 0);
+
+  return {
+    ...base,
+    success_rate: eligible.length > 0 ? roundTo(successes / eligible.length, 4) : null,
+    cycle_median_seconds: cycleMed !== null ? Math.round(cycleMed) : null,
+    cycle_p90_seconds: cycleP90 !== null ? Math.round(cycleP90) : null,
+    cost_median_usd: costMed !== null ? roundTo(costMed, 6) : null,
+    cost_per_merged_pr_usd: mergedPrs > 0 && costs.length > 0 ? roundTo(totalCost / mergedPrs, 6) : null,
+    tokens_median: tokMed !== null ? Math.round(tokMed) : null,
+    interventions_per_run: roundTo(totalInterventions / totalRuns, 4),
+    handoffs_per_run: roundTo(totalHandoffs / totalRuns, 4),
+    waiting_share: computeWaitingShare(runs),
+  };
+}
+
+function compareByTime(a, b) {
+  const am = a._firstStartedMs;
+  const bm = b._firstStartedMs;
+  if (am === null && bm === null) return a.group.localeCompare(b.group);
+  if (am === null) return 1;
+  if (bm === null) return -1;
+  return am - bm || a.group.localeCompare(b.group);
+}
+
+function buildGroupSummary(runs, byFields, minN) {
+  const grouped = new Map();
+  for (const run of runs) {
+    const keys = {};
+    const parts = [];
+    for (const field of byFields) {
+      const value = groupKeyValue(run, field);
+      keys[field] = value;
+      parts.push(value ?? "-");
+    }
+    const label = parts.join(" / ");
+    if (!grouped.has(label)) grouped.set(label, { label, keys, runs: [] });
+    grouped.get(label).runs.push(run);
+  }
+
+  const groups = [...grouped.values()].map((entry) => summarizeGroup(entry, minN));
+  if (byFields.includes("config")) groups.sort(compareByTime);
+  else groups.sort((a, b) => b.runs - a.runs || a.group.localeCompare(b.group));
+
+  const timedRuns = runs.filter((r) => r._startedMs !== null).sort(compareByStart);
+  const summary = {
+    from: timedRuns[0]?.started_at ?? null,
+    to: timedRuns[timedRuns.length - 1]?.started_at ?? null,
+    total_runs: runs.length,
+    missing_outcome: runs.filter((r) => !r._hasOutcome).length,
+    missing_cost: runs.filter((r) => r.cost_usd === null).length,
+  };
+
+  return {
+    summary,
+    groups: groups.map(({ _firstStartedMs, ...rest }) => rest),
+  };
+}
+
+function formatPct(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "-";
+  return `${Math.round(value * 100)}%`;
+}
+
+function formatUsd(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "-";
+  return `$${value.toFixed(2)}`;
+}
+
+function formatRate(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "-";
+  return value.toFixed(2);
+}
+
+function printSummaryHeader(summary) {
+  const range = summary.from && summary.to
+    ? `${formatStart(summary.from)} to ${formatStart(summary.to)}`
+    : "none";
+  console.log(
+    `Summary: ${range} | total runs: ${summary.total_runs} | missing outcome: ${summary.missing_outcome} | missing cost: ${summary.missing_cost}`,
+  );
+}
+
+function printGroupedTable(summary, groups) {
+  printSummaryHeader(summary);
+  if (!groups.length) return;
+  const headers = [
+    "GROUP", "RUNS", "REPORT", "HAND", "DEAD",
+    "SUCCESS", "CYCLE MED", "CYCLE P90", "COST MED", "$/MERGED",
+    "TOK MED", "INT/RUN", "HO/RUN", "WAIT%",
+  ];
+  const fullRows = groups.map((g) => {
+    const counts = [
+      g.group,
+      String(g.runs),
+      String(g.excluded.report),
+      String(g.excluded.hand_spawned),
+      String(g.excluded.dead_spawn),
+    ];
+    if (g.too_few_runs) return { counts, rates: null };
+    return {
+      counts,
+      rates: [
+        formatPct(g.success_rate),
+        formatDuration(g.cycle_median_seconds),
+        formatDuration(g.cycle_p90_seconds),
+        formatUsd(g.cost_median_usd),
+        formatUsd(g.cost_per_merged_pr_usd),
+        g.tokens_median !== null ? String(g.tokens_median) : "-",
+        formatRate(g.interventions_per_run),
+        formatRate(g.handoffs_per_run),
+        formatPct(g.waiting_share),
+      ],
+    };
+  });
+  const countWidths = headers.slice(0, 5).map((h, i) => Math.max(h.length, ...fullRows.map((r) => r.counts[i].length)));
+  const rateWidths = headers.slice(5).map((h, i) => Math.max(
+    h.length,
+    ...fullRows.map((r) => (r.rates ? r.rates[i].length : 0)),
+  ));
+  console.log([
+    ...headers.slice(0, 5).map((h, i) => h.padEnd(countWidths[i])),
+    ...headers.slice(5).map((h, i) => (i === 8 ? h : h.padEnd(rateWidths[i]))),
+  ].join("  "));
+  for (const row of fullRows) {
+    const left = row.counts.map((c, i) => c.padEnd(countWidths[i])).join("  ");
+    if (!row.rates) {
+      console.log(`${left}  too few runs`);
+      continue;
+    }
+    const right = row.rates.map((c, i) => (i === 8 ? c : c.padEnd(rateWidths[i]))).join("  ");
+    console.log(`${left}  ${right}`);
+  }
 }
 
 function collectRunTimeline(data, runId) {
@@ -483,7 +777,8 @@ export function runsReport(opts = {}) {
   const untilMs = parseDateBound(opts.until, "--until", true);
 
   let runs = [...buildBuckets(data).values()].map(summarizeRun);
-  runs = opts.chains ? collapseChains(runs) : runs.sort(compareByStart);
+  const useChains = Boolean(opts.chains || opts.by !== undefined);
+  runs = useChains ? collapseChains(runs) : runs.sort(compareByStart);
   if (sinceMs !== null || untilMs !== null) {
     runs = runs.filter((r) => {
       if (r._startedMs === null) return false;
@@ -491,6 +786,26 @@ export function runsReport(opts = {}) {
       if (untilMs !== null && r._startedMs > untilMs) return false;
       return true;
     });
+  }
+  if (opts.by !== undefined) {
+    const byFields = parseByFlag(opts.by);
+    const minN = parseMinN(opts["min-n"]);
+    const endedRuns = runs.filter(isEndedRun);
+    const { summary, groups } = buildGroupSummary(endedRuns, byFields, minN);
+    if (opts.json) {
+      console.log(JSON.stringify({
+        schema_version: SCHEMA_VERSION,
+        by: byFields,
+        min_n: minN,
+        summary,
+        groups,
+        skipped: data.skipped,
+      }, null, 2));
+      return;
+    }
+    printGroupedTable(summary, groups);
+    printSkipped(data.skipped);
+    return;
   }
   const outputRuns = runs.map(stripInternal);
 
