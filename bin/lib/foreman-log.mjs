@@ -1,14 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
 import { program } from "./cli.mjs";
+import { CONFIG } from "./config.mjs";
 import { PERSONAL_OWNER } from "./git.mjs";
 import { STATE } from "./state.mjs";
 
 export const DECISIONS = path.join(path.dirname(STATE), "foreman-decisions.jsonl");
-export const MAX_ROW_BYTES = 4096;
-const MAX_REASON = 200;
+const { max_row_bytes: MAX_ROW_BYTES, max_reason_chars: MAX_REASON } = CONFIG.foreman.digest;
 
-const PROPOSAL_PRS = (facts) => new Set([...facts.values()].map((f) => f.pr).filter(Number.isInteger));
+function proposalPrs(readFacts) {
+  try {
+    return new Set([...readFacts().values()].map((f) => f.pr).filter(Number.isInteger));
+  } catch (e) {
+    console.error(`${program}: warning: proposal facts not read: ${e.message.replaceAll("\n", " ")}`);
+    return new Set();
+  }
+}
 
 export function sourceOf(item) {
   if (item.startsWith("ci:")) return "ci";
@@ -44,8 +51,8 @@ function outcomeRow(o, { repoSlug, proposals }) {
  * One row per foreman cycle, appended to the decision log the weekly digest reads. Ids, counts and enums only.
  * A failed write warns and never changes the cycle's answer.
  */
-export function appendCycle({ input, slug, answer, outcomes, parked, quota, proposalFacts }) {
-  const proposals = PROPOSAL_PRS(proposalFacts);
+export function appendCycle({ input, slug, answer, outcomes, parked, quota, readProposals }) {
+  const proposals = proposalPrs(readProposals);
   const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const row = {
     schema_version: 1, at, type: "cycle", repo: slug, loop_id: input.loop_id ?? null, cycle: input.cycle ?? null,
@@ -66,6 +73,14 @@ export function appendCycle({ input, slug, answer, outcomes, parked, quota, prop
   }
 }
 
+function parseRow(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
 export function readCycles(since, until) {
   let text;
   try {
@@ -74,17 +89,5 @@ export function readCycles(since, until) {
     if (e.code === "ENOENT") return [];
     throw e;
   }
-  const rows = [];
-  for (const line of text.split("\n")) {
-    if (!line) continue;
-    let row;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const t = Date.parse(row?.at);
-    if (row?.type === "cycle" && t >= since && t < until) rows.push(row);
-  }
-  return rows;
+  return text.split("\n").map(parseRow).filter((row) => row?.type === "cycle" && Date.parse(row.at) >= since && Date.parse(row.at) < until);
 }

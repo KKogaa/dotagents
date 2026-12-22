@@ -563,7 +563,7 @@ export function foremanCycle(opts) {
     policy_state: { ...input.policy_state, started, ...(hasAssignments ? { assignments } : {}), ...park.state,
       ...(quota.windows ? { quota: quota.windows } : {}) } };
   appendCycle({ input, slug, answer, outcomes, parked: input.parked.length, quota: quota.windows,
-    proposalFacts: readLatestFacts("proposal") });
+    readProposals: () => readLatestFacts("proposal") });
   console.log(JSON.stringify(answer));
 }
 
