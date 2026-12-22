@@ -137,7 +137,6 @@ function addToBoard({ gh, slug, project, deadline }, number) {
 
 const hasTimeToFile = ({ deadline, config }) => deadline - Date.now() >= config.issue_reserve_seconds * 1000;
 
-/** Retries the issues an earlier cycle filed but could not put on the board. */
 function retryUnboarded(context) {
   const left = [];
   const notes = [];
@@ -210,7 +209,6 @@ function propose(context) {
   return { note: [summary, ...notes].join("; "), filed: filed.length };
 }
 
-/** The last foreman source: never dispatches, only files `needs-decision` issues, and never fails the cycle. */
 export function runProposer(context) {
   const run = { ...context, ran: false };
   let result;

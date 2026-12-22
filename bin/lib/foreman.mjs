@@ -345,7 +345,6 @@ function proposerEnabled() {
   return true;
 }
 
-/** The explorer spends its own harness's quota, held to the same slice and ceiling as dispatches. */
 function proposerQuota({ quotaCfg, evals, live, counts, now, retryAt, disabled, marks, prior }) {
   const { harness } = FOREMAN.proposer;
   const ev = evals[harness] ?? evaluateKey(harness, { quotaCfg, live, counts, prior: { [harness]: prior }, now, retryAt, disabled });
