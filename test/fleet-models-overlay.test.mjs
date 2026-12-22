@@ -172,6 +172,7 @@ test("invalid overlays throw clear errors naming the file path and doctor report
     ["invalid JSON", "{bad json", /invalid JSON/],
     ["non-object root", "[]", /top-level value must be a JSON object/],
     ["type mismatch", { workmux: { quota_patterns: {} } }, /workmux\.quota_patterns/],
+    ["primitive type mismatch", { workmux: { command_timeout_seconds: "fast" } }, /invalid type at "workmux\.command_timeout_seconds" \(expected number, got string\)/],
     ["top-level __proto__", '{"__proto__": {}}', /forbidden key "__proto__"/],
     ["nested constructor", '{"workmux":{"constructor":{}}}', /forbidden key "workmux\.constructor"/],
   ];

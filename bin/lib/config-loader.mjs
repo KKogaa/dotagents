@@ -45,7 +45,7 @@ function deepMerge(base, overlay, overlayFile, prefix = "") {
       out[key] = overlayVal;
       continue;
     }
-    if (baseIsObj !== overlayIsObj || baseIsArr !== overlayIsArr) {
+    if (valueType(baseVal) !== valueType(overlayVal)) {
       throw new Error(`${overlayFile}: invalid type at "${keyPath}" (expected ${valueType(baseVal)}, got ${valueType(overlayVal)})`);
     }
     out[key] = overlayVal;
