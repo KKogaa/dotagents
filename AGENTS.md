@@ -13,7 +13,7 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 | Task | Command |
 |---|---|
 | Is everything installed, at the right version, and generated? | `bin/dotagents doctor --json` |
-| Fix what's broken (pinned rulesync, `~/.aiglobal` link, installs, generate, 10-minute worker cleanup timer) | `bin/dotagents setup` (pass `--no-timer` or `DOTAGENTS_NO_CLEANUP_TIMER=1` to opt out of the timer) |
+| Fix what's broken (pinned rulesync, `~/.aiglobal` link, installs, generate, 10-minute worker cleanup timer, workmux watchdog timer) | `bin/dotagents setup` (pass `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or `DOTAGENTS_NO_WATCHDOG=1` to opt out) |
 | Fresh machine, or Node too old | `./setup.sh` |
 | What's installed? | `bin/dotagents list --json` |
 | Add skills from a GitHub repo | `bin/dotagents add-skill <owner/repo> --skills a,b [--path skills] [--ref tag]` |

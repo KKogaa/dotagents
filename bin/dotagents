@@ -385,6 +385,7 @@ function doctor(json = false) {
         : warn(`${tool} not on PATH: bin/dotagents setup (links it into ~/.local/bin)`);
     }
     checkCleanupTimer({ ok, warn, say });
+    checkWatchdogTimer({ ok, warn, say });
   }
 
   log("\nFleet worker context");
@@ -647,6 +648,80 @@ export function installCleanupTimer(opts) {
   }
 }
 
+function workmuxSupportsWatchdog() {
+  const r = spawnSync("workmux", ["foreman", "watchdog", "--help"], { encoding: "utf8" });
+  return !r.error && r.status === 0;
+}
+
+function checkWatchdogTimer({ ok, warn, say }) {
+  if (process.env.DOTAGENTS_NO_WATCHDOG === "1") {
+    say("skip", "workmux watchdog timer disabled (DOTAGENTS_NO_WATCHDOG=1)");
+    return;
+  }
+  if (process.platform === "darwin") {
+    say("skip", "workmux watchdog timer: launchd not yet supported on macOS (run workmux foreman watchdog manually or via cron)");
+    return;
+  }
+  if (process.platform !== "linux") return;
+  if (!workmuxSupportsWatchdog()) {
+    say("skip", "watchdog: needs a newer workmux");
+    return;
+  }
+  const r = spawnSync("workmux", ["foreman", "watchdog", "status"], { encoding: "utf8" });
+  if (r.error || r.status !== 0) {
+    const detail = (r.stderr || r.stdout || r.error?.message || `exit ${r.status}`).trim();
+    warn(`workmux watchdog timer status unavailable (${detail}): workmux foreman watchdog install`);
+    return;
+  }
+  const fields = new Map(
+    r.stdout.split("\n")
+      .map((line) => line.match(/^([^:]+):\s*(.*)$/))
+      .filter(Boolean)
+      .map(([, key, value]) => [key.trim().toLowerCase(), value.trim()]),
+  );
+  const installed = fields.get("installed");
+  const enabled = fields.get("enabled");
+  if (installed !== "yes") {
+    warn("workmux watchdog timer not installed: workmux foreman watchdog install (or bin/dotagents setup; opt out: --no-timer or DOTAGENTS_NO_WATCHDOG=1)");
+    return;
+  }
+  if (enabled !== "enabled" && enabled !== "active") {
+    warn(`workmux watchdog timer installed but ${enabled || "disabled"}: workmux foreman watchdog install`);
+    return;
+  }
+  const lastRun = fields.get("last run");
+  ok(`workmux watchdog timer installed (${enabled}${lastRun ? `, last run ${lastRun}` : ""})`);
+}
+
+export function installWatchdogTimer(opts) {
+  if (opts["no-timer"] || process.env.DOTAGENTS_NO_WATCHDOG === "1") {
+    const reason = opts["no-timer"] ? "--no-timer" : "DOTAGENTS_NO_WATCHDOG=1";
+    console.log(`skipped workmux watchdog timer (opted out via ${reason})`);
+    return;
+  }
+  if (process.platform === "darwin") {
+    console.log("workmux watchdog timer: launchd not yet supported on macOS (follow-up); run workmux foreman watchdog manually or via cron");
+    return;
+  }
+  if (process.platform !== "linux") return;
+  if (!onPath("workmux")) {
+    console.log("skipped workmux watchdog timer: workmux not on PATH");
+    return;
+  }
+  if (!workmuxSupportsWatchdog()) {
+    console.log("watchdog: needs a newer workmux");
+    return;
+  }
+  const r = spawnSync("workmux", ["foreman", "watchdog", "install"], { encoding: "utf8" });
+  if (r.error || r.status !== 0) {
+    const detail = (r.stderr || r.stdout || r.error?.message || `exit ${r.status}`).trim();
+    console.log(`workmux watchdog timer: install failed (${detail}); run \`workmux foreman watchdog install\` to retry`);
+    return;
+  }
+  const summary = (r.stdout || "").trim().replace(/\s+/g, " ");
+  console.log(`workmux watchdog timer: ${summary || "installed"}`);
+}
+
 async function setup(opts) {
   const node = process.versions.node;
   if (!satisfies(node, REQ.node)) {
@@ -664,6 +739,7 @@ async function setup(opts) {
   await install(opts);
   linkFleetTools();
   installCleanupTimer(opts);
+  installWatchdogTimer(opts);
   console.log("");
   process.exit(doctor() ? 1 : 0);
 }
