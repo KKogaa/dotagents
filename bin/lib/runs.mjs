@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { die } from "./cli.mjs";
+import { toktopCost } from "./router.mjs";
 import { STATE } from "./state.mjs";
 
 const SCHEMA_VERSION = 1;
@@ -275,6 +276,7 @@ function summarizeRun(bucket) {
     _configCommit: shortCommit(start?.config?.commit),
     _parentRunId: start?.parent_run_id ?? header?.parent_run_id ?? null,
     _rootRunId: start?.root_run_id ?? null,
+    _spawnCwds: typeof start?.spawn_cwd === "string" && start.spawn_cwd.trim() ? [start.spawn_cwd.trim()] : [],
   };
 }
 
@@ -355,6 +357,7 @@ function collapseChains(runs) {
       _hasOutcome: last._hasOutcome,
       _workmuxVersion: root._workmuxVersion,
       _configCommit: root._configCommit,
+      _spawnCwds: members.flatMap((m) => m._spawnCwds || []),
     });
   }
   chained.sort(compareByStart);
@@ -370,6 +373,7 @@ function stripInternal(run) {
     _configCommit,
     _parentRunId,
     _rootRunId,
+    _spawnCwds,
     ...publicRow
   } = run;
   return publicRow;
@@ -794,6 +798,109 @@ function printTimeline(runId, events, skipped, asJson) {
   printSkipped(skipped);
 }
 
+function normalizeCwd(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed ? path.resolve(trimmed) : null;
+}
+
+function collectWorkerWorktrees(buckets) {
+  const worktrees = new Set();
+  for (const bucket of buckets.values()) {
+    const fromHeader = normalizeCwd(bucket.header?.worktree_path);
+    const fromStart = normalizeCwd(bucket.start?.worktree_path);
+    if (fromHeader) worktrees.add(fromHeader);
+    if (fromStart) worktrees.add(fromStart);
+  }
+  return worktrees;
+}
+
+function overheadTimeRange(endedRuns, summary) {
+  const since = summary.from ?? null;
+  const endCandidates = endedRuns
+    .map((r) => (typeof r._endedMs === "number" && Number.isFinite(r._endedMs) ? r._endedMs : r._startedMs))
+    .filter((ms) => typeof ms === "number" && Number.isFinite(ms));
+  const until = endCandidates.length
+    ? new Date(Math.max(...endCandidates)).toISOString().replace(/\.\d+Z$/, "Z")
+    : (summary.to ?? null);
+  return { since, until };
+}
+
+function computeOrchestratorOverhead(endedRuns, buckets, summary) {
+  const workerCostRaw = sumNullable(endedRuns.map((r) => r.cost_usd), true);
+  const workerWorktrees = collectWorkerWorktrees(buckets);
+  const seen = new Set();
+  const cwds = [];
+  const excluded = [];
+  for (const raw of endedRuns.flatMap((r) => r._spawnCwds || [])) {
+    const cwd = normalizeCwd(raw);
+    if (!cwd || seen.has(cwd)) continue;
+    seen.add(cwd);
+    if (workerWorktrees.has(cwd)) excluded.push(cwd);
+    else cwds.push(cwd);
+  }
+  const unavailable = {
+    available: false,
+    cwds,
+    excluded_cwds: excluded,
+    scope: null,
+    tokens: null,
+    cost_usd: null,
+    worker_cost_usd: workerCostRaw,
+    pct_of_worker_cost: null,
+  };
+  if (!cwds.length && !excluded.length) return unavailable;
+  if (!cwds.length) {
+    return {
+      available: true,
+      cwds: [],
+      excluded_cwds: excluded,
+      scope: null,
+      tokens: 0,
+      cost_usd: 0,
+      worker_cost_usd: workerCostRaw,
+      pct_of_worker_cost: workerCostRaw && workerCostRaw > 0 ? 0 : null,
+    };
+  }
+  const range = overheadTimeRange(endedRuns, summary);
+  const entries = [];
+  const scopes = new Set();
+  for (const cwd of cwds) {
+    const cost = toktopCost(cwd, range);
+    if (!Array.isArray(cost?.entries)) return unavailable;
+    if (cost.scope) scopes.add(cost.scope);
+    entries.push(...cost.entries);
+  }
+  const { tokens, cost_usd } = computeCostTotals({ entries });
+  const pct = cost_usd !== null && workerCostRaw !== null && workerCostRaw > 0
+    ? roundTo((cost_usd / workerCostRaw) * 100, 1)
+    : null;
+  const scope = scopes.has("worktree") ? "worktree" : (scopes.has("run") ? "run" : null);
+  return {
+    available: true,
+    cwds,
+    excluded_cwds: excluded,
+    scope,
+    tokens,
+    cost_usd,
+    worker_cost_usd: workerCostRaw,
+    pct_of_worker_cost: pct,
+  };
+}
+
+function printOrchestratorOverhead(overhead) {
+  if (!overhead.available) {
+    console.log("orchestrator overhead: not available");
+    return;
+  }
+  const tokensText = overhead.tokens !== null ? `${overhead.tokens} tokens` : "- tokens";
+  const costText = overhead.cost_usd !== null ? `$${overhead.cost_usd.toFixed(2)}` : "-";
+  const pctText = overhead.pct_of_worker_cost !== null
+    ? ` (${overhead.pct_of_worker_cost}% of worker cost)`
+    : "";
+  console.log(`orchestrator overhead: ${tokensText}, ${costText}${pctText}`);
+}
+
 export function runsReport(opts = {}) {
   const data = readAllRunData();
   if (opts.run) {
@@ -804,7 +911,8 @@ export function runsReport(opts = {}) {
   const sinceMs = parseDateBound(opts.since, "--since", false);
   const untilMs = parseDateBound(opts.until, "--until", true);
 
-  let runs = [...buildBuckets(data).values()].map(summarizeRun);
+  const buckets = buildBuckets(data);
+  let runs = [...buckets.values()].map(summarizeRun);
   const hasBy = Object.hasOwn(opts, "by");
   const useChains = Boolean(opts.chains || hasBy);
   runs = useChains ? collapseChains(runs) : runs.sort(compareByStart);
@@ -821,6 +929,7 @@ export function runsReport(opts = {}) {
     const minN = parseMinN(opts["min-n"]);
     const endedRuns = runs.filter(isEndedRun);
     const { summary, groups } = buildGroupSummary(endedRuns, byFields, minN);
+    const overhead = computeOrchestratorOverhead(endedRuns, buckets, summary);
     if (opts.json) {
       console.log(JSON.stringify({
         schema_version: SCHEMA_VERSION,
@@ -828,11 +937,13 @@ export function runsReport(opts = {}) {
         min_n: minN,
         summary,
         groups,
+        orchestrator_overhead: overhead,
         skipped: data.skipped,
       }, null, 2));
       return;
     }
     printGroupedTable(summary, groups);
+    printOrchestratorOverhead(overhead);
     printSkipped(data.skipped);
     return;
   }
