@@ -75,6 +75,14 @@
 //   fleet-route runs backfill [--dry-run]
 //       Backfill start and outcome rows (source: "backfill", config: null) for runs without an
 //       outcome row, finding each PR by repo and branch. Idempotent; --dry-run writes nothing.
+//   fleet-route propose [--open]
+//       Compare each role's first candidate with the later ones on ended runs (success = PR
+//       merged with passing CI; quota and handoff stops left out). Fewer than `proposal.min_runs`
+//       runs on either side is "not enough data"; a later candidate at least
+//       `proposal.min_advantage` better is proposed as first. Works in a throwaway clone of
+//       KKogaa/dotagents. Without --open it only reports; with it, pushes a branch touching
+//       fleet-models.json and the fleet skill's model table, opens a PR (never merges it) and
+//       records a `proposal` fact.
 //   fleet-route roles
 //       The roles, their agents and candidates from fleet-models.json.
 //
@@ -103,6 +111,7 @@ import { CONFIG } from "./lib/config.mjs";
 import { foremanCycle } from "./lib/foreman.mjs";
 import { foremanDigest } from "./lib/foreman-digest.mjs";
 import { permissions } from "./lib/permissions.mjs";
+import { propose } from "./lib/proposal.mjs";
 import { mark, pick, sync, usageReport } from "./lib/router.mjs";
 import { runsBackfill } from "./lib/runs-backfill.mjs";
 import { runsReport } from "./lib/runs.mjs";
@@ -131,6 +140,7 @@ const commands = {
   mark: () => mark(pos[0], pos[1], opts),
   sync: () => sync({ dryRun: !!opts["dry-run"], json: !!opts.json }, SOURCE),
   permissions: () => permissions(opts),
+  propose: () => propose(opts),
   "foreman-cycle": () => foremanCycle(opts),
   "foreman-digest": () => foremanDigest(opts),
   runs: () => (pos[0] === "backfill" ? runsBackfill(opts) : runsReport(opts)),

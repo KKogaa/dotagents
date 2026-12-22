@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +9,7 @@ import {
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
-import { MAX_ROW_BYTES, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact } from "./facts.mjs";
+import { MAX_ROW_BYTES, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
 import { reviewRounds } from "./reviews.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
@@ -179,7 +179,6 @@ function workerMetadata(agent, choice, runId, parentRunId) {
   ].flatMap((value) => ["--meta", value]);
 }
 
-const newRunId = () => `${Math.floor(Date.now() / 1000).toString(16)}-${randomBytes(8).toString("hex")}`;
 
 function configVersion() {
   const commit = gitTry(ROOT, ["rev-parse", "--short", "HEAD"])?.trim();

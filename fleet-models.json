@@ -21,6 +21,7 @@
   },
   "merge": { "grace_seconds": 90, "timeout_minutes": 60, "poll_seconds": 30, "max_poll_seconds": 300 },
   "rework": { "window_days": 14, "pr_list_limit": 500 },
+  "proposal": { "min_runs": 10, "min_advantage": 0.15 },
   "cleanup": {
     "idle_hours": 24
   },

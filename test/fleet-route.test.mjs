@@ -217,7 +217,10 @@ const agent = (worktree, kind, status, extra = {}) => ({
   workdir: `/nowhere/proj__worktrees/${worktree}`, agent_kind: kind, updated_ts: ts(-60e3), ...extra,
 });
 
-function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers = {}, state: initial = {}, config = null } = {}) {
+const PINNED_ROLES = JSON.parse(fs.readFileSync(new URL("./fixtures/fleet-roles.json", import.meta.url), "utf8"));
+const pinRoles = (models) => Object.entries(structuredClone(PINNED_ROLES)).forEach(([role, r]) => { models.roles[role].candidates = r.candidates; });
+
+function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers = {}, state: initial = {}, config = null, shipped = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-route-test-"));
   tempDirs.push(dir);
   const bin = path.join(dir, "bin");
@@ -260,6 +263,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   let script = SCRIPT;
   if (config) {
     const models = JSON.parse(fs.readFileSync(path.join(path.dirname(SCRIPT), "..", "fleet-models.json"), "utf8"));
+    pinRoles(models);
     config(models);
     fs.mkdirSync(path.join(dir, "repo", "bin"), { recursive: true });
     fs.writeFileSync(path.join(dir, "repo", "fleet-models.json"), JSON.stringify(models));
@@ -272,6 +276,11 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     fs.copyFileSync(path.join(path.dirname(SCRIPT), "board"), path.join(dir, "repo", "bin", "board"));
     fs.copyFileSync(path.join(path.dirname(SCRIPT), "fleet-merge"), path.join(dir, "repo", "bin", "fleet-merge"));
     fs.cpSync(path.join(path.dirname(SCRIPT), "lib"), path.join(dir, "repo", "bin", "lib"), { recursive: true });
+  }
+  if (!config && !shipped) {
+    const overlay = path.join(env.XDG_CONFIG_HOME, "dotagents", "fleet-models.local.json");
+    fs.mkdirSync(path.dirname(overlay), { recursive: true });
+    fs.writeFileSync(overlay, JSON.stringify({ roles: PINNED_ROLES }));
   }
   const run = (...args) => {
     const r = spawnSync(process.execPath, [script, ...args], { env, encoding: "utf8", cwd: dir });
@@ -549,7 +558,7 @@ const addedRunId = (t) => t.wmCalls().find((c) => c.args[0] === "add" && !c.args
   .args.find((a) => a.startsWith("run_id="))?.slice("run_id=".length);
 
 test("spawn appends one start row with the run id, the worker and the config version, and none of the prompt", () => {
-  const t = setup({ metaSupport: true, runIdSupport: true, ledger: "unused", version: "workmux 1.2.3" });
+  const t = setup({ metaSupport: true, runIdSupport: true, ledger: "unused", version: "workmux 1.2.3" }, { shipped: true });
   const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
   const w = spawnJson(t, repo, "--prompt", `Use ${SECRET} to log in`);
   const [row, ...more] = facts(t);
