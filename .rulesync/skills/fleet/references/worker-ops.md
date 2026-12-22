@@ -328,6 +328,17 @@ Config validation still compares the configured values (`ceiling_pct` below `blo
 Reasons name both caps (`weekly 62/80 (cap 60, ramped: resets in 30h)`) and `fleet-route usage`
 prints the effective cap per window. Remove `quota.ramp` to turn ramping off.
 
+## Daily dollar budget (`foreman.budget.usd_per_day`)
+
+Optional, next to `foreman.quota`: `"budget": { "usd_per_day": 50 }` in `fleet-models.json`. Each
+`fleet-route foreman-cycle` sums the cost of the runs started today (local time) in the foreman's
+repo, from the latest `cost` fact per run ([run data](../../../../docs/fleet/run-data.md)). Once the sum
+reaches the budget the cycle returns `pause_until` the next local midnight, with the spent amount in the
+reason (`daily budget reached ($5.50 of $5.00 today)`). Runs with no price (no `cost` fact, or an entry
+with a null `cost_usd`) add nothing; the reason then says the total is partial and how many runs are not
+fully priced. A budget that is not a positive number is a config error. With no `budget` the check is skipped.
+If the quota also pauses the cycle, the later `until` wins and both reasons are shown.
+
 ## Balancing by pace and live workers (`quota.balance`)
 
 `pick`, `spawn` and `handoff` project each toktop window to reset instead of comparing raw
