@@ -3,10 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { shq } from "./cli.mjs";
+import { loadFleetConfig } from "./config-loader.mjs";
 
-const CONFIG_FILE = new URL("../../fleet-models.json", import.meta.url);
 let config;
-const seconds = (key) => (config ??= JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")).workmux || {})[key];
+const seconds = (key) => (config ??= loadFleetConfig().config.workmux || {})[key];
 
 export { shq };
 

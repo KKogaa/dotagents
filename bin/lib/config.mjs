@@ -1,14 +1,18 @@
-import { createHash } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { BASE_CONFIG_PATH, ROOT, defaultOverlayPath, loadFleetConfig } from "./config-loader.mjs";
 
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export { BASE_CONFIG_PATH, ROOT, defaultOverlayPath, loadFleetConfig };
 
-const models = fs.readFileSync(path.join(ROOT, "fleet-models.json"));
+let loaded;
+try {
+  loaded = loadFleetConfig();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
 
-export const CONFIG = JSON.parse(models.toString("utf8"));
-
-export const CONFIG_SHA256 = createHash("sha256").update(models).digest("hex");
-
+export const OVERLAY_PATH = loaded.overlay.path;
+export const OVERLAY = loaded.overlay;
+export const OVERLAY_APPLIED = loaded.overlay.applied;
+export const CONFIG = loaded.config;
+export const CONFIG_SHA256 = loaded.sha256;
 export const TERMINAL = { capture_lines: 80, gate_lines: 12, ...(CONFIG.workmux || {}) };

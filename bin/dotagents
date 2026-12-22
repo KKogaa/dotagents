@@ -15,6 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadFleetConfig } from "./lib/config-loader.mjs";
 import * as workmux from "./lib/workmux.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -398,7 +399,8 @@ function doctor(json = false) {
     chk.status === 0 ? ok("agy plugin dotagents is up to date") : fail("agy plugin dotagents is out of date: bin/dotagents setup (or bin/agy-plugin build)");
   }
   try {
-    JSON.parse(fs.readFileSync(path.join(ROOT, "fleet-models.json"), "utf8"));
+    const { overlay } = loadFleetConfig();
+    if (overlay.applied) ok(`overlay: ${overlay.path}`);
     const pick = spawnSync(path.join(ROOT, "bin", "fleet-route"), ["pick", "plan"], { encoding: "utf8" });
     pick.status === 0 ? ok(`fleet-route: ${pick.stdout.split("\n")[0]}`) : warn(`fleet-route has no harness for plan: ${(pick.stderr || pick.stdout).trim()}`);
   } catch (e) {
@@ -484,7 +486,13 @@ function checkOpenCodeModels({ ok, warn, fail }) {
 }
 
 function checkWorkerCompaction({ ok, fail }) {
-  const harnesses = readJson(path.join(ROOT, "fleet-models.json"))?.harnesses;
+  let harnesses;
+  try {
+    harnesses = loadFleetConfig().config?.harnesses;
+  } catch (e) {
+    fail(`fleet-models.json is invalid: ${e.message}`);
+    return;
+  }
   if (!harnesses || typeof harnesses !== "object" || Array.isArray(harnesses)) {
     fail("worker compaction settings missing from fleet-models.json");
     return;

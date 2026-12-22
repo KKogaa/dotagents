@@ -168,7 +168,9 @@ fallback. Both primary harnesses have every fleet agent and skill: Claude Code t
 rulesync, agy through the `dotagents` plugin that `bin/agy-plugin` builds.
 
 `~/.aiglobal/fleet-models.json` lists, for each role, the harness and model to try in
-order; `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in,
+order (machine-specific overrides live in `$XDG_CONFIG_HOME/dotagents/fleet-models.local.json`,
+default `~/.config/dotagents/fleet-models.local.json`: objects merge, arrays replace,
+`null` unsets; details in `references/worker-ops.md`); `~/.aiglobal/bin/fleet-route` picks the first one that is installed, signed in,
 under its `max_concurrent` live-worker cap and has quota left (read from toktop). Once its
 projected end-of-window usage (including a live-worker reservation) reaches
 `quota.balance.soft_projected_pct` (80%), the later candidate with the lowest projected

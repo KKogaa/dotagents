@@ -230,7 +230,8 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
     fs.writeFileSync(stateFile, JSON.stringify({ marks: {}, ...initial, workers }));
   }
   const env = {
-    PATH: `${bin}:/usr/bin:/bin`, HOME: home, XDG_STATE_HOME: path.join(dir, "state"),
+    PATH: `${bin}:/usr/bin:/bin`, HOME: home,
+    XDG_CONFIG_HOME: path.join(dir, "config"), XDG_STATE_HOME: path.join(dir, "state"),
     FAKE_WM_FIXTURE: fixture, FAKE_WM_LOG: path.join(dir, "workmux.log"),
     FAKE_GH_FIXTURE: ghFixture, FAKE_GH_LOG: path.join(dir, "gh.log"),
     FAKE_TMUX_LOG: path.join(dir, "tmux.log"),

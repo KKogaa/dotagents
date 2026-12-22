@@ -391,3 +391,20 @@ single unexplained quota-like error is only "suspected". Claude Code's limit mes
 gives a wall-clock reset with no date, so it is only "suspected" too: toktop's reading is
 what blocks Claude Code. A later finished turn clears what `sync` marked; manual marks
 are never touched. Marking by hand when `sync` can't read an error is in SKILL.md.
+
+## Local config overlay
+
+Keep machine-specific overrides out of the tracked `fleet-models.json` by writing a JSON
+object to `$XDG_CONFIG_HOME/dotagents/fleet-models.local.json` (default
+`~/.config/dotagents/fleet-models.local.json`):
+
+- Plain objects merge recursively (overlay keys win).
+- Arrays replace wholesale.
+- `null` overrides to unset or disable (e.g. `quota.balance: null`).
+- Invalid JSON, non-object roots, unreadable files, type mismatches, and prototype keys
+  (`__proto__`, `constructor`, `prototype`) fail with an error naming the overlay path
+  (and dotted key when applicable).
+- When applied, `fleet-route usage` prints `overlay: <path> (keys: ...)` as its first
+  line, `fleet-route pick --json` includes `"overlay": { "applied": true, "path", "keys" }`,
+  and `bin/dotagents doctor` reports `overlay: <path>`. All three omit it when no overlay
+  is present. `fleet-route usage --json` remains a plain harness-keyed map.
