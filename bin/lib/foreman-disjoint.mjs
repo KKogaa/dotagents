@@ -55,8 +55,14 @@ export function overlapReason(candidate, active) {
   return active.map((a) => clash(candidate, a)).find(Boolean) || null;
 }
 
-export function emptySlotReason(skipped, reasonsShown) {
+function skippedList(skipped, reasonsShown) {
   const shown = skipped.slice(0, reasonsShown).map(({ item, why }) => `${item}: ${why}`);
   const more = skipped.length - shown.length;
-  return `slot left empty, no item is disjoint from the work in flight (${shown.join("; ")}${more ? `; ${more} more` : ""})`;
+  return `(${shown.join("; ")}${more ? `; ${more} more` : ""})`;
 }
+
+export const emptySlotReason = (skipped, reasonsShown) =>
+  `slot left empty, no item is disjoint from the work in flight ${skippedList(skipped, reasonsShown)}`;
+
+export const noDesignReason = (skipped, reasonsShown) =>
+  `interface stories held ${skippedList(skipped, reasonsShown)}`;

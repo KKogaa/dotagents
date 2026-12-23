@@ -33,6 +33,7 @@ const LABELS = {
   ui: { color: "1d76db", description: "Changes what the user sees" },
 };
 const STORY_LABELS = ["hard", "ui"];
+const UI_CHANGE_RE = /\b(?:replaces|removes):\s*\S|\bnew screen\b/i;
 
 const EXAMPLE = {
   repo: "owner/repo",
@@ -64,7 +65,7 @@ const EXAMPLE = {
           priority: "P0",
           size: "S",
           labels: ["ui"],
-          notes: "Optional: constraints, links to the discovery brief, designs.",
+          notes: "New screen. Optional: constraints, links to the discovery brief, designs.",
           dependsOn: [],
         },
       ],
@@ -141,6 +142,8 @@ function validate(b) {
       if (!SIZES.includes(s.size)) errs.push(`${ws}: size must be one of ${SIZES}`);
       if (s.labels !== undefined && !(Array.isArray(s.labels) && s.labels.every((l) => STORY_LABELS.includes(l)))) {
         errs.push(`${ws}: labels must be a list of ${STORY_LABELS}`);
+      } else if (s.labels?.includes("ui") && !UI_CHANGE_RE.test(s.notes || "")) {
+        errs.push(`${ws}: a ui story's notes must say "Replaces: ..." or "Removes: ...", or "New screen"`);
       }
     }
   }

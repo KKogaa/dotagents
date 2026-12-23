@@ -15,7 +15,7 @@ import {
 } from "./router.mjs";
 import { appendCycle } from "./foreman-log.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
-import { emptySlotReason, overlapReason, storyNotes } from "./foreman-disjoint.mjs";
+import { emptySlotReason, noDesignReason, overlapReason, storyNotes } from "./foreman-disjoint.mjs";
 import { PROPOSER, proposerProblem, runProposer } from "./foreman-proposer.mjs";
 import { startBoardSync } from "./board-sync.mjs";
 
@@ -528,6 +528,14 @@ function foremanDecision(input, context, outcomes) {
   const { extensions, reasonsShown } = disjointConfig();
   const notesOf = notesReader(context.gh, { extensions, repo: input.repo });
   const active = activeItems(input, outcomes).map(notesOf);
+  const { ui_label: uiLabel, design_doc: designDoc } = CONFIG.routing;
+  const hasDesign = fs.existsSync(path.join(input.repo, designDoc));
+  const undesigned = [];
+  const designed = (x) => {
+    if (hasDesign || !x.labels?.includes(uiLabel)) return true;
+    undesigned.push({ item: x.item, why: `waiting for ${designDoc}` });
+    return false;
+  };
   const skipped = [];
   const disjoint = (x) => {
     if (!active.length) return true;
@@ -536,13 +544,17 @@ function foremanDecision(input, context, outcomes) {
     return !why;
   };
   for (const source of enabledSources()) {
-    const next = source(context).find((x) => !held.has(x.item.toLowerCase()) && disjoint(x));
+    const next = source(context).find((x) => !held.has(x.item.toLowerCase()) && designed(x) && disjoint(x));
     if (!next) continue;
     assertDependenciesReadable(next, context.slug, context.gh);
     return { action: "dispatch", item: next.item, prompt: foremanPrompt(input, next),
       reason: next.reason ?? `${next.source}: ${next.priority || "-"} ${next.size || "-"} #${next.item.split("#")[1]}` };
   }
-  if (skipped.length) return { action: "idle", reason: emptySlotReason(skipped, reasonsShown) };
+  const reasons = [
+    ...(undesigned.length ? [noDesignReason(undesigned, reasonsShown)] : []),
+    ...(skipped.length ? [emptySlotReason(skipped, reasonsShown)] : []),
+  ];
+  if (reasons.length) return { action: "idle", reason: reasons.join("; ") };
   return { action: "idle", reason: "backlog empty", backlogEmpty: true };
 }
 

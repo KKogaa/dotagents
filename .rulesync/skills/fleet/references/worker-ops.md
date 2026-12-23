@@ -339,6 +339,13 @@ ends with `/`, or its first folder exists in the repo (so prose like "and/or" is
 the usual priority order applies. The cap itself is enforced by workmux, and each cycle answers at most one
 dispatch.
 
+## Design page before interface work
+
+`fleet-route foreman-cycle` skips a board story labelled `ui` (`routing.ui_label`) while `docs/design.md`
+(`routing.design_doc`) is missing from the foreman's local checkout, and dispatches the next story instead.
+When nothing else is ready it answers `idle` with `<item>: waiting for docs/design.md`. The `tech-lead` writes
+the page; after its PR merges, pull it into that checkout.
+
 ## Daily dollar budget (`foreman.budget.usd_per_day`)
 
 Optional, next to `foreman.quota`: `"budget": { "usd_per_day": 50 }` in `fleet-models.json`. Each
