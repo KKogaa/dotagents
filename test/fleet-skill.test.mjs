@@ -54,11 +54,10 @@ test("interface PRs need phone and desktop screenshots, and the reviewer blocks 
   const reviewer = read("subagents", "reviewer.md");
   const workflow = read("skills", "fleet", "references", "review-workflow.md");
   const section = workflow.match(/#### Screenshots \(interface PRs\).*?(?=#### Severity)/)?.[0] ?? "";
-  for (const [name, text] of Object.entries({ reviewer, workflow: section })) {
-    for (const needle of [/390x844/, /1280x800/, /\[Blocker\]/, /missing screenshots/i, /repeated information/i, /too much text/i, /hidden items that need the person/i]) {
-      assert.match(text, needle, name);
-    }
-  }
+  const rules = [/390x844/, /1280x800/, /\[Blocker\]/, /missing screenshots/i, /repeated information/i, /too much text/i, /hidden items that need the person/i];
+  const missingRules = (text) => rules.filter((rule) => !rule.test(text)).map(String);
+  assert.deepEqual(missingRules(reviewer), [], "reviewer.md");
+  assert.deepEqual(missingRules(section), [], "review-workflow.md");
   const developer = read("subagents", "developer.md");
   for (const needle of ["390x844", "1280x800", "~/.local/state/dotagents/screenshots/<repo>/<n>-{phone,desktop}.png"]) {
     assert.ok(developer.includes(needle), `developer.md mentions ${needle}`);

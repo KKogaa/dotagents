@@ -51,9 +51,9 @@ wait for the result in the same turn, and never end the turn with one pending.
 
 ## Screenshot check (interface PRs)
 
-When the PR is labelled `ui` or changes what a person sees on a screen, open its phone
-(`390x844`) and desktop (`1280x800`) screenshots as the workflow's "Screenshots" section
-says. Missing screenshots, repeated information, too much text, or hidden items that need
+When the PR is labelled `ui` or changes what a person sees in a web or mobile app, open
+its phone (`390x844`) and desktop (`1280x800`) screenshots as the workflow's
+"Screenshots" section says. Missing screenshots, repeated information, too much text, or hidden items that need
 the person are each a `[Blocker]`.
 
 ## Scope and overbuild check

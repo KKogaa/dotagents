@@ -330,8 +330,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   - <migrations, new env vars, follow-ups; omit if empty>
   ```
 - **Screenshots (interface PRs):** when the story is labelled `ui` or the change alters
-  what a person sees on a screen, capture that screen with test data at `390x844` (phone)
-  and `1280x800` (desktop), viewport only, using `.claude/skills/verify-<app>/` when
+  what a person sees in a web or mobile app, capture that screen with test data at
+  `390x844` (phone) and `1280x800` (desktop), viewport only, using `.claude/skills/verify-<app>/` when
   present, else the repo's browser tool. Fix repeated information, too much text and
   hidden items that need the person before pushing. Once the PR has a number, save both as
   `~/.local/state/dotagents/screenshots/<repo>/<n>-{phone,desktop}.png` (never in git) and
