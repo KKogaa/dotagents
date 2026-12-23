@@ -81,7 +81,7 @@ Then the **profile** and the **project config**:
 repo; add `--project owner/number` if there are several, `--json` for parsing):
 
 ```bash
-~/.aiglobal/bin/board ready             # all ready unblocked stories (exit 2 if none)
+~/.aiglobal/bin/board ready             # all ready unblocked stories (exit 2 if none, 3 if GitHub is unavailable)
 ~/.aiglobal/bin/board next              # the next ready story (exit 2 if none)
 ~/.aiglobal/bin/board claim <issue>     # assign yourself + In Progress
 ~/.aiglobal/bin/board move <issue> in-review

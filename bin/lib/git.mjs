@@ -204,10 +204,33 @@ export function checkResults(rollup) {
   };
 }
 
+export const GH_UNAVAILABLE_EXIT = 3;
+
+// gh prints "unknown owner type" when a rate limit hides the owner lookup of a `gh project` command.
+const UNAVAILABLE = new RegExp([
+  "rate limit", "abuse detection", "unknown owner type", "HTTP (?:429|5\\d\\d)", "status code: (?:429|5\\d\\d)",
+  "something went wrong while executing your query", "error connecting to", "dial tcp", "no such host", "could not resolve host",
+  "connection (?:refused|reset|timed out)", "network is unreachable", "TLS handshake", "i/o timeout",
+  "deadline exceeded", "unexpected EOF", "\": EOF",
+].join("|"), "i");
+
+/** True when a failed gh run says GitHub can't answer now, judged from that call alone: `gh api rate_limit` can disagree with it. */
+export const isGhUnavailable = (r) => r.error?.code === "ETIMEDOUT" || UNAVAILABLE.test(r.stderr || "");
+
+export class GhUnavailable extends Error {}
+
+/** Ends a failed read: an outage is thrown for the caller to wait out, anything else is fatal. */
+export function ghFail(r, what) {
+  const why = `${what}: ${r.err.split("\n")[0]}`;
+  if (r.unavailable) throw new GhUnavailable(`GitHub unavailable: ${why}`);
+  die(why);
+}
+
 export function ghCall(gh, args, slug, opts = {}) {
   const r = spawnSync("gh", args, {
     encoding: "utf8", env: gh.envFor(slug), timeout: 30000, maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"],
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
   });
-  return { ok: !r.error && r.status === 0, out: r.stdout || "", err: (r.stderr || r.error?.message || "").trim() };
+  const ok = !r.error && r.status === 0;
+  return { ok, unavailable: !ok && isGhUnavailable(r), out: r.stdout || "", err: (r.stderr || r.error?.message || "").trim() };
 }

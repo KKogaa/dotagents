@@ -98,7 +98,10 @@ const fx = JSON.parse(fs.readFileSync(process.env.FAKE_GH_FIXTURE, "utf8"));
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args: a, hasToken: !!process.env.GH_TOKEN, cwd: process.cwd() }) + "\\n");
 const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
-if (a[0] === "auth" && a[1] === "token") {
+if (fx.down && a.join(" ").includes(fx.down.on)) {
+  process.stderr.write(fx.down.err + "\\n");
+  process.exit(1);
+} else if (a[0] === "auth" && a[1] === "token") {
   const u = a[a.indexOf("-u") + 1];
   if (fx.tokens && fx.tokens[u]) out(fx.tokens[u] + "\\n");
   else process.exit(1);
@@ -111,7 +114,7 @@ if (a[0] === "auth" && a[1] === "token") {
   const head = a.includes("--head") ? a[a.indexOf("--head") + 1] : null;
   out((fx.prs || []).filter((p) => !head || p.headRefName === head));
 } else if (a[0] === "run" && a[1] === "list") {
-  if (fx.failRunList) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+  if (fx.failRunList) { process.stderr.write("HTTP 404\\n"); process.exit(1); }
   out(fx.runList || []);
 } else if (a[0] === "api" && a[1].includes("/code-scanning/")) {
   if (fx.scanError) { process.stderr.write(fx.scanError + "\\n"); process.exit(1); }
@@ -123,7 +126,7 @@ if (a[0] === "auth" && a[1] === "token") {
   const q = a.find((x) => x.startsWith("query=")) || "";
   if (q.includes("projectsV2")) out({ data: { repository: { projectsV2: { nodes: fx.boardProjects || [] } } } });
   else if (q.includes("repositoryOwner")) out({ data: { repositoryOwner: { projectV2: { id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board",
-    fields: { nodes: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] } } } } });
+    fields: { nodes: fx.boardFields || [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] } } } } });
   else out({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fx.boardItems || [] } } } });
 } else if (a[0] === "api" && a[1] === "-X") {
   out("");
@@ -3279,7 +3282,7 @@ test("foreman-cycle dispatches the top Ready/Todo story by priority then size, s
     story(8, { priority: "P0", size: "XS", labels: ["epic"] }),
     story(9, { priority: "P0", size: "XS", status: "In Progress" }),
     story(10, { priority: "P0", size: "XS", status: null }),
-  ] });
+  ], gh: { branches: ["feat/9-in-progress"] } });
   assert.equal(r.code, 0, r.err);
   assert.equal(r.answer.action, "dispatch");
   assert.equal(r.answer.item, "KKogaa/proj#3");
@@ -3469,6 +3472,7 @@ test("the proposer does not run while there is approved work, over quota or too 
   assert.equal(marked.explorerCalls().length, 0);
   const soon = proposing({ state: { proposer: { last_run_at: iso(-60e3) } } });
   assert.match(soon.answer.reason, /proposer: next explorer run after/);
+  assert.ok(!soon.t.ghCalls().some(({ args }) => args[0] === "issue" && args[1] === "list"), "no issue list before the interval has passed");
   assert.equal(soon.explorerCalls().length, 0);
 });
 
@@ -3698,7 +3702,7 @@ test("foreman-cycle exits non-zero and prints nothing on an unknown version or a
     foreman("dispatch", { items, input: { v: 2 } }),
     foreman("dispatch", { items, gh: { boardProjects: [] } }),
     foreman("outcomes", { items, gh: { failPrList: true } }),
-    foreman("dispatch", { items: [story(3, { body: "Depends on #99" })], gh: { issueViewError: "HTTP 502" } }),
+    foreman("dispatch", { items: [story(3, { body: "Depends on #99" })], gh: { issueViewError: "HTTP 401" } }),
     foreman("dispatch", { items: [story(3, { body: "Depends on #99" })], gh: { issueState: "OPEN" } }),
   ];
   for (const r of failures) {
@@ -4041,8 +4045,55 @@ test("foreman-cycle runs board reconcile before picking an item and records chan
     },
   });
   assert.equal(r.code, 0, r.err);
+  assert.equal(r.answer.item, "KKogaa/proj#104", "the story just released is ready again");
+  assert.match(r.answer.reason, /; reopened #103; done #99; released #104$/);
+});
+
+test("foreman-cycle reads the board once per cycle and never runs field-list", () => {
+  const r = foreman("dispatch", { items: [story(3)] });
+  assert.equal(r.answer.action, "dispatch");
+  const calls = r.t.ghCalls().map((c) => c.args);
+  assert.equal(calls.filter((a) => a[1] === "graphql").length, 3, "find the project, read its fields, read its items");
+  assert.ok(!calls.some((a) => a.includes("field-list")));
+});
+
+test("foreman-cycle answers idle with the reason when GitHub is unavailable for the board", () => {
+  for (const err of ["gh: API rate limit exceeded for user ID 1.", "gh: HTTP 503", "error connecting to api.github.com", "unknown owner type"]) {
+    const r = foreman("dispatch", { items: [story(3)], gh: { down: { on: "graphql", err } } });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.answer.v, 1);
+    assert.equal(r.answer.action, "idle");
+    assert.equal(r.answer.reason, `GitHub unavailable: ${err}`);
+    assert.equal(r.t.ghCalls().filter((c) => c.args[1] === "graphql").length, 1, "one failed read is enough");
+  }
+});
+
+test("foreman-cycle answers idle when GitHub goes away after the board was read", () => {
+  const dependent = [story(3, { body: "Depends on #99" })];
+  for (const [name, opts, on] of [
+    ["dispatch", { items: dependent }, "issue view 99"],
+    ["idle", {}, "run list"],
+    ["idle", {}, "/code-scanning/"],
+  ]) {
+    const r = foreman(name, { ...opts, gh: { down: { on, err: "HTTP 503" } } });
+    assert.equal(r.code, 0, on + r.err);
+    assert.equal(r.answer.action, "idle", on);
+    assert.match(r.answer.reason, /GitHub unavailable: .*HTTP 503/, on);
+  }
+});
+
+test("foreman-cycle leaves in-flight outcomes for the next cycle when the PR list is unavailable", () => {
+  const r = foreman("outcomes", { items: [story(3)], gh: { down: { on: "pr list", err: "HTTP 503" } } });
+  assert.equal(r.code, 0, r.err);
   assert.equal(r.answer.action, "idle");
-  assert.equal(r.answer.reason, "backlog empty; reopened #103; done #99; released #104");
+  assert.equal(r.answer.outcomes, undefined);
+  assert.match(r.answer.reason, /GitHub unavailable/);
+});
+
+test("foreman-cycle still fails when the board is misconfigured", () => {
+  const r = foreman("dispatch", { items: [story(3)], gh: { boardFields: [{ name: "Title" }] } });
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /has no Status field/);
 });
 
 test("foreman-cycle still answers and names the failure when board reconcile fails for one item", () => {
@@ -4161,7 +4212,7 @@ test("foreman-cycle waits for new evidence before redoing a merged signal fix", 
 
 test("foreman-cycle treats a repo without code scanning as clean and fails on other read errors", () => {
   assert.equal(signalRun({ gh: { scanError: "gh: no analysis found (HTTP 404)" } }).answer.action, "idle");
-  const failures = [{ gh: { scanError: "gh: HTTP 502" } }, { gh: { failRunList: true } },
+  const failures = [{ gh: { scanError: "gh: HTTP 401" } }, { gh: { failRunList: true } },
     { config: (m) => { m.foreman.sources = ["ci"]; } }, { gh: { alerts: ALERTS }, config: (m) => { m.foreman.signals.min_severity = "bad"; } }];
   for (const opts of failures) {
     const r = foreman("idle", opts);

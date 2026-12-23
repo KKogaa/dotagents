@@ -6,7 +6,7 @@ import { die } from "./cli.mjs";
 import { ROOT, CONFIG, TERMINAL } from "./config.mjs";
 import { agyBackgroundTask } from "./panes.mjs";
 import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
-import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, PERSONAL_OWNER } from "./git.mjs";
+import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, ghFail, GhUnavailable, GH_UNAVAILABLE_EXIT, PERSONAL_OWNER } from "./git.mjs";
 import { readLatestFacts } from "./facts.mjs";
 import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
 import {
@@ -326,11 +326,17 @@ function readForemanInput() {
   return input;
 }
 
-function boardItems({ slug, gh, project }) {
-  const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "board"), "ready", "--json", "--repo", slug,
-    ...(project ? ["--project", project] : [])], { encoding: "utf8", env: gh.envFor(slug), timeout: FOREMAN.board_timeout_seconds * 1000 });
-  if (r.error || (r.status !== 0 && r.status !== 2)) die(`board failed: ${(r.stderr || r.error?.message || "").trim()}`);
-  return JSON.parse(r.stdout).ready.filter((x) => x.status).map((x) => ({
+function readReady(context) {
+  const r = runBoard(context, "ready");
+  if (r.outage) throw new GhUnavailable(r.outage);
+  if (r.error || (r.status !== 0 && r.status !== 2)) die(`board failed: ${r.err}`);
+  return JSON.parse(r.stdout).ready;
+}
+
+function boardItems(context) {
+  const { board } = context;
+  if (board.outage) throw new GhUnavailable(board.outage);
+  return (board.ready ?? readReady(context)).filter((x) => x.status).map((x) => ({
     item: `${x.repo}#${x.number}`, title: x.title, url: x.url, dependsOn: x.dependsOn,
     source: "board", priority: x.priority, size: x.size,
   }));
@@ -365,7 +371,7 @@ function enabledSources() {
 function assertDependenciesReadable(next, slug, gh) {
   for (const n of next.dependsOn || []) {
     const r = ghCall(gh, ["issue", "view", String(n), "-R", slug, "--json", "state"], slug);
-    if (!r.ok && !/could not resolve/i.test(r.err)) die(`could not read dependency #${n} of ${next.item}: ${r.err.split("\n")[0]}`);
+    if (!r.ok && (r.unavailable || !/could not resolve/i.test(r.err))) ghFail(r, `could not read dependency #${n} of ${next.item}`);
     if (r.ok && JSON.parse(r.out).state === "OPEN") die(`dependency #${n} of ${next.item} is open although board listed the item as ready`);
   }
 }
@@ -466,13 +472,15 @@ function itemOutcome(item, { input, repoSlug, dispatchedAt, prsOf, agents }) {
 }
 
 const foremanPrList = (gh, slug) =>
-  gh.json(["pr", "list", "-R", slug, "--state", "all", "--limit", String(FOREMAN.pr_list_limit), "--json", FOREMAN_PR_FIELDS], slug);
+  ghCall(gh, ["pr", "list", "-R", slug, "--state", "all", "--limit", String(FOREMAN.pr_list_limit), "--json", FOREMAN_PR_FIELDS], slug);
 
 function prLister(gh) {
   const cache = new Map();
   return (slug) => {
     if (!cache.has(slug)) {
-      cache.set(slug, foremanPrList(gh, slug) || die(`gh could not list the PRs of ${slug}`));
+      const r = foremanPrList(gh, slug);
+      if (!r.ok) ghFail(r, `gh could not list the PRs of ${slug}`);
+      cache.set(slug, JSON.parse(r.out));
     }
     return cache.get(slug);
   };
@@ -497,7 +505,7 @@ function notesReader(gh, config) {
     if (!board) return storyNotes("", "", config);
     const [, slug, number] = board;
     const r = ghCall(gh, ["issue", "view", number, "-R", slug, "--json", "body"], slug);
-    if (!r.ok) die(`could not read the notes of ${item}: ${r.err.split("\n")[0]}`);
+    if (!r.ok) ghFail(r, `could not read the notes of ${item}`);
     return storyNotes(slug, JSON.parse(r.out).body, config);
   };
   return (item) => {
@@ -551,8 +559,9 @@ function foremanAttemptLog(input, outcomes, dispatchedAt) {
 
 function parkComment(item, { gh, attempts, log }) {
   const [, slug, digits] = item.match(ITEM_RE);
-  const prs = foremanPrList(gh, slug);
-  if (!prs) return null;
+  const listed = foremanPrList(gh, slug);
+  if (!listed.ok) return null;
+  const prs = JSON.parse(listed.out);
   const reasons = Object.values(log[item] || {});
   const links = prs.filter((p) => prClosesItem(p, slug, Number(digits))).map((p) => `- https://github.com/${slug}/pull/${p.number}`);
   return [
@@ -609,28 +618,44 @@ function foremanParked(input, { gh, outcomes, dispatchedAt }) {
   return { unpark, errors, state: { attempt_log: log, unparked, spent_parks: spent } };
 }
 
-function reconcileBoard({ slug, gh, project }) {
-  const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "board"), "reconcile", "--json", "--repo", slug,
-    ...(project ? ["--project", project] : [])], { encoding: "utf8", env: gh.envFor(slug), timeout: FOREMAN.board_timeout_seconds * 1000 });
-  let data = null;
-  let parseErr = null;
+function runBoard({ slug, gh, project }, ...args) {
+  const seconds = FOREMAN.board_timeout_seconds;
+  const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "board"), ...args, "--json", "--repo", slug,
+    ...(project ? ["--project", project] : [])], { encoding: "utf8", env: gh.envFor(slug), timeout: seconds * 1000 });
+  const err = (r.stderr || r.error?.message || `exit ${r.status}`).trim();
+  if (r.error?.code === "ETIMEDOUT") return { ...r, err, outage: `GitHub unavailable: board gave no answer in ${seconds}s` };
+  if (r.status === GH_UNAVAILABLE_EXIT) return { ...r, err, outage: err.split("\n")[0].replace(/^board: /, "") };
+  return { ...r, err };
+}
+
+function parseReconcile(r) {
   try {
-    data = JSON.parse(r.stdout || "null");
-  } catch (err) {
-    parseErr = err;
+    const data = JSON.parse(r.stdout || "null");
+    if (Array.isArray(data?.actions) && Array.isArray(data.failures)) return { data };
+    return { problem: r.error || r.status !== 0 ? r.err.split("\n")[0] : null };
+  } catch (e) {
+    return { problem: r.error || r.status !== 0 ? r.err.split("\n")[0] : `invalid JSON (${e.message})` };
   }
-  if (data && Array.isArray(data.actions) && Array.isArray(data.failures)) {
-    const notes = [];
-    if (data.actions.length && data.summary) notes.push(data.summary);
-    for (const f of data.failures) notes.push(`reconcile failed #${f.number}: ${String(f.error || "").split("\n")[0]}`);
-    return notes;
+}
+
+/** Repairs the board and lists its ready stories in one read. `ready` is missing when reconcile itself failed. */
+function reconcileBoard(target) {
+  const r = runBoard(target, "reconcile", "--ready");
+  if (r.outage) return { outage: r.outage, notes: [r.outage] };
+  const { data, problem } = parseReconcile(r);
+  if (!data) return { notes: problem ? [`reconcile failed: ${problem}`] : [] };
+  const failed = data.failures.map((f) => `reconcile failed #${f.number}: ${String(f.error || "").split("\n")[0]}`);
+  return { ready: data.ready, notes: [...(data.actions.length && data.summary ? [data.summary] : []), ...failed] };
+}
+
+/** Runs a step that reads GitHub; an outage becomes an idle answer instead of a failed cycle. */
+function untilOutage(step) {
+  try {
+    return { value: step() };
+  } catch (e) {
+    if (!(e instanceof GhUnavailable)) throw e;
+    return { idle: { action: "idle", reason: e.message } };
   }
-  if (r.error || r.status !== 0) {
-    const err = (r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n")[0];
-    return [`reconcile failed: ${err}`];
-  }
-  if (parseErr) return [`reconcile failed: invalid JSON (${parseErr.message})`];
-  return [];
 }
 
 function mergePauses(quotaPause, budget) {
@@ -645,15 +670,21 @@ export function foremanCycle(opts) {
   const slug = parseRepoSlug(gitTry(input.repo, ["remote", "get-url", "origin"])) ||
     die(`${input.repo} is not a git repo with a GitHub origin`);
   const gh = makeGhHelper();
-  const reconciled = reconcileBoard({ slug, gh, project: opts.project });
+  const board = reconcileBoard({ slug, gh, project: opts.project });
   const dispatchedAt = input.policy_state?.started || {};
   const prsOf = prLister(gh);
-  const outcomes = foremanOutcomes(input, { repoSlug: slug, prsOf, dispatchedAt });
+  const seen = untilOutage(() => foremanOutcomes(input, { repoSlug: slug, prsOf, dispatchedAt }));
+  const outcomes = seen.value ?? [];
   const quota = foremanPreCheck(input, outcomes);
   const park = foremanParked(input, { gh, outcomes, dispatchedAt });
   const budget = foremanBudgetPause(input, Date.now());
   const pause = budget ? mergePauses(quota.pause, budget) : quota.pause;
-  const { backlogEmpty, ...decision } = pause || foremanDecision(input, { slug, gh, prsOf, signals: FOREMAN.signals, project: opts.project }, outcomes);
+  const decide = () => {
+    const context = { slug, gh, prsOf, board, signals: FOREMAN.signals, project: opts.project };
+    const decided = untilOutage(() => foremanDecision(input, context, outcomes));
+    return decided.value ?? decided.idle;
+  };
+  const { backlogEmpty, ...decision } = pause || seen.idle || decide();
   const proposed = backlogEmpty && quota.proposer
     ? runProposer({ input, slug, gh, project: opts.project, config: FOREMAN.proposer, startedAt,
       state: input.policy_state?.proposer || {}, blocked: quota.proposer.blocked })
@@ -677,8 +708,8 @@ export function foremanCycle(opts) {
   const hasAssignments = Object.keys(assignments).length > 0 || input.policy_state?.assignments !== undefined;
   const specFields = !pause && quota.spec ? quota.spec : {};
   const reasonParts = [decision.action === "dispatch" && quota.tag ? `${decision.reason} ${quota.tag}` : decision.reason,
-    ...(proposed ? [proposed.reason] : []), ...reconciled, ...park.errors];
-  const answer = { v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: reasonParts.join("; "),
+    ...(proposed ? [proposed.reason] : []), ...board.notes, ...(seen.idle ? [seen.idle.reason] : []), ...park.errors];
+  const answer = { v: FOREMAN_CONTRACT, ...decision, ...specFields, reason: [...new Set(reasonParts)].join("; "),
     ...(outcomes.length ? { outcomes } : {}), ...(park.unpark.length ? { unpark: park.unpark } : {}),
     policy_state: { ...input.policy_state, started, ...(hasAssignments ? { assignments } : {}), ...park.state, ...proposerState,
       ...(quota.windows ? { quota: quota.windows } : {}) } };

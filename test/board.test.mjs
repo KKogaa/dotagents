@@ -20,6 +20,7 @@ const fx = JSON.parse(fs.readFileSync(process.env.FAKE_GH_FIXTURE, "utf8"));
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(a) + "\\n");
 const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));
+if (fx.down && a.join(" ").includes(fx.down.on)) { process.stderr.write(fx.down.err + "\\n"); process.exit(1); }
 if (a[0] === "api" && a[1] === "user") out((fx.user || "KKogaa") + "\\n");
 else if (a[0] === "api" && a[1] === "graphql") {
   const q = a.find((x) => x.startsWith("query=")) || "";
@@ -31,7 +32,8 @@ else if (a[0] === "api" && a[1] === "graphql") {
       { id: "OPT_IP", name: "In Progress" },
       { id: "OPT_DONE", name: "Done" },
     ] }];
-    out({ data: { repositoryOwner: fx.noOwner ? null : { projectV2: { id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board", fields: { nodes: fields } } } } });
+    if (fx.graphqlError) out({ errors: [{ message: fx.graphqlError }] });
+    else out({ data: { repositoryOwner: fx.noOwner ? null : { projectV2: { id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board", fields: { nodes: fields } } } } });
   } else {
     out({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fx.items } } } });
   }
@@ -442,4 +444,50 @@ test("board exits 1 when the project has no Status field or its owner is unknown
   const noOwner = setup({ items: [], noOwner: true }).run("ready", "--repo", "KKogaa/toktop", "--project", "nobody/7");
   assert.equal(noOwner.code, 1);
   assert.match(noOwner.err, /project nobody\/7 not found/);
+});
+
+const OUTAGES = [
+  "gh: API rate limit already exceeded for user ID 1.",
+  "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+  "gh: HTTP 503",
+  "non-200 OK status code: 502 Bad Gateway",
+  "error connecting to api.github.com",
+  "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host",
+  "unknown owner type",
+];
+
+test("board exits 3 with one plain line when GitHub is rate limited, down or unreachable", () => {
+  for (const err of OUTAGES) {
+    const r = setup({ items: [], down: { on: "repositoryOwner", err } }).run("ready", "--repo", "KKogaa/toktop");
+    assert.equal(r.code, 3, err);
+    assert.equal(r.err, `board: GitHub unavailable: ${err}\n`);
+  }
+  const inBody = setup({ items: [], graphqlError: "API rate limit exceeded" }).run("ready", "--repo", "KKogaa/toktop");
+  assert.equal(inBody.code, 3);
+});
+
+test("board exits 1 when gh fails for a reason waiting won't fix", () => {
+  for (const err of ["gh: Not Found (HTTP 404)", "gh: Bad credentials (HTTP 401)", "Could not resolve to a Repository with the name 'KKogaa/toktop'."]) {
+    const r = setup({ items: [], down: { on: "repositoryOwner", err } }).run("ready", "--repo", "KKogaa/toktop");
+    assert.equal(r.code, 1, err);
+  }
+});
+
+test("board exits 3 instead of treating a dependency it could not read as closed", () => {
+  const story = item(10, "Todo", []);
+  story.content.body = "Depends on #99";
+  const r = setup({ items: [story], down: { on: "issue view 99", err: "HTTP 503" } }).run("ready", "--repo", "KKogaa/toktop");
+  assert.equal(r.code, 3, r.out);
+});
+
+test("board reconcile --ready lists what ready would after the repairs, from one read of the items", () => {
+  const t = setup({
+    items: [item(10, "Todo", []), item(104, "In Progress"), item(99, "In Progress")],
+    allPrs: [{ number: 201, state: "MERGED", headRefName: "feat/99-x", title: "X", body: "", baseRefName: "develop", closingIssuesReferences: [] }],
+    branches: ["main"],
+  });
+  const r = t.run("reconcile", "--ready", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out).ready.map((x) => x.number), [10, 104]);
+  assert.equal(t.ghCalls().filter((c) => c[1] === "graphql" && c.join(" ").includes("items(")).length, 1);
 });
