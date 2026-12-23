@@ -284,6 +284,11 @@ skills, and the global rules as `rules/AGENTS.md`), validates it with
 after `rulesync generate`, and `doctor` checks it's up to date. OpenCode and Copilot
 CLI still get the generated files, but the fleet doesn't route work to them.
 
+Two keys in `fleet-models.json` (or the local overlay) keep workers from filling a disk:
+`workers.tmp_dir` (unset by default) gives each worker its own TMPDIR folder there, removed with
+the worker, and `workers.min_free_gb` (default 10) stops `spawn`, `handoff` and foreman dispatch
+while `/tmp` or that folder's disk has less free.
+
 `fleet-models.json` lists, per role (`plan`, `review`, `implement`, `hard`,
 `light`, `scout`), the harness and model to try in order. Roles differ by effort:
 Neon first (`high` for planning, `medium` for review and implementation, `low` for

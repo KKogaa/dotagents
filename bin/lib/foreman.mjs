@@ -18,6 +18,7 @@ import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from 
 import { emptySlotReason, noDesignReason, overlapReason, storyNotes } from "./foreman-disjoint.mjs";
 import { PROPOSER, proposerProblem, runProposer } from "./foreman-proposer.mjs";
 import { startBoardSync } from "./board-sync.mjs";
+import { diskShortage } from "./worker-disk.mjs";
 
 const FOREMAN_CONTRACT = 1;
 
@@ -698,7 +699,8 @@ export function foremanCycle(opts) {
     const decided = untilOutage(() => foremanDecision(input, context, outcomes));
     return decided.value ?? decided.idle;
   };
-  const { backlogEmpty, ...decision } = pause || seen.idle || decide();
+  const shortage = diskShortage();
+  const { backlogEmpty, ...decision } = pause || (shortage && { action: "idle", reason: shortage }) || seen.idle || decide();
   const proposed = backlogEmpty && quota.proposer
     ? runProposer({ input, slug, gh, project: opts.project, config: FOREMAN.proposer, startedAt,
       state: input.policy_state?.proposer || {}, blocked: quota.proposer.blocked })

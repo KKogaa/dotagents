@@ -19,6 +19,7 @@
     "balance": { "soft_projected_pct": 80, "min_advantage_pct": 15, "tie_within_pct": 5 },
     "ramp": { "ramp_start": 50, "reserve_pct": 5, "full_within": { "five_hour": 3600, "weekly": 86400 } }
   },
+  "workers": { "tmp_dir": null, "min_free_gb": 10 },
   "merge": { "grace_seconds": 90, "timeout_minutes": 60, "poll_seconds": 30, "max_poll_seconds": 300 },
   "rework": { "window_days": 14, "pr_list_limit": 500 },
   "routing": {

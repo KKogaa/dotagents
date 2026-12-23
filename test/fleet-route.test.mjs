@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveImplRole } from "../bin/lib/router.mjs";
 import { STOP_REASON_ORDER, stopReasonFor } from "../bin/lib/runtime.mjs";
+import { diskShortage } from "../bin/lib/worker-disk.mjs";
 
 const tempDirs = [];
 after(() => tempDirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
@@ -271,6 +272,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   if (config) {
     const models = JSON.parse(fs.readFileSync(path.join(path.dirname(SCRIPT), "..", "fleet-models.json"), "utf8"));
     pinRoles(models);
+    models.workers.min_free_gb = 0;
     config(models);
     fs.mkdirSync(path.join(dir, "repo", "bin"), { recursive: true });
     fs.writeFileSync(path.join(dir, "repo", "fleet-models.json"), JSON.stringify(models));
@@ -287,7 +289,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   if (!config && !shipped) {
     const overlay = path.join(env.XDG_CONFIG_HOME, "dotagents", "fleet-models.local.json");
     fs.mkdirSync(path.dirname(overlay), { recursive: true });
-    fs.writeFileSync(overlay, JSON.stringify({ roles: PINNED_ROLES }));
+    fs.writeFileSync(overlay, JSON.stringify({ roles: PINNED_ROLES, workers: { min_free_gb: 0 } }));
   }
   const run = (...args) => {
     const r = spawnSync(process.execPath, [script, ...args], { env, encoding: "utf8", cwd: dir });
@@ -6136,4 +6138,161 @@ test("failed reviews on a PR that is still open send the handoff and the next sp
   const next = t.runIn(repo, "spawn", "developer", "fix/3-again", "--prompt", "x", "--no-sync", "--json");
   assert.equal(JSON.parse(next.out).role, "hard");
   assert.match(next.err, /2 failed reviews/);
+});
+
+const workersConfig = (t, workers) => fs.writeFileSync(path.join(t.env.XDG_CONFIG_HOME, "dotagents", "fleet-models.local.json"),
+  JSON.stringify({ roles: PINNED_ROLES, workers: { min_free_gb: 0, ...workers } }));
+const addCalls = (t) => t.wmCalls().filter((c) => c.args[0] === "add" && !c.args.includes("--dry-run") && !c.args.includes("--help"));
+const agentCmdOf = (call) => call.args[call.args.indexOf("-a") + 1];
+const HUGE_GB = 1e9;
+
+test("with workers.tmp_dir set, every harness starts with TMPDIR in its own folder there", () => {
+  const t = setup({}, { copilotUsers: [{ host: "h", login: "l" }] });
+  const root = path.join(t.dir, "wtmp");
+  workersConfig(t, { tmp_dir: root });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const skips = ["claude-code", "agy", "agy,claude-code", "agy,claude-code,copilot"];
+  const seen = skips.map((skip, i) => {
+    const r = t.runIn(repo, "spawn", "developer", `feat/${i}`, "--prompt", "x", "--no-sync", "--skip", skip, "--json");
+    assert.equal(r.code, 0, r.err);
+    const w = JSON.parse(r.out);
+    assert.equal(path.dirname(w.tmpDir), root);
+    assert.ok(fs.statSync(w.tmpDir).isDirectory());
+    assert.ok(w.tmpDir.length - root.length <= 9, w.tmpDir);
+    assert.match(agentCmdOf(addCalls(t)[i]), /^env /);
+    assert.ok(agentCmdOf(addCalls(t)[i]).includes(`TMPDIR=${w.tmpDir}`), agentCmdOf(addCalls(t)[i]));
+    return w;
+  });
+  assert.equal(new Set(seen.map((w) => w.harness)).size, 4);
+  assert.equal(new Set(seen.map((w) => w.tmpDir)).size, 4);
+});
+
+test("without workers.tmp_dir the worker command and record are unchanged", () => {
+  const t = setup();
+  const repo = repoAt(path.join(t.dir, "proj"));
+  const r = t.runIn(repo, "spawn", "developer", "feat/plain", "--prompt", "x", "--no-sync", "--json");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(JSON.parse(r.out).tmpDir, undefined);
+  assert.equal(agentCmdOf(addCalls(t)[0]), "agy --dangerously-skip-permissions --model gemini-helium-medium");
+});
+
+test("a failed workmux add leaves no worker temp folder", () => {
+  const t = setup({ addFails: true });
+  const root = path.join(t.dir, "wtmp");
+  workersConfig(t, { tmp_dir: root });
+  const repo = repoAt(path.join(t.dir, "proj"));
+  assert.equal(t.runIn(repo, "spawn", "developer", "feat/8", "--prompt", "x", "--no-sync").code, 1);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("handoff gives the new worker its own temp folder", () => {
+  const t = setup({ agents: [agent("c1", "claude", "done")] }, { copilotUsers: [{ host: "h", login: "l" }] });
+  const root = path.join(t.dir, "wtmp");
+  workersConfig(t, { tmp_dir: root });
+  const wt = fs.realpathSync(repoAt(path.join(t.dir, "proj"), { branch: "feat/c1" }));
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+    marks: {}, workers: { "proj:c1": worker("c1", "claude-code", "sonnet", { repo: wt, path: wt, branch: "feat/c1" }) },
+  }));
+  const r = t.run("handoff", "c1", "--json", "--spawn");
+  assert.equal(r.code, 0, r.err);
+  const [folder] = fs.readdirSync(root);
+  assert.ok(agentCmdOf(addCalls(t)[0]).includes(`TMPDIR=${path.join(root, folder)}`));
+});
+
+test("low disk space stops spawn and handoff, naming the disk and the free space, and touches nothing", () => {
+  const t = setup({ agents: [agent("c1", "claude", "done")] });
+  const root = path.join(t.dir, "wtmp");
+  workersConfig(t, { tmp_dir: root, min_free_gb: HUGE_GB });
+  const wt = fs.realpathSync(repoAt(path.join(t.dir, "proj"), { branch: "feat/c1" }));
+  fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+  const stateFile = path.join(t.dir, "state", "dotagents", "fleet-route.json");
+  fs.writeFileSync(stateFile, JSON.stringify({
+    marks: {}, workers: { "proj:c1": worker("c1", "claude-code", "sonnet", { repo: wt, path: wt, branch: "feat/c1" }) },
+  }));
+  const before = fs.readFileSync(stateFile, "utf8");
+  for (const r of [t.runIn(wt, "spawn", "developer", "feat/9", "--prompt", "x", "--no-sync"), t.run("handoff", "c1", "--spawn")]) {
+    assert.equal(r.code, 3, r.err);
+    assert.match(r.err, /low disk space: \/tmp has [\d.]+ GB free \(minimum 1000000000 GB\)/);
+    assert.ok(r.err.includes(`low disk space: ${root} has`), r.err);
+  }
+  assert.deepEqual(addCalls(t), []);
+  assert.equal(fs.readFileSync(stateFile, "utf8"), before);
+  assert.equal(fs.existsSync(root), false);
+  assert.equal(fs.existsSync(path.join(t.dir, "state", "dotagents", "handoffs")), false);
+});
+
+test("the shipped minimum is 10 GB and worker temp folders are off", () => {
+  const shipped = JSON.parse(fs.readFileSync(new URL("../fleet-models.json", import.meta.url), "utf8"));
+  assert.deepEqual(shipped.workers, { tmp_dir: null, min_free_gb: 10 });
+});
+
+test("diskShortage checks /tmp and the temp folder's disk, and only warns when it cannot read them", (context) => {
+  const gb = (free) => () => ({ bavail: free, bsize: 1e9 });
+  assert.equal(diskShortage({ minGb: 10, statfs: gb(10) }), null);
+  assert.equal(diskShortage({ minGb: 10, statfs: gb(3) }), "low disk space: /tmp has 3.0 GB free (minimum 10 GB)");
+  assert.equal(diskShortage({ minGb: 0, statfs: gb(0) }), null);
+  const asked = [];
+  const statfs = (dir) => (asked.push(dir), { bavail: 1, bsize: 1e9 });
+  const missing = path.join(os.tmpdir(), "fleet-absent", "deeper");
+  assert.match(diskShortage({ minGb: 10, tmpDir: missing, statfs }), new RegExp(`${missing} has 1.0 GB free`));
+  assert.deepEqual(asked, ["/tmp", os.tmpdir()]);
+  const warned = context.mock.method(console, "error", () => {});
+  assert.equal(diskShortage({ minGb: 10, statfs: () => { throw Object.assign(new Error("no"), { code: "EIO" }); } }), null);
+  assert.match(warned.mock.calls[0].arguments[0], /cannot read the free space of \/tmp \(EIO\); continuing/);
+});
+
+test("foreman-cycle is idle with the disk as its reason, records no attempt, and dispatches once space is back", () => {
+  const items = [story(1)];
+  const low = foreman("dispatch", { items, config: (m) => { m.workers.min_free_gb = HUGE_GB; } });
+  assert.equal(low.code, 0, low.err);
+  assert.equal(low.answer.action, "idle");
+  assert.match(low.answer.reason, /low disk space: \/tmp has [\d.]+ GB free/);
+  assert.equal(low.answer.item, undefined);
+  assert.deepEqual(low.answer.policy_state.started, {});
+  assert.deepEqual(low.answer.policy_state.attempt_log, {});
+  assert.equal(foreman("dispatch", { items }).answer.action, "dispatch");
+});
+
+const removedTmp = (name, extra = {}) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "w-"));
+  tempDirs.push(dir);
+  return { dir, record: worker(name, "agy", "gemini-helium-medium", { tmpDir: dir, ...extra }) };
+};
+
+test("cleanup drops the temp folder of a worker whose worktree is gone, but not while it is alive", () => {
+  const gone = removedTmp("gone");
+  const alive = removedTmp("alive");
+  const open = removedTmp("open", { repo: os.tmpdir() });
+  const t = setup({ agents: [agent("alive", "agy", "waiting")], list: [{ handle: "open", is_open: true }] },
+    { workers: { "proj:gone": gone.record, "proj:alive": alive.record, "proj:open": open.record } });
+  const r = t.run("cleanup", "--kill", "--json");
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([gone, alive, open].map((w) => fs.existsSync(w.dir)), [false, true, true]);
+  assert.deepEqual(Object.keys(t.state().workers).sort(), ["proj:alive", "proj:open"]);
+});
+
+test("cleanup --kill removes the temp folder with the worker, and --self only after workmux removed it", () => {
+  const dirs = ["kill", "self"].map(() => fs.mkdtempSync(path.join(os.tmpdir(), "w-")));
+  tempDirs.push(...dirs);
+  const [killDir, selfDir] = dirs;
+  const killed = pruneSetup({ agents: [], list: [] }, { nopr: { commits: 0 } });
+  const withTmp = (t, dir) => {
+    const stateFile = path.join(t.dir, "state", "dotagents", "fleet-route.json");
+    const state = t.state();
+    state.workers["proj:nopr"].tmpDir = dir;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+  };
+  withTmp(killed.t, killDir);
+  assert.equal(killed.t.run("cleanup", "--kill").code, 0);
+  assert.equal(fs.existsSync(killDir), false);
+
+  const self = pruneSetup({ agents: [], list: [] }, { nopr: { commits: 0 } });
+  withTmp(self.t, selfDir);
+  const r = self.t.runIn(self.repos.nopr.w.path, "cleanup", "--self", "--json");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.ok(fs.existsSync(selfDir), "the worker is still running");
+  const script = self.t.tmuxCalls().at(-1)[2].replace("sleep 60; ", "").replaceAll("##", "#");
+  assert.equal(spawnSync("sh", ["-c", script], { env: self.t.env }).status, 0);
+  assert.equal(fs.existsSync(selfDir), false);
 });

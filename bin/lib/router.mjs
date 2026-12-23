@@ -686,9 +686,9 @@ function roleFor(nameOrAgent) {
 /**
  * The worker-only command that starts a candidate, shell-quoted.
  */
-function agentCommand(c) {
+export function agentCommand(c, extraEnv = {}) {
   const h = CONFIG.harnesses[c.harness];
-  const env = Object.entries(h.env || {}).map(([key, value]) => `${key}=${value}`);
+  const env = Object.entries({ ...h.env, ...extraEnv }).map(([key, value]) => `${key}=${value}`);
   const extraArgs = h.extra_args || [];
   const effort = c.effort && h.effort_flag ? [h.effort_flag, c.effort] : [];
   return [...(env.length ? ["env", ...env] : []), h.command, ...extraArgs, h.model_flag, c.model, ...effort]
