@@ -31,8 +31,9 @@ const LABELS = {
   story: { color: "0e8a16", description: "A user story with acceptance criteria" },
   hard: { color: "b60205", description: "High-risk or hard story: built by the strongest model" },
   ui: { color: "1d76db", description: "Changes what the user sees" },
+  design: { color: "d4c5f9", description: "Creates the design system UI stories build on" },
 };
-const STORY_LABELS = ["hard", "ui"];
+const STORY_LABELS = ["hard", "ui", "design"];
 const UI_CHANGE_RE = /\b(?:replaces|removes):\s*\S|\bnew screen\b/i;
 
 const EXAMPLE = {
@@ -55,6 +56,16 @@ const EXAMPLE = {
       priority: "P0",
       stories: [
         {
+          id: "design-system",
+          title: "Choose the look and write the design system",
+          story: "As a visitor, I want consistent screens so that I can find my way around.",
+          acceptance: ["Given mocked directions, when the human picks one, then docs/design-system.md describes it"],
+          priority: "P0",
+          size: "S",
+          labels: ["design"],
+          notes: "Leave out, and set a top-level \"designSystem\" path, when the product already has one.",
+        },
+        {
           id: "signup-email",
           title: "Sign up with email",
           story: "As a new visitor, I want to sign up with my email so that I can save my bookings.",
@@ -66,7 +77,7 @@ const EXAMPLE = {
           size: "S",
           labels: ["ui"],
           notes: "New screen. Optional: constraints, links to the discovery brief, designs.",
-          dependsOn: [],
+          dependsOn: ["design-system"],
         },
       ],
     },
@@ -118,6 +129,9 @@ function validate(b) {
   if (!b.project?.title && !b.project?.number) errs.push(`project needs a title (or number)`);
   if (!b.product?.name) errs.push(`product.name is required`);
   if (!Array.isArray(b.epics) || !b.epics.length) errs.push(`epics must be a non-empty list`);
+  if (b.designSystem !== undefined && !(typeof b.designSystem === "string" && b.designSystem.trim())) {
+    errs.push(`designSystem must be the path of an existing design system`);
+  }
   const ids = new Set();
   const storyIds = new Set();
   const seen = (id, where) => {
@@ -156,8 +170,9 @@ function validate(b) {
     }
   }
   if (!errs.length) {
-    const { cycle } = waves(b);
+    const { wave, cycle } = waves(b);
     if (cycle.length) errs.push(`dependsOn has a cycle among: ${cycle.join(", ")}`);
+    else if (!b.designSystem) errs.push(...undesigned(b, wave));
   }
   return errs;
 }
@@ -176,6 +191,18 @@ function waves(b) {
     left = left.filter((s) => !wave[s.id]);
   }
   return { wave, cycle: left.map((s) => s.id) };
+}
+
+function undesigned(b, wave) {
+  const stories = b.epics.flatMap((e) => e.stories).sort((x, y) => wave[x.id] - wave[y.id]);
+  const designed = new Set(stories.filter((s) => s.labels?.includes("design")).map((s) => s.id));
+  const errs = [];
+  for (const s of stories) {
+    const covered = (s.dependsOn || []).some((d) => designed.has(d));
+    if (covered) designed.add(s.id);
+    else if (s.labels?.includes("ui")) errs.push(`story ${s.id}: a ui story needs "designSystem" in the file or a dependsOn on a design story`);
+  }
+  return errs;
 }
 
 function mustValidate(b) {

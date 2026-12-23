@@ -99,6 +99,10 @@ stack works, from UI through API to database where the product has them:
   `.nvmrc`, `.tool-versions`, `.java-version`)
 - **lint, format and type-check**, configured and passing
 - a **test runner with one real test** per area, passing
+- **design system** (products with screens): without `docs/design-system.md`, run the
+  **designer** subagent first (on `NEEDS DIRECTION`, ask the human and run it again). The
+  skeleton implements its tokens, core components and navigation, plus one finished example
+  screen that later screens copy
 - **hello world**: a page that calls an endpoint that reads from the real datastore
   (or the equivalent for the product)
 - `.env.example` listing every variable with a comment; never commit real secrets
@@ -144,8 +148,8 @@ table), structure, and links to the board, ADRs and brief.
 ## 5. Skeleton PR, then protection
 
 Commit (Conventional Commits, e.g. `chore: walking skeleton`), push, and open the PR
-with the human's OK. Wait for CI to pass (`gh pr checks <n> --watch`) and fix it until
-it's green. Who merges it is in the merge policy
+with the human's OK. If it carries `docs/design-system.md`, add `Closes #<n>` for the
+`design` story. Wait for CI to pass (`gh pr checks <n> --watch`) and fix it until it's green. Who merges it is in the merge policy
 of the repo's profile (the fleet skill's `profiles/`) (none: never merge).
 
 After it merges, protect the default branch and require CI:
@@ -167,8 +171,7 @@ API/event/data contract it introduces or consumes, any integration/merge order w
 sibling stories, and key risks. Keep it to a few lines; whoever picks the story up
 plans the details.
 
-Cross-cutting work that belongs to no story (setting up the auth provider, a shared
-design system, observability) becomes `task` issues: create them with
+Cross-cutting work that belongs to no story (setting up the auth provider, observability) becomes `task` issues: create them with
 `gh issue create --label task`, add them to the project with
 `gh project item-add <number> --owner <owner> --url <issue-url>`, and mention them
 in the stories that need them. Show the list to the human before creating them.
@@ -194,4 +197,4 @@ dependency or architecture change, or when CI or the deploy needs rework.
 
 ## Autonomy: codemaxxing
 
-With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question. Without the line, every gate stays.
+With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question, except that the design direction is never yours: on `NEEDS DIRECTION`, park the work as `designer.md` says. Without the line, every gate stays.

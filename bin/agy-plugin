@@ -13,7 +13,7 @@
 //   skills  ~/.claude/skills/<name>/  for each .rulesync/skills/<name>/ (and .curated/)
 //   rules   ~/.claude/CLAUDE.md -> rules/AGENTS.md
 //
-// Conversion: core agents (`developer`, `reviewer`, `product-owner`, `tech-lead`, `planner`) get
+// Conversion: core agents (`developer`, `reviewer`, `product-owner`, `tech-lead`, `planner`, `designer`) get
 // `model: inherit` so they run on the session's routed model; mechanical/scout subagents
 // (`SUBAGENT_MODEL`) use `flash_lite` to avoid burning flagship reasoning tokens on
 // routine checks. agy `.agent.md` frontmatter only accepts tier names (`inherit`,
@@ -40,10 +40,10 @@ const MARKER = ".managed-by-dotagents";
 // Which fleet agents each agent may start (agy's `agents` allowlist). Kept explicit:
 // matching names in the instructions would let the read-only reviewer start developer.
 const SUBAGENTS = {
-  developer: ["e2e", "comment-sicko", "reviewer"],
+  developer: ["designer", "e2e", "comment-sicko", "reviewer"],
   reviewer: ["review-verifier"],
   "product-owner": ["product-explorer"],
-  "tech-lead": ["product-explorer"],
+  "tech-lead": ["designer", "product-explorer"],
 };
 // Valid agy `.agent.md` model tiers (`agy plugin validate --strict` rejects concrete model IDs).
 export const VALID_MODEL_TIERS = new Set(["inherit", "flash_lite", "flash", "pro"]);

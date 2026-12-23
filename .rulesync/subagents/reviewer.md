@@ -59,7 +59,7 @@ the person are each a `[Blocker]`.
 ## Scope and overbuild check
 
 Run this check yourself against the closing issue's acceptance criteria (or the task description if there
-is no issue). The workflow checks correctness; this checks that nothing extra was built.
+is no issue) plus the PR body's `## Screen spec`, which is in scope. The workflow checks correctness; this checks that nothing extra was built.
 
 1. List the new public surface in the diff: functions, classes, endpoints, CLI
    flags, parameters, config keys, response/DB fields, new files.

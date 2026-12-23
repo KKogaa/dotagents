@@ -131,8 +131,12 @@ Rules for the backlog:
 - **Labels** (`labels`, optional): `hard` for interface design, multi-repo, money,
   security or core logic (it gets the strongest model); `ui` when the user sees the change:
   its `notes` say `Replaces:` or `Removes:` and what, or `New screen`, and it isn't started
-  until the repo has `docs/design.md` (the **tech-lead** writes it). They are set only when
-  the issue is created.
+  until the repo has `docs/design.md` (the **tech-lead** writes it); `design` for the story
+  that creates the design system. They are set only when the issue is created.
+- **Design system** (products with a UI): if the product has one (documented or in its
+  code), set `designSystem` to where it lives. Otherwise add a `design` story (the
+  **designer** agent's, not `ui`) that every `ui` story depends on, directly or through
+  another story. `validate` enforces this.
 - **ids** are short kebab-case and never change once created: they're how re-runs find
   existing issues.
 
@@ -155,7 +159,7 @@ outward-facing: never run `apply` without a "yes" to this exact preview.**
 ~/.aiglobal/bin/backlog apply ~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/backlog.json
 ```
 
-It creates the labels (`epic`, `story`, `hard`, `ui`), the issues (stories as sub-issues of their
+It creates the labels (`epic`, `story`, `hard`, `ui`, `design`), the issues (stories as sub-issues of their
 epic, with dependencies linked), the Project if missing (linked to the repo), and
 Status = Todo, Priority and Size on every new item. The `brief.md` next to the file
 becomes the Project README and a marked "Product brief" block in each epic issue:
@@ -168,7 +172,8 @@ Finish with the board link, the counts, and the **first parallelizable wave** (t
 with no dependencies, noting which ones have disjoint boundaries and can safely run in
 parallel).
 
-If the project has no codebase yet, the next step is the **tech-lead** agent: it
+If the backlog has a `design` story, the next step is the **designer** agent. Then, if the
+project has no codebase yet, the **tech-lead** agent: it
 reads `brief.md` and `backlog.json`, makes the technical decisions with the human,
 and sets up the repo and a walking skeleton. Suggest it.
 

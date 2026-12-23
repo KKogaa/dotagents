@@ -119,7 +119,7 @@
       "patterns": [
         "\\bwaiting (for|on) (the |its |their )?((review|re-?review|verification|subagent) )?(verdict|result|completion message)(?=\\.?$| so\\b)",
         "\\bwaiting (for|on) (the |its )?(\\S+ )?subagents?\\b",
-        "\\bwaiting (for|on) (the |its )?`?(`reviewer`|`?(review-verifier|e2e|comment-sicko)`?)('s\\b| to (verify|finish|return|complete|report)\\b|\\.?$)"
+        "\\bwaiting (for|on) (the |its )?`?(`reviewer`|`?(review-verifier|designer|e2e|comment-sicko)`?)('s\\b| to (verify|finish|return|complete|report)\\b|\\.?$)"
       ]
     },
     "gate_lines": 12,
@@ -212,8 +212,8 @@
       ]
     },
     "plan": {
-      "description": "Planning, architecture and discovery: product-owner, tech-lead, planner.",
-      "agents": ["product-owner", "tech-lead", "planner"],
+      "description": "Planning, architecture and discovery: product-owner, designer, tech-lead, planner.",
+      "agents": ["product-owner", "designer", "tech-lead", "planner"],
       "candidates": [
         { "harness": "agy", "model": "gemini-helium-high" },
         { "harness": "claude-code", "model": "opus", "effort": "high" },

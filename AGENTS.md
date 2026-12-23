@@ -56,7 +56,7 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 
 | Path | What |
 |---|---|
-| `.rulesync/subagents/` | agents (flat; rulesync ignores subfolders for Copilot and OpenCode) |
+| `.rulesync/subagents/` | agents (flat; rulesync ignores subfolders for Copilot and OpenCode). `designer` owns a product's `docs/design-system.md` and screen specs; `developer` and `tech-lead` call it before UI work |
 | `.rulesync/skills/` | skills; `.curated/` holds external ones |
 | `.rulesync/rules/` | global rules (local-only) |
 | `docs/fleet/run-data.md` | [run data contract](docs/fleet/run-data.md): the run header, status event and run facts files and their rows |

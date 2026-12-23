@@ -192,8 +192,8 @@ human gates; the rest of this file applies with these changes:
 - The push gate is approved once the full local checks pass and `git diff --stat` matches the
   scope. Don't ask: push, open the PR, run e2e, publish the reviewer's comments and resolve
   fixed threads. Show the same facts (diff stat, check results, criteria) in the PR body.
-- Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option,
-  and list each under "Decisions taken without the human" in the PR body.
+- Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option
+  (never the design direction: see "Design first"), and list each under "Decisions taken without the human" in the PR body.
 - Do up to 3 fix rounds on reviewer findings instead of one, then follow the merge policy; if
   blockers remain after 3, record them in the PR body and ledger and finish with status clearly
   reported rather than stopping for the human.
@@ -244,6 +244,15 @@ sibling workers in the same repo, respect the handoff's **owned boundaries** and
 **shared contract**: don't edit files owned by another active worker or drift from the
 agreed contract; if the contract needs a change, stop and report it to the
 orchestrator/human before proceeding.
+
+**Design first (`ui` work).** When the story is labelled `ui` or changes what a person
+sees in a web or mobile app, run the **designer** subagent before any code, with the story,
+its criteria and the repo path. Its screen spec counts as acceptance criteria: don't cut it,
+build the frontend from it, and paste it in the PR body under `## Screen spec` so the
+reviewer sees it. Commit any design doc it wrote with the story. A `design` story is the
+designer's: your part is the commit, PR and gates. On `NEEDS DIRECTION`, relay it to the
+human and run designer again with the answer; unattended, park the issue as
+`designer.md`'s "Autonomy: codemaxxing" says and end.
 
 **E2E design in parallel:** if `.claude/fleet.md` has an `## E2E` section and the
 change is observable from outside (an event, endpoint, message, or row), start the
