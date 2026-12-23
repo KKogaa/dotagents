@@ -93,6 +93,10 @@ function currentRepo(opts) {
   return r;
 }
 
+const PROJECT_QUERY = `query($owner:String!,$number:Int!){repositoryOwner(login:$owner){... on ProjectV2Owner{projectV2(number:$number){
+  id url title
+  fields(first:100){nodes{... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{id options{id name}}}}}}}}`;
+
 // Resolve the project: --project owner/number, or the single project linked to the repo.
 function resolveProject(repo, opts) {
   let owner;
@@ -113,9 +117,9 @@ function resolveProject(repo, opts) {
     owner = open[0].owner.login;
     number = open[0].number;
   }
-  const p = gh(["project", "view", String(number), "--owner", owner, "--format", "json"], { json: true });
-  const fields = gh(["project", "field-list", String(number), "--owner", owner, "--limit", "100", "--format", "json"], { json: true }).fields;
-  const status = fields.find((f) => f.name === "Status");
+  const p = graphql(PROJECT_QUERY, { owner: owner === "@me" ? me() : owner, number: Number(number) }).repositoryOwner?.projectV2;
+  if (!p) die(`project ${owner}/${number} not found`);
+  const status = p.fields.nodes.find((f) => f.name === "Status");
   if (!status?.options) die(`project ${owner}/${number} has no Status field`);
   return { owner, number: Number(number), id: p.id, url: p.url, title: p.title, status };
 }

@@ -122,6 +122,8 @@ if (a[0] === "auth" && a[1] === "token") {
 } else if (a[0] === "api" && a[1] === "graphql") {
   const q = a.find((x) => x.startsWith("query=")) || "";
   if (q.includes("projectsV2")) out({ data: { repository: { projectsV2: { nodes: fx.boardProjects || [] } } } });
+  else if (q.includes("repositoryOwner")) out({ data: { repositoryOwner: { projectV2: { id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board",
+    fields: { nodes: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] } } } } });
   else out({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fx.boardItems || [] } } } });
 } else if (a[0] === "api" && a[1] === "-X") {
   out("");
@@ -152,10 +154,6 @@ if (a[0] === "auth" && a[1] === "token") {
     const prs = fx.prs.map((p) => (p.number === Number(a[2]) ? { ...p, state: "MERGED" } : p));
     fs.writeFileSync(process.env.FAKE_GH_FIXTURE, JSON.stringify({ ...fx, prs }));
   }
-} else if (a[0] === "project" && a[1] === "view") {
-  out({ id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board" });
-} else if (a[0] === "project" && a[1] === "field-list") {
-  out({ fields: [{ id: "FLD_S", name: "Status", options: [{ id: "OPT_TODO", name: "Todo" }, { id: "OPT_IP", name: "In Progress" }, { id: "OPT_DONE", name: "Done" }] }] });
 } else if (a[0] === "project" && a[1] === "item-edit") out("ok\\n");
 else if (a[0] === "issue" && a[1] === "list") {
   if (fx.failIssueList) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
