@@ -18,19 +18,11 @@
 // Exit codes: 1 error, 2 nothing ready, 3 GitHub unavailable (rate limit, 5xx, network).
 
 import { spawnSync } from "node:child_process";
+import { SKIP_LABELS, byPriority, columnFor, dependsOn } from "./lib/board-store.mjs";
 import { GH_UNAVAILABLE_EXIT, isGhUnavailable } from "./lib/git.mjs";
 import * as workmux from "./lib/workmux.mjs";
 
-const PRIORITY_ORDER = { P0: 0, P1: 1, P2: 2 };
-const SIZE_ORDER = { XS: 0, S: 1, M: 2, L: 3, XL: 4 };
-const SKIP_LABELS = new Set(["epic", "blocked", "needs-decision"]);
 const RECONCILE_REOPEN_MARKER = "<!-- board-reconcile:reopened -->";
-const STATUS_ALIASES = {
-  todo: ["ready", "todo", "to do", "backlog"],
-  "in-progress": ["in progress", "doing", "in-progress"],
-  "in-review": ["in review", "review", "in-review"],
-  done: ["done", "closed", "complete"],
-};
 
 // ---------- helpers ----------
 
@@ -83,7 +75,7 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "--force" || a === "--release" || a === "--dry-run" || a === "--ready") opts[a.slice(2)] = true;
+    if (a === "--json" || a === "--force" || a === "--release" || a === "--dry-run" || a === "--ready" || a === "--rebuild") opts[a.slice(2)] = true;
     else if (a.startsWith("--")) opts[a.slice(2)] = argv[++i];
     else pos.push(a);
   }
@@ -175,25 +167,7 @@ function items(project) {
   return all;
 }
 
-// "### Depends on" section written by bin/backlog, plus "Depends on #N" / "Blocked by #N" anywhere.
-function dependsOn(body) {
-  const nums = new Set();
-  const sec = body.match(/###\s*Depends on\s*\n([\s\S]*?)(\n###|\n\n[^-\s]|$)/i);
-  if (sec) for (const m of sec[1].matchAll(/#(\d+)/g)) nums.add(Number(m[1]));
-  for (const m of body.matchAll(/(?:depends on|blocked by)\s+#(\d+)/gi)) nums.add(Number(m[1]));
-  return [...nums];
-}
-
-function statusOption(project, wanted) {
-  const opts = project.status.options;
-  const key = wanted.toLowerCase();
-  const names = STATUS_ALIASES[key] || [key];
-  for (const n of names) {
-    const o = opts.find((x) => x.name.toLowerCase() === n);
-    if (o) return o;
-  }
-  return null;
-}
+const statusOption = (project, wanted) => columnFor(project.status.options, wanted);
 
 const isReady = (project, it) => {
   const ready = statusOption(project, "todo");
@@ -257,9 +231,7 @@ function candidates(repo, project, all = items(project)) {
     .map((x) => ({ ...x, blockedBy: x.dependsOn.filter((n) => !closed(n)) }))
     .sort((a, b) =>
       (a.blockedBy.length > 0) - (b.blockedBy.length > 0) ||
-      (PRIORITY_ORDER[a.priority] ?? 9) - (PRIORITY_ORDER[b.priority] ?? 9) ||
-      (SIZE_ORDER[a.size] ?? 9) - (SIZE_ORDER[b.size] ?? 9) ||
-      a.number - b.number);
+      byPriority(a, b));
 }
 
 function readyAndBlocked(all) {
@@ -572,11 +544,22 @@ function cmdRelease(repo, project, num, opts) {
   out(opts, { released: Number(num), status: r.status }, `released #${num}, moved back to "${r.status}"`);
 }
 
+async function cmdSync(repo, opts) {
+  const { syncBoard } = await import("./lib/board-sync.mjs");
+  const listed = opts["github-ready"];
+  const r = syncBoard(repo, {
+    project: opts.project, rebuild: opts.rebuild,
+    githubReady: listed === undefined ? undefined : listed.split(",").filter(Boolean).map(Number),
+  });
+  if (r.error) die(`sync of ${repo} failed: ${r.error}`);
+  out(opts, r, r.skipped || (r.unchanged ? `${repo}: nothing changed on GitHub` : `${repo}: imported ${r.items} issues`));
+}
+
 // ---------- main ----------
 
 const { pos, opts } = parseArgs(process.argv.slice(2));
 const [cmd, a1, a2] = pos;
-const USAGE = `Usage: board <status|ready|next|claim|move|release|stale|reconcile> [args] [--repo owner/name] [--project owner/number] [--json]
+const USAGE = `Usage: board <status|ready|next|claim|move|release|stale|reconcile|sync> [args] [--repo owner/name] [--project owner/number] [--json]
 
   status                      columns and who has what
   ready                       every story next would consider, all unblocked; pick
@@ -598,6 +581,10 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release|stale|reconcil
                               reopen closed-as-completed issues with open unmerged PRs,
                               release stale In Progress stories, move merged stories to Done;
                               --ready adds what \`ready\` would list, from the same board read
+  sync [--rebuild]            fill workmux's local board store from GitHub when an import
+                              is due; only reads GitHub. --rebuild first restores the
+                              store from its log. Does nothing when board_store is off
+                              or workmux has no board command
 
 Exit code 3 means GitHub is unavailable (rate limit, 5xx or network): try again later.
 
@@ -607,8 +594,12 @@ if (!cmd || cmd === "help" || opts.help) {
   console.log(USAGE);
   process.exit(cmd ? 0 : 1);
 }
-if (!["status", "ready", "next", "add", "claim", "move", "release", "stale", "reconcile"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
+if (!["status", "ready", "next", "add", "claim", "move", "release", "stale", "reconcile", "sync"].includes(cmd)) die(`unknown command "${cmd}"\n\n${USAGE}`);
 const repo = currentRepo(opts);
+if (cmd === "sync") {
+  await cmdSync(repo, opts);
+  process.exit();
+}
 const project = resolveProject(repo, opts);
 if (["add", "claim", "move", "release"].includes(cmd) && !/^\d+$/.test(a1 || "")) die(`${cmd} needs an issue number`);
 ({

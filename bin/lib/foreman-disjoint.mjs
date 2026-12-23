@@ -16,13 +16,18 @@ function namedPath(token, { repo, extensions }) {
   return { path: fixed.replace(/\/$/, "").toLowerCase(), open: open.length > 0 };
 }
 
+const boundariesOf = (text) => text.match(BOUNDARIES_RE)?.[1].split(/out of bounds/i)[0] || "";
+
+const normalized = (body) => String(body || "").replace(/\r\n?/g, "\n");
+
+export const boundariesText = (body) => boundariesOf(normalized(body)).split("\n").map((l) => l.trim()).filter(Boolean);
+
 export function storyNotes(slug, body, config) {
-  const text = String(body || "").replace(/\r\n?/g, "\n");
+  const text = normalized(body);
   const epic = text.match(EPIC_RE);
-  const line = text.match(BOUNDARIES_RE)?.[1].split(/out of bounds/i)[0] || "";
   return {
     epic: epic ? `${epic[1] || slug}#${epic[2]}`.toLowerCase() : null,
-    paths: line.split(/[\s`()[\]"';:]+/).map((token) => namedPath(token, config)).filter(Boolean),
+    paths: boundariesOf(text).split(/[\s`()[\]"';:]+/).map((token) => namedPath(token, config)).filter(Boolean),
   };
 }
 

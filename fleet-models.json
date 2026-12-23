@@ -25,6 +25,18 @@
   "cleanup": {
     "idle_hours": 24
   },
+  "board_store": "shadow",
+  "board_sync": {
+    "$comment": "`board_store` is off, shadow or on. In shadow, `board sync` fills workmux's local board store from GitHub with read calls only and logs how the store's ready list compares with GitHub's to ~/.local/state/dotagents/board-sync.jsonl; decisions still come from GitHub. `on` does the same until decisions read the store. A workmux without the board command counts as off. An import runs at most every `import_interval_seconds`; it skips unchanged Projects by ETag, except once every `full_import_interval_seconds`. A failed one waits `retry_base_seconds`, doubling up to `retry_max_seconds`. The cleanup timer syncs repos with a foreman cycle in the last `recent_hours`.",
+    "import_interval_seconds": 600,
+    "full_import_interval_seconds": 3600,
+    "retry_base_seconds": 60,
+    "retry_max_seconds": 900,
+    "lease_seconds": 300,
+    "recent_hours": 24,
+    "page_size": 100,
+    "max_pages": 50
+  },
   "foreman": {
     "board_timeout_seconds": 120,
     "pr_list_limit": 200,
