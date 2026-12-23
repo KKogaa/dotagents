@@ -116,8 +116,7 @@ Run every command you document and make sure each one works from a clean clone.
 
 ## 4. Project context for agents and people
 
-Write `AGENTS.md`. It's what makes any coding agent useful from the first
-story, so make it concrete and short (**keep it under 20 KB** — Antigravity truncates
+Write `AGENTS.md`, concrete and short (**keep it under 20 KB** — Antigravity truncates
 rule files over 24 KB; put deep domain or architecture reference in `docs/` and link
 to it). Keep `AGENTS.md` to **project facts only** — do not put code-style rules or
 coding-practice prose in `AGENTS.md` or `.github/instructions/*` (code style and
@@ -137,6 +136,8 @@ practices live in the fleet; `AGENTS.md` may state that in one line):
   `.env.example` updated, deployed to the preview environment if there is one
 
 Add `CLAUDE.md` containing just `@AGENTS.md`, so Claude Code reads the same file.
+If the product has screens, write `docs/design.md`, one page: each screen, what matters
+most on it, and what is out of scope. No `ui` story starts until the repo has it.
 Write the human-facing `README.md`: pitch, how to run it (point to the Commands
 table), structure, and links to the board, ADRs and brief.
 
@@ -188,8 +189,8 @@ Finish with the repo and board links, the ADRs, the follow-ups only the human ca
 ## Later
 
 Come back to the tech lead for new technical decisions (write a new ADR, and
-supersede the old one rather than editing it), a major dependency or architecture
-change, or when CI or the deploy needs rework.
+supersede the old one rather than editing it), a missing `docs/design.md`, a major
+dependency or architecture change, or when CI or the deploy needs rework.
 
 ## Autonomy: codemaxxing
 

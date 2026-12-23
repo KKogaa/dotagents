@@ -159,9 +159,9 @@ test("apply creates missing Priority and Size fields once and sets the story's o
 test("story labels are checked, created when missing and set on the new issue", () => {
   const { run, read } = setup(null);
   const file = path.join(tempDirs.at(-1), "backlog.json");
-  const withLabels = (labels) => {
+  const withLabels = (labels, notes = "New screen") => {
     const backlog = structuredClone(BACKLOG);
-    backlog.epics[0].stories[0].labels = labels;
+    Object.assign(backlog.epics[0].stories[0], { labels, notes });
     fs.writeFileSync(file, JSON.stringify(backlog));
   };
   const validate = () => spawnSync(process.execPath, [SCRIPT, "validate", file], { encoding: "utf8" });
@@ -171,6 +171,18 @@ test("story labels are checked, created when missing and set on the new issue", 
     assert.equal(r.status, 1);
     assert.match(r.stdout, /labels must be a list of hard,ui/);
   }
+  for (const vague of [null, "", "Boundaries: src/home.", "Replaces: "]) {
+    withLabels(["ui"], vague);
+    const r = validate();
+    assert.equal(r.status, 1, String(vague));
+    assert.match(r.stdout, /a ui story's notes must say "Replaces: \.\.\."/);
+  }
+  for (const clear of ["Replaces: the old list", "Boundaries: src/home.\n\nRemoves: the banner", "new screen for settings"]) {
+    withLabels(["ui"], clear);
+    assert.equal(validate().status, 0, clear);
+  }
+  withLabels(["hard"], null);
+  assert.equal(validate().status, 0);
   withLabels(["hard", "ui"]);
   assert.equal(validate().status, 0);
   assert.deepEqual(run("plan").items[1].labels, ["hard", "ui"]);

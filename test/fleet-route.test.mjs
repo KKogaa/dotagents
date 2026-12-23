@@ -3256,7 +3256,7 @@ const notes = (epic, boundaries, state = "OPEN") => ({
 });
 const NOTED = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, notes(100 + i, `src/story${i + 1}.mjs`)]));
 
-function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false, facts = [], dirs = [] } = {}) {
+function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, input = {}, args = [], toktop = claudeQuota(0, 0), config = null, ramp = false, facts = [], dirs = [], files = {} } = {}) {
   const withConfig = (m) => {
     if (!ramp) noRamp(m);
     m.foreman.sources = m.foreman.sources.filter((s) => s !== "proposer");
@@ -3265,6 +3265,10 @@ function foreman(name, { items = [], gh = {}, wm = {}, workers = {}, origin, inp
   const t = setup(wm, { gh: { ...FOREMAN_GH, boardItems: items, ...gh, issues: { ...NOTED, ...gh.issues } }, workers, toktop, config: withConfig });
   const repo = repoAt(path.join(t.dir, "repo-proj"), origin ? { origin } : {});
   dirs.forEach((d) => fs.mkdirSync(path.join(repo, d), { recursive: true }));
+  Object.entries(files).forEach(([name, text]) => {
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, name), text);
+  });
   const factRows = typeof facts === "function" ? facts(repo) : facts;
   if (factRows.length) {
     fs.mkdirSync(path.dirname(factsFile(t)), { recursive: true });
@@ -3351,6 +3355,27 @@ test("foreman-cycle leaves the slot empty and says why when nothing is disjoint"
     "(KKogaa/proj#1: same epic kkogaa/proj#50 as KKogaa/proj#6; KKogaa/proj#2: boundaries overlap with KKogaa/proj#6 at bin/lib)");
   const unknown = parallel({ 6: notes(50, "the loop") }, [story(1)]);
   assert.match(unknown.reason, /KKogaa\/proj#6 in flight names no files under "Boundaries:"/);
+});
+
+test("foreman-cycle holds a ui story until the repo has docs/design.md, and never the others", () => {
+  const ui = (n) => story(n, { priority: "P0", labels: ["ui"] });
+  const alone = { orchestrators: [], in_flight: [] };
+  const cycle = (items, opts = {}) => {
+    const r = foreman("dispatch", { items, input: alone, ...opts });
+    assert.equal(r.code, 0, r.err);
+    return r;
+  };
+  const held = cycle([ui(1), ui(2)]).answer;
+  assert.equal(held.action, "idle");
+  assert.equal(held.reason,
+    "interface stories held (KKogaa/proj#1: waiting for docs/design.md; KKogaa/proj#2: waiting for docs/design.md)");
+  assert.equal(cycle([ui(1), story(3)]).answer.item, "KKogaa/proj#3");
+  assert.equal(cycle([ui(1), story(3)], { files: { "docs/design.md": "# Design\n" } }).answer.item, "KKogaa/proj#1");
+
+  const busy = cycle([ui(1), story(2)], { input: {}, gh: { issues: { 6: notes(50, "src/a.mjs"), 2: notes(50, "src/b.mjs") } } });
+  assert.match(busy.answer.reason, /^interface stories held \(KKogaa\/proj#1: waiting for docs\/design\.md\); slot left empty, .*proj#2: same epic/);
+  const viewed = busy.t.ghCalls().filter(({ args }) => args[0] === "issue" && args[1] === "view").map(({ args }) => args[2]);
+  assert.ok(viewed.includes("2") && !viewed.includes("1"), viewed.join());
 });
 
 test("foreman-cycle reads a file list from any line ending and counts prose slashes as no file", () => {

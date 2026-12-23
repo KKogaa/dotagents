@@ -24,6 +24,8 @@
   "routing": {
     "escalate_after_failed_reviews": 2,
     "hard_label": "hard",
+    "ui_label": "ui",
+    "design_doc": "docs/design.md",
     "escalation_exempt_models": ["opus", "claude-opus-*"],
     "lookup_timeout_ms": 5000
   },

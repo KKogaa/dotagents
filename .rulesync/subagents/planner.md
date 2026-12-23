@@ -37,8 +37,7 @@ skills), so design to those, not to the repo's style prose.
 ## 2. Trace and design
 
 - Read the code the task touches: `how` for unfamiliar subsystems, `why` for historical
-  rationale. When the handoff already gives findings, treat them as given and recheck one
-  only if the code contradicts it.
+  rationale. Recheck a finding from the handoff only if the code contradicts it.
 - Read `fleet/references/developer-playbooks.md` and pick the playbook (Feature, Bug
   fix or Refactoring) and the domain guardrails that apply.
 - When the change crosses a module or function boundary, apply the `architect` skill.
@@ -49,6 +48,8 @@ skills), so design to those, not to the repo's style prose.
   acceptance criterion, and anything without one is cut. If the task gave no criteria,
   write them and have the human confirm them. Say in the plan if the change is `hard`
   (interface design, multi-repo, money, security or core logic), so it is spawned as `hard`.
+  For a `ui` story, follow `docs/design.md` (missing: an open decision) and
+  write in the plan what it `Replaces:` or `Removes:`, or `New screen`.
 
 ## 3. Write the plan
 
@@ -64,7 +65,7 @@ Repo: <owner/repo>  Base: <branch>  Issue: <#n | none>
 
 ## Goal
 ## Acceptance criteria
-## Root cause            <!-- bugs only: the mechanism and the evidence -->
+## Root cause            <!-- bugs only -->
 ## Design and data shapes
 ## Scope map             <!-- one line per change: file -> change -> criterion -->
 ## Tests                 <!-- per criterion -->

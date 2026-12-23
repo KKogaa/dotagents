@@ -126,11 +126,13 @@ Rules for the backlog:
   just because they belong to the same epic; keep independent slices parallelizable.
 - **Boundaries, ownership, and contracts**: in each story's `notes`, state clear
   boundaries (which user flow, subsystem, or area it owns and what is out of bounds)
-  and any shared contracts (API, event, schema, or interface it defines or consumes,
-  plus integration order when multiple stories touch a shared contract).
+  and any shared contracts (API, event or schema it defines or consumes, and the
+  integration order).
 - **Labels** (`labels`, optional): `hard` for interface design, multi-repo, money,
-  security or core logic (it gets the strongest model); `ui` when the user sees the change.
-  They are set only when the issue is created.
+  security or core logic (it gets the strongest model); `ui` when the user sees the change:
+  its `notes` say `Replaces:` or `Removes:` and what, or `New screen`, and it isn't started
+  until the repo has `docs/design.md` (the **tech-lead** writes it). They are set only when
+  the issue is created.
 - **ids** are short kebab-case and never change once created: they're how re-runs find
   existing issues.
 
