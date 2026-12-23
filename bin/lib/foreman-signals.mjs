@@ -1,5 +1,5 @@
 import { die } from "./cli.mjs";
-import { ghCall } from "./git.mjs";
+import { ghCall, ghFail } from "./git.mjs";
 
 export const SIGNAL_ITEM_RE = /^(?:ci:\S(?:.*\S)?|alert:\d+)$/;
 
@@ -21,11 +21,9 @@ export const newSignalBranch = (item) => `${branchStem(item)}-t${Math.floor(Date
 
 export const isSignalBranch = (item, branch) => new RegExp(`^${branchStem(item)}-t\\d{10}(?:-handoff-[a-z0-9]+)*$`).test(String(branch || ""));
 
-const firstLine = (text) => text.split("\n")[0];
-
 function read(gh, slug, args, what) {
   const r = ghCall(gh, args, slug);
-  if (!r.ok) die(`could not read ${what} of ${slug}: ${firstLine(r.err)}`);
+  if (!r.ok) ghFail(r, `could not read ${what} of ${slug}`);
   return JSON.parse(r.out);
 }
 
@@ -60,7 +58,7 @@ function openAlerts({ slug, gh }) {
   const r = ghCall(gh, ["api", `repos/${slug}/code-scanning/alerts?state=open&per_page=100`, "--paginate", "--jq", ".[] | @json"], slug);
   if (r.ok) return r.out.split("\n").filter(Boolean).map((line) => JSON.parse(line));
   if (NO_CODE_SCANNING.test(r.err)) return [];
-  return die(`could not read the code-scanning alerts of ${slug}: ${firstLine(r.err)}`);
+  return ghFail(r, `could not read the code-scanning alerts of ${slug}`);
 }
 
 function alertItem(alert) {

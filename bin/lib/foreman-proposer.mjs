@@ -194,6 +194,8 @@ function propose(context) {
   context.unboarded = retried.left;
   context.notes = retried.notes;
   if (blocked) return { note: blocked };
+  const next = Date.parse(state.last_run_at) + config.min_interval_seconds * 1000;
+  if (startedAt < next) return { note: `next explorer run after ${new Date(next).toISOString()}` };
   const open = listIssues(context, "open", config.open_issue_limit);
   if (open.length >= config.open_issue_limit) return { note: "too many open issues to check for duplicates" };
   const closed = listIssues(context, "closed", config.closed_issue_limit);
@@ -202,8 +204,6 @@ function propose(context) {
   if (recent >= config.max_per_week) {
     return { note: `weekly limit reached (${recent}/${config.max_per_week} proposals in 7 days)`, limited: true };
   }
-  const next = Date.parse(state.last_run_at) + config.min_interval_seconds * 1000;
-  if (startedAt < next) return { note: `next explorer run after ${new Date(next).toISOString()}` };
   const timeout = Math.min(config.timeout_seconds, (deadline - Date.now()) / 1000 - config.filing_reserve_seconds);
   if (timeout < config.min_run_seconds) return { note: "no time left in this cycle for the explorer" };
   const wanted = config.max_per_week - recent;

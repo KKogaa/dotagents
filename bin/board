@@ -11,12 +11,14 @@
 //   board move <issue> <status> [--force]  todo | in-progress | in-review | done | <name>
 //   board release <issue>             unassign yourself, move back to Todo
 //   board stale [--release]           In Progress stories with no open PR, branch, or live fleet worker
-//   board reconcile [--dry-run]       reconcile board with GitHub (reopen, release stale, mark merged Done)
+//   board reconcile [--dry-run] [--ready]  reconcile board with GitHub (reopen, release stale, mark merged Done)
 //
 // Options: --repo owner/name (default: the current repo), --project owner/number
 // (default: the one Project linked to the repo), --json.
+// Exit codes: 1 error, 2 nothing ready, 3 GitHub unavailable (rate limit, 5xx, network).
 
 import { spawnSync } from "node:child_process";
+import { GH_UNAVAILABLE_EXIT, isGhUnavailable } from "./lib/git.mjs";
 import * as workmux from "./lib/workmux.mjs";
 
 const PRIORITY_ORDER = { P0: 0, P1: 1, P2: 2 };
@@ -32,15 +34,18 @@ const STATUS_ALIASES = {
 
 // ---------- helpers ----------
 
-function die(msg) {
+function die(msg, code = 1) {
   console.error(`board: ${msg}`);
-  process.exit(1);
+  process.exit(code);
 }
+
+const dieUnavailable = (why) => die(`GitHub unavailable: ${why.trim().split("\n")[0]}`, GH_UNAVAILABLE_EXIT);
 
 function gh(args, { json = false, allowFail = false } = {}) {
   const r = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.error) die(`could not run gh: ${r.error.message}`);
   if (r.status !== 0) {
+    if (isGhUnavailable(r)) dieUnavailable(r.stderr);
     if (allowFail) return null;
     const err = `${r.stderr}${r.stdout}`.trim();
     if (/INSUFFICIENT_SCOPES|required scopes|read:project|project scope/i.test(err)) {
@@ -65,7 +70,11 @@ function graphql(query, vars) {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
   const r = gh(args, { json: true });
-  if (r.errors?.length) die(r.errors.map((e) => e.message).join("\n"));
+  if (r.errors?.length) {
+    const why = r.errors.map((e) => e.message).join("\n");
+    if (isGhUnavailable({ stderr: why })) dieUnavailable(why);
+    die(why);
+  }
   return r.data;
 }
 
@@ -74,7 +83,7 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "--force" || a === "--release" || a === "--dry-run") opts[a.slice(2)] = true;
+    if (a === "--json" || a === "--force" || a === "--release" || a === "--dry-run" || a === "--ready") opts[a.slice(2)] = true;
     else if (a.startsWith("--")) opts[a.slice(2)] = argv[++i];
     else pos.push(a);
   }
@@ -253,10 +262,15 @@ function candidates(repo, project, all = items(project)) {
       a.number - b.number);
 }
 
+function readyAndBlocked(all) {
+  return {
+    ready: all.filter((x) => !x.blockedBy.length),
+    blocked: all.filter((x) => x.blockedBy.length).map((x) => ({ number: x.number, title: x.title, blockedBy: x.blockedBy })),
+  };
+}
+
 function cmdReady(repo, project, opts) {
-  const all = candidates(repo, project);
-  const ready = all.filter((x) => !x.blockedBy.length);
-  const blocked = all.filter((x) => x.blockedBy.length).map((x) => ({ number: x.number, title: x.title, blockedBy: x.blockedBy }));
+  const { ready, blocked } = readyAndBlocked(candidates(repo, project));
   const lines = ready.map((x) => `#${x.number} ${x.title} [${x.priority || "-"} ${x.size || "-"}]  ${x.url}`);
   if (blocked.length) lines.push(`${blocked.length} blocked: ${blocked.map((b) => `#${b.number} (by #${b.blockedBy.join(", #")})`).join("; ")}`);
   out(opts, { ready, blocked }, ready.length ? lines.join("\n") : `nothing ready.${blocked.length ? ` ${lines.at(-1)}` : ""}`);
@@ -264,10 +278,8 @@ function cmdReady(repo, project, opts) {
 }
 
 function cmdNext(repo, project, opts) {
-  const all = candidates(repo, project);
-  const ready = all.filter((x) => !x.blockedBy.length);
+  const { ready, blocked } = readyAndBlocked(candidates(repo, project));
   const next = ready[0] || null;
-  const blocked = all.filter((x) => x.blockedBy.length).map((x) => ({ number: x.number, title: x.title, blockedBy: x.blockedBy }));
   out(opts, { next, readyCount: ready.length, blocked },
     next
       ? `next: #${next.number} ${next.title} [${next.priority || "-"} ${next.size || "-"}]\n${next.url}\n${ready.length - 1} more ready, ${blocked.length} blocked by dependencies`
@@ -484,6 +496,14 @@ function planReconcileItem(it, { repo, openPrs, mergedPrs, doneOpt }) {
   return null;
 }
 
+/** Brings the items already read in line with a repair, so `--ready` needs no second board read. */
+function applyRepair(all, { kind, number, status }, login) {
+  const it = all.find((x) => x.number === number);
+  it.status = status;
+  if (kind === "reopened") it.state = "OPEN";
+  if (kind === "released") it.assignees = it.assignees.filter((a) => a !== login);
+}
+
 function cmdReconcile(repo, project, opts) {
   const dryRun = Boolean(opts["dry-run"]);
   const allItems = items(project).filter((x) => x.repo.toLowerCase() === repo.toLowerCase());
@@ -523,8 +543,12 @@ function cmdReconcile(repo, project, opts) {
       continue;
     }
     const res = executeReconcileAction(action, { repo, project, login });
-    if (res.error) failures.push({ number: action.it.number, kind: action.kind, error: res.error });
-    else actions.push(res.record);
+    if (res.error) {
+      failures.push({ number: action.it.number, kind: action.kind, error: res.error });
+      continue;
+    }
+    actions.push(res.record);
+    applyRepair(allItems, res.record, login);
   }
 
   const summary = actions.length
@@ -533,7 +557,11 @@ function cmdReconcile(repo, project, opts) {
   const textParts = actions.length ? [summary] : failures.length ? [] : [summary];
   for (const f of failures) textParts.push(`failed #${f.number}: ${f.error}`);
   if (failures.length) process.exitCode = 1;
-  out(opts, { dryRun, actions, failures, summary }, textParts.join("; "));
+  // A story whose repair failed still has a wrong status, so it is not offered as ready.
+  const settled = allItems.filter((x) => !failures.some((f) => f.number === x.number));
+  const found = opts.ready ? readyAndBlocked(candidates(repo, project, settled)) : {};
+  if (opts.ready) textParts.push(`ready: ${found.ready.map((x) => `#${x.number}`).join(", ") || "none"}`);
+  out(opts, { dryRun, actions, failures, summary, ...found }, textParts.join("; "));
 }
 
 function cmdRelease(repo, project, num, opts) {
@@ -566,8 +594,12 @@ const USAGE = `Usage: board <status|ready|next|claim|move|release|stale|reconcil
   stale [--release]           In Progress stories with no open PR, no remote branch
                               matching the issue number, and no live fleet worker;
                               prints the \`board release <n>\` fix (or runs it with --release)
-  reconcile [--dry-run]       reopen closed-as-completed issues with open unmerged PRs,
-                              release stale In Progress stories, move merged stories to Done
+  reconcile [--dry-run] [--ready]
+                              reopen closed-as-completed issues with open unmerged PRs,
+                              release stale In Progress stories, move merged stories to Done;
+                              --ready adds what \`ready\` would list, from the same board read
+
+Exit code 3 means GitHub is unavailable (rate limit, 5xx or network): try again later.
 
 Pick the account with GH_TOKEN, e.g. GH_TOKEN=$(gh auth token -u <login>) board next`;
 
