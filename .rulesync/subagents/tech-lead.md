@@ -148,8 +148,8 @@ table), structure, and links to the board, ADRs and brief.
 ## 5. Skeleton PR, then protection
 
 Commit (Conventional Commits, e.g. `chore: walking skeleton`), push, and open the PR
-with the human's OK. Wait for CI to pass (`gh pr checks <n> --watch`) and fix it until
-it's green. Who merges it is in the merge policy
+with the human's OK. If it carries `docs/design-system.md`, add `Closes #<n>` for the
+`design` story. Wait for CI to pass (`gh pr checks <n> --watch`) and fix it until it's green. Who merges it is in the merge policy
 of the repo's profile (the fleet skill's `profiles/`) (none: never merge).
 
 After it merges, protect the default branch and require CI:
