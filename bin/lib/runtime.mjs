@@ -11,6 +11,7 @@ import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
 import { MAX_ROW_BYTES, countFailedReviews, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
 import { reviewRounds } from "./reviews.mjs";
+import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -18,7 +19,7 @@ import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
 import {
-  globMatch, isImplementation, poolOf, markActive, quotaFor, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
+  globMatch, isImplementation, poolOf, markActive, quotaFor, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, agentCommand, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
 } from "./router.mjs";
 
 const asSnapshot = (a) => ({
@@ -244,6 +245,13 @@ function plannedWorktree(args, repo) {
   return line.slice("Worktree:".length).trim();
 }
 
+const removeReplacedWorkerTmp = (project, name, repo) => {
+  const old = readWorkers()[`${project}:${name}`];
+  if (old && mainRoot(old.repo) === mainRoot(repo)) removeWorkerTmp(old.tmpDir);
+};
+
+const mayStillBeRunning = (w, agent) => Boolean(agent) || (fs.existsSync(w.repo) && workerWindowOpen(w));
+
 /**
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
@@ -276,21 +284,32 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const taskBody = autonomy === "codemaxxing" ? `${AUTONOMY_LINE}\n${stripped}` : stripped;
   fs.writeFileSync(promptFile, `${rules}\n\n## Task\n\n${taskBody}\n`, { mode: 0o600 });
   const runId = newRunId();
-  const args = [localBranch, "-b", "--name", name, "-a", choice.agentCmd, "-P", promptFile,
+  const tmpDir = makeWorkerTmp();
+  const agentCmd = tmpDir ? agentCommand(choice, { TMPDIR: tmpDir }) : choice.agentCmd;
+  const args = [localBranch, "-b", "--name", name, "-a", agentCmd, "-P", promptFile,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
     ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice)] : []),
     ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice, runId, parentRunId) : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
-  const trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
-  const trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
-  if (!foreign) trustProject(choice.harness, repo);
-  const addedAt = Math.floor(Date.now() / 1000);
-  const r = workmux.add(args, { cwd: repo });
-  if (r.code !== 0) {
-    if (trusted) setTrust(choice.harness, trustDir, false);
-    releaseSpawnReservation(reservation);
-    throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
+  let trustDir;
+  let trusted;
+  let addedAt;
+  try {
+    trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
+    trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
+    if (!foreign) trustProject(choice.harness, repo);
+    addedAt = Math.floor(Date.now() / 1000);
+    const r = workmux.add(args, { cwd: repo });
+    if (r.code !== 0) {
+      if (trusted) setTrust(choice.harness, trustDir, false);
+      releaseSpawnReservation(reservation);
+      throw new FleetError(`workmux add failed (exit ${r.code ?? r.error?.code}): ${(r.err || r.out).trim().split("\n").at(-1) || "no output"}`);
+    }
+  } catch (e) {
+    removeWorkerTmp(tmpDir);
+    throw e;
   }
+  removeReplacedWorkerTmp(project, name, repo);
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
     runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
@@ -301,6 +320,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
     ...(foreign ? { foreign } : {}),
     ...(autonomy === "codemaxxing" ? { autonomy } : {}),
+    ...(tmpDir ? { tmpDir } : {}),
   };
   markSpawnReservationCreated(reservation, worker);
   saveWorker(worker);
@@ -338,6 +358,8 @@ export function spawnCmd(requested, branch, opts) {
     ? `task prompt is ${taskChars} characters (limit ${maxTaskChars}); keep handoffs concise and point to files or PRs`
     : null;
   if (warning && !opts.json) console.error(`${program}: warning: ${warning}`);
+  const shortage = diskShortage();
+  if (shortage) die(shortage, 3);
   const target = targetByDifficulty(requested, { branch, repo: opts.repo, pr: opts.pr, difficulty: opts.difficulty });
   if (!opts["no-sync"]) sync({ quiet: true }, SOURCE);
   let w;
@@ -1091,6 +1113,8 @@ export function handoff(sel, opts) {
   let plan;
   let reservation;
   try {
+    const shortage = opts.spawn && diskShortage();
+    if (shortage) throw new FleetError(shortage, 3);
     plan = planHandoff(sel, opts);
     if (opts.spawn) {
       const selected = reserveChoice(plan.target, new Set(plan.skip));
@@ -1240,13 +1264,14 @@ const worktreeState = (worktree) =>
   spawnSync("sh", ["-c", worktreeStateCommand(worktree)], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
 
 function schedulePrune(w, log, checked) {
+  const removeTmp = w.tmpDir ? ` && { rm -rf -- ${shq(w.tmpDir)} || :; }` : "";
   const script = [
     "sleep 60", `[ -d ${shq(w.path)} ] || exit 0`, "umask 077",
     `${workmux.captureShell(targetOf(w), 200)} > ${shq(log)} 2>&1`,
     // anything written since the checks passed would be lost without a patch: keep the worker
     `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
     // run-shell shows any output in view mode over the user's pane: log it and show a short status message instead
-    `{ cd ${shq(w.repo)} && ${workmux.removeShell(w.name)}; } >> ${shq(log)} 2>&1 && ` +
+    `{ cd ${shq(w.repo)} && ${workmux.removeShell(w.name)}${removeTmp}; } >> ${shq(log)} 2>&1 && ` +
       `tmux display-message -d 4000 ${shq(`fleet: removed worktree ${w.name}`)} || ` +
       `tmux display-message -d 4000 ${shq(`fleet: could not remove ${w.name}, see ${log}`)}`,
   ].join("; ");
@@ -1611,6 +1636,10 @@ function runCleanup(opts, only = null) {
     if (!w.path || !fs.existsSync(w.path)) {
       // a self-pruned entry stays for a day so `wait` can still say what happened
       if (only || (w.pruned && now - Date.parse(w.pruned.at) < CLEANUP_IDLE_HOURS * 3600e3)) continue;
+      if (w.tmpDir && mayStillBeRunning(w, agent)) {
+        if (opts.kill) skipped.push({ worker: target, reasons: ["worktree gone but the worker may still be running"] });
+        continue;
+      }
       const slug = slugOf(w.repo);
       const failBefore = gh.failedCount();
       const pr = opts.kill ? resolvePrForWorker(gh, slug, w, null) : null;
@@ -1622,6 +1651,7 @@ function runCleanup(opts, only = null) {
         action: opts.kill ? "forgotten" : "would-forget" });
       if (opts.kill) {
         if (recordOutcome(w, { pr, ghFailed, reason: "worktree-gone", agent, handoffs, now })) recordedRunIds.add(w.runId);
+        removeWorkerTmp(w.tmpDir);
         forgetWorker(w);
       }
       continue;
@@ -1766,6 +1796,7 @@ function runCleanup(opts, only = null) {
         const finalText = capturedText ?? savedText ?? (agent ? captureOnce() : null);
         const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
+          removeWorkerTmp(w.tmpDir);
           if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);
           }

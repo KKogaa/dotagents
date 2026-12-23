@@ -40,6 +40,14 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   touches the human's own workmux worktrees. For a one-off by hand,
   `workmux add <branch> -b -a "$(fleet-route pick developer --agent-cmd)" -P <prompt>` works
   too, but isn't recorded.
+- **Disk space:** nothing starts while `/tmp`, or the disk of `workers.tmp_dir`, has less than
+  `workers.min_free_gb` free (default 10, decimal GB; 0: off). `spawn` and `handoff --spawn`
+  exit 3 naming the disk and what is free, and the foreman answers `idle` with that reason and
+  retries next cycle. Running workers are untouched; unreadable free space only warns.
+- **Worker temp folders:** with `workers.tmp_dir` set (`fleet-models.json` or the local overlay;
+  unset by default), each new worker gets TMPDIR pointing to its own `w-XXXXXX` folder there, on
+  every harness, and cleanup removes it with the worker. Keep the path short: tests put unix
+  sockets under TMPDIR. Claude Code's own `/tmp/claude-<uid>` files don't follow TMPDIR.
 - **Spawn check (required after every spawn):** run `fleet-worker wait <worker> --first-turn`
   to confirm the worker started. If it exits non-zero (6: never reported a status or its agent
   is gone; 4: quota error, already marked), release any board claim (`board release <issue>`)
