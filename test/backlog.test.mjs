@@ -160,7 +160,7 @@ test("story labels are checked, created when missing and set on the new issue", 
   const { run, read } = setup(null);
   const file = path.join(tempDirs.at(-1), "backlog.json");
   const withLabels = (labels, notes = "New screen") => {
-    const backlog = structuredClone(BACKLOG);
+    const backlog = { ...structuredClone(BACKLOG), designSystem: "docs/design-system.md" };
     Object.assign(backlog.epics[0].stories[0], { labels, notes });
     fs.writeFileSync(file, JSON.stringify(backlog));
   };
@@ -169,7 +169,7 @@ test("story labels are checked, created when missing and set on the new issue", 
     withLabels(bad);
     const r = validate();
     assert.equal(r.status, 1);
-    assert.match(r.stdout, /labels must be a list of hard,ui/);
+    assert.match(r.stdout, /labels must be a list of hard,ui,design/);
   }
   for (const vague of [null, "", "Boundaries: src/home.", "Replaces: "]) {
     withLabels(["ui"], vague);
@@ -188,6 +188,38 @@ test("story labels are checked, created when missing and set on the new issue", 
   assert.deepEqual(run("plan").items[1].labels, ["hard", "ui"]);
   run("apply");
   const { labels, issues } = read();
-  assert.deepEqual(labels, ["hard", "ui"]);
+  assert.deepEqual(labels, ["hard", "ui", "design"]);
   assert.deepEqual(issues.map((i) => i.labels), [["epic"], ["story", "hard", "ui"]]);
+});
+
+test("ui stories need a design system or a design story behind them", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backlog-design-"));
+  tempDirs.push(dir);
+  const file = path.join(dir, "backlog.json");
+  const validate = (backlog) => {
+    fs.writeFileSync(file, JSON.stringify(backlog));
+    return spawnSync(process.execPath, [SCRIPT, "validate", file], { encoding: "utf8" });
+  };
+  const story = (id, extra) => ({ ...structuredClone(BACKLOG.epics[0].stories[0]), id, notes: "New screen", ...extra });
+  const withStories = (stories, extra) => ({ ...BACKLOG, epics: [{ ...BACKLOG.epics[0], stories }], ...extra });
+  const ui = (dependsOn) => story("screen", { labels: ["ui"], dependsOn });
+  const design = story("look", { labels: ["design"], dependsOn: [] });
+
+  const bare = validate(withStories([ui([]), design]));
+  assert.equal(bare.status, 1);
+  assert.match(bare.stdout, /story screen: a ui story needs "designSystem"/);
+  assert.equal(validate(withStories([ui([])], { designSystem: "docs/design-system.md" })).status, 0);
+  assert.equal(validate(withStories([ui([])], { designSystem: " " })).status, 1);
+  assert.equal(validate(withStories([ui(["look"]), design])).status, 0);
+  assert.equal(validate(withStories([ui(["api"]), story("api", { dependsOn: ["look"] }), design])).status, 0);
+  assert.equal(validate(withStories([ui(["api"]), story("api", { dependsOn: [] }), design])).status, 1);
+});
+
+test("the schema example is a valid backlog", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backlog-schema-"));
+  tempDirs.push(dir);
+  const file = path.join(dir, "backlog.json");
+  fs.writeFileSync(file, spawnSync(process.execPath, [SCRIPT, "schema"], { encoding: "utf8" }).stdout);
+  const r = spawnSync(process.execPath, [SCRIPT, "validate", file], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
 });

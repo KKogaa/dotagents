@@ -26,12 +26,13 @@ don't substitute another workflow for it.
 | The work | Agent | Notes |
 |---|---|---|
 | A rough idea, "explore this", a new epic, "create the backlog" | `product-owner` | Runs `product-explorer` subagents for discovery, then writes epics and stories on a GitHub Project after the human approves. |
+| Visual design: a design system, how a screen should look | `designer` | Mocks directions for the human to pick, documents or applies `docs/design-system.md`; never writes product code. `developer` and `tech-lead` call it before UI work. |
 | A new project: stack, ADRs, repo setup, walking skeleton, CI, AGENTS.md; or one technical decision that needs an ADR | `tech-lead` | Run after `product-owner` for a new product. |
 | Plan before any code (see "Plan first") | `planner` | Read-only on code; writes a plan file the human approves. |
 | Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
 | Review a PR or branch, or re-review after fixes | `reviewer` | Single verifier gate before merging. Runs the fleet's own review workflow in every project, verified by `review-verifier`. Leaves the card In Review on pass (Done happens on merge). Posts to the PR only after the human confirms; read-only (never approves or merges itself). The profile's merge policy says what passing unlocks. |
 
-The order for a new product is product-owner → tech-lead → developer (running ready
+The order for a new product is product-owner → designer (UI products with no design system) → tech-lead → developer (running ready
 independent stories in parallel when safe, each verified by `reviewer` before merging; a card moves to Done only when its PR merges via `Closes #<n>` and the Project workflow, never on review pass). For greenfield design and architectural
 health, use `grill-with-docs` (backed by `grilling` and `domain-modeling` for
 `GLOSSARY.md` + ADRs), `codebase-design`, and `improve-codebase-architecture`. For
@@ -185,7 +186,7 @@ Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 | Role | Agents | First choice | Then |
 |---|---|---|---|
 | `orchestrator` | foreman orchestrator | agy `gemini-helium-high` | Claude Code `sonnet` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
-| `plan` | product-owner, tech-lead, planner | agy `gemini-helium-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `plan` | product-owner, designer, tech-lead, planner | agy `gemini-helium-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `review` | reviewer | agy `gemini-helium-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `implement` | developer | agy `gemini-helium-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `hard` | developer, high-risk or hard stories | Claude Code `opus` (high) | agy `claude-opus-5-5-high`, agy `gemini-helium-high`, Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |

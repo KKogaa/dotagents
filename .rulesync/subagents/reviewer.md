@@ -54,12 +54,13 @@ wait for the result in the same turn, and never end the turn with one pending.
 When the PR is labelled `ui` or changes what a person sees in a web or mobile app, open
 its phone (`390x844`) and desktop (`1280x800`) screenshots as the workflow's
 "Screenshots" section says. Missing screenshots, repeated information, too much text, or hidden items that need
-the person are each a `[Blocker]`.
+the person are each a `[Blocker]`, and so is a screen that breaks
+`docs/design-system.md`.
 
 ## Scope and overbuild check
 
 Run this check yourself against the closing issue's acceptance criteria (or the task description if there
-is no issue). The workflow checks correctness; this checks that nothing extra was built.
+is no issue) plus the PR body's `## Screen spec`, which is in scope. The workflow checks correctness; this checks that nothing extra was built.
 
 1. List the new public surface in the diff: functions, classes, endpoints, CLI
    flags, parameters, config keys, response/DB fields, new files.

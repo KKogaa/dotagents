@@ -41,7 +41,7 @@ test("codemaxxing is documented where the orchestrator and every gated agent rea
   }
   assert.doesNotMatch(read("skills", "fleet", "references", "worker-rules.md"), /Hard stops still end/);
   for (const f of [["skills", "fleet", "references", "worker-rules.md"], ["subagents", "developer.md"], ["subagents", "planner.md"],
-    ["subagents", "product-owner.md"], ["subagents", "tech-lead.md"]]) {
+    ["subagents", "product-owner.md"], ["subagents", "tech-lead.md"], ["subagents", "designer.md"]]) {
     assert.match(read(...f), /Autonomy: codemaxxing/, f.join("/"));
     assert.doesNotMatch(read(...f), /Hard stops still end/, f.join("/"));
   }

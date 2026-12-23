@@ -6,7 +6,7 @@ Act directly as the `{{agent}}` agent: read its agent file (`~/.claude/agents/{{
 Claude Code, `~/.gemini/config/plugins/dotagents/agents/{{agent}}.agent.md` in agy) and execute
 its workflow in this session. Do NOT load the `fleet` skill and do NOT spawn a nested
 `developer`/`product-owner`/`tech-lead`/`planner` subagent or another `{{agent}}`; only spawn the
-subagents your workflow calls for (`reviewer` as the developer's gate, `e2e`,
+subagents your workflow calls for (`reviewer` as the developer's gate, `designer`, `e2e`,
 `comment-sicko`, `review-verifier`, `product-explorer`).
 
 Your agent file says when you are done; what happens to the PR after that is in the "Merge
