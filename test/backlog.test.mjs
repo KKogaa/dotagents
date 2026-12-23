@@ -24,10 +24,12 @@ const save = () => fs.writeFileSync(process.env.FAKE_GH_DB, JSON.stringify(db));
 const url = (n) => "https://github.com/o/r/issues/" + n;
 const cmd = a[0] + " " + a[1];
 if (cmd === "label list") out([{ name: "epic" }, { name: "story" }]);
+else if (cmd === "label create") { (db.labels ||= []).push(a[2]); save(); }
 else if (cmd === "issue list") out(db.issues);
 else if (cmd === "issue create") {
   const number = db.issues.length + 1;
-  db.issues.push({ number, title: flag("--title"), body: fs.readFileSync(0, "utf8"), url: url(number) });
+  db.issues.push({ number, title: flag("--title"), body: fs.readFileSync(0, "utf8"), url: url(number),
+    labels: a.flatMap((x, i) => (x === "--label" ? [a[i + 1]] : [])) });
   save(); out(url(number));
 } else if (cmd === "issue edit") {
   db.edits.push(Number(a[2]));
@@ -152,4 +154,28 @@ test("apply creates missing Priority and Size fields once and sets the story's o
   assert.deepEqual(fields.map((f) => f.name), ["Title", "Priority", "Size"]);
   assert.ok(itemEdits.some((e) => e.join() === "P,F_Priority,O_P0"));
   assert.ok(itemEdits.some((e) => e.join() === "P,F_Size,O_S"));
+});
+
+test("story labels are checked, created when missing and set on the new issue", () => {
+  const { run, read } = setup(null);
+  const file = path.join(tempDirs.at(-1), "backlog.json");
+  const withLabels = (labels) => {
+    const backlog = structuredClone(BACKLOG);
+    backlog.epics[0].stories[0].labels = labels;
+    fs.writeFileSync(file, JSON.stringify(backlog));
+  };
+  const validate = () => spawnSync(process.execPath, [SCRIPT, "validate", file], { encoding: "utf8" });
+  for (const bad of [["huge"], ["hard", "epic"], "hard"]) {
+    withLabels(bad);
+    const r = validate();
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /labels must be a list of hard,ui/);
+  }
+  withLabels(["hard", "ui"]);
+  assert.equal(validate().status, 0);
+  assert.deepEqual(run("plan").items[1].labels, ["hard", "ui"]);
+  run("apply");
+  const { labels, issues } = read();
+  assert.deepEqual(labels, ["hard", "ui"]);
+  assert.deepEqual(issues.map((i) => i.labels), [["epic"], ["story", "hard", "ui"]]);
 });

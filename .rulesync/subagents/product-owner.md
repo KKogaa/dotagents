@@ -128,6 +128,9 @@ Rules for the backlog:
   boundaries (which user flow, subsystem, or area it owns and what is out of bounds)
   and any shared contracts (API, event, schema, or interface it defines or consumes,
   plus integration order when multiple stories touch a shared contract).
+- **Labels** (`labels`, optional): `hard` for interface design, multi-repo, money,
+  security or core logic (it gets the strongest model); `ui` when the user sees the change.
+  They are set only when the issue is created.
 - **ids** are short kebab-case and never change once created: they're how re-runs find
   existing issues.
 
@@ -150,7 +153,7 @@ outward-facing: never run `apply` without a "yes" to this exact preview.**
 ~/.aiglobal/bin/backlog apply ~/.local/state/dotagents/backlogs/<owner>/<repo>/<slug>/backlog.json
 ```
 
-It creates the `epic` and `story` labels, the issues (stories as sub-issues of their
+It creates the labels (`epic`, `story`, `hard`, `ui`), the issues (stories as sub-issues of their
 epic, with dependencies linked), the Project if missing (linked to the repo), and
 Status = Todo, Priority and Size on every new item. The `brief.md` next to the file
 becomes the Project README and a marked "Product brief" block in each epic issue:

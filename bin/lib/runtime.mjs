@@ -9,16 +9,16 @@ import {
 import * as workmux from "./workmux.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
-import { MAX_ROW_BYTES, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
+import { MAX_ROW_BYTES, countFailedReviews, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
 import { reviewRounds } from "./reviews.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
 import {
-  gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
+  gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
 import {
-  poolOf, markActive, quotaFor, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
+  globMatch, isImplementation, poolOf, markActive, quotaFor, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
 } from "./router.mjs";
 
 const asSnapshot = (a) => ({
@@ -143,6 +143,33 @@ function setTrust(harness, dir, trust) {
 function mainRoot(repo) {
   const common = gitTry(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
   return common && path.basename(common) === ".git" ? path.dirname(common) : repo;
+}
+
+const isEscalationExempt = (model) => CONFIG.routing.escalation_exempt_models.some((p) => globMatch(p, String(model)));
+
+export function implementationRole({ repo, issue, labels }) {
+  const priorFailedReviews = countFailedReviews(mainRoot(repo), issue, { isExempt: isEscalationExempt });
+  const resolved = resolveImplRole({ requestedRole: "developer", labels, priorFailedReviews, routing: CONFIG.routing });
+  const why = { label: `label: ${CONFIG.routing.hard_label}`, "review-failures": `${priorFailedReviews} failed reviews` };
+  return { ...resolved, why: why[resolved.reason] };
+}
+
+function issueLabels(repo, issue) {
+  const slug = parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
+  if (!slug) return [];
+  const labels = makeGhHelper().json(["api", `repos/${slug}/issues/${issue}`, "--jq", "[.labels[].name]"], slug,
+    { timeout: CONFIG.routing.label_timeout_ms });
+  return Array.isArray(labels) ? labels : [];
+}
+
+function targetByDifficulty(target, { branch, repo = process.cwd(), pr, difficulty }) {
+  if (difficulty !== undefined) return roleForDifficulty(target, difficulty);
+  const issue = pr ? null : branchIssue(branch);
+  if (!issue || !isImplementation(target)) return target;
+  const { role, why } = implementationRole({ repo, issue, labels: issueLabels(repo, issue) });
+  if (role !== "hard") return target;
+  console.error(`${program}: using hard for #${issue} (${why})`);
+  return role;
 }
 
 function trustProject(harness, repo) {
@@ -287,7 +314,7 @@ function chooseOrThrow(target, skip) {
   throw new FleetError(`no harness available for ${role}\n${why}`, 3);
 }
 
-export function spawnCmd(target, branch, opts) {
+export function spawnCmd(requested, branch, opts) {
   const task = opts["prompt-file"] ? fs.readFileSync(opts["prompt-file"], "utf8") : opts.prompt;
   if (!task) die("spawn needs --prompt-file or --prompt");
   const taskText = String(task).trim();
@@ -300,6 +327,7 @@ export function spawnCmd(target, branch, opts) {
     ? `task prompt is ${taskChars} characters (limit ${maxTaskChars}); keep handoffs concise and point to files or PRs`
     : null;
   if (warning && !opts.json) console.error(`${program}: warning: ${warning}`);
+  const target = targetByDifficulty(requested, { branch, repo: opts.repo, pr: opts.pr, difficulty: opts.difficulty });
   if (!opts["no-sync"]) sync({ quiet: true }, SOURCE);
   let w;
   let reservation;
@@ -996,7 +1024,8 @@ function planHandoff(sel, opts) {
   const finding = classifyWorker(w, agent && asSnapshot(agent), capture(w));
   if (finding?.kind === "quota") recordFinding(w, finding);
   const whyCode = opts.why ?? (hasQuotaMark(w.harness, opts["from-model"] || w.model) ? "quota" : "unspecified");
-  const target = opts.agent || w.agent || "developer";
+  const requested = opts.agent || (w.role === "hard" ? w.role : w.agent) || "developer";
+  const target = targetByDifficulty(requested, { branch: w.branch, repo: w.repo, pr: w.pr });
   const autonomy = opts.codemaxxing || w.autonomy === "codemaxxing" ? "codemaxxing" : null;
   const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
   const { role, choice } = chooseOrThrow(target, skip);

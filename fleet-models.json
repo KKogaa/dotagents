@@ -21,6 +21,12 @@
   },
   "merge": { "grace_seconds": 90, "timeout_minutes": 60, "poll_seconds": 30, "max_poll_seconds": 300 },
   "rework": { "window_days": 14, "pr_list_limit": 500 },
+  "routing": {
+    "escalate_after_failed_reviews": 2,
+    "hard_label": "hard",
+    "escalation_exempt_models": ["opus", "claude-opus-*"],
+    "label_timeout_ms": 5000
+  },
   "proposal": { "min_runs": 10, "min_advantage": 0.15 },
   "cleanup": {
     "idle_hours": 24
@@ -233,6 +239,18 @@
         { "harness": "claude-code", "model": "sonnet", "effort": "medium" },
         { "harness": "claude-code", "model": "opus", "effort": "medium" },
         { "harness": "agy", "model": "claude-opus-5-5-medium" },
+        { "harness": "copilot", "model": "auto", "balance": false },
+        { "harness": "opencode", "model": "zai-coding-plan/glm-5.4", "balance": false }
+      ]
+    },
+    "hard": {
+      "description": "High-risk or hard implementation: UI design, multi-repo, money, security, core logic, or retry after 2 failed reviews.",
+      "agents": [],
+      "candidates": [
+        { "harness": "claude-code", "model": "opus", "effort": "high" },
+        { "harness": "agy", "model": "claude-opus-5-5-high" },
+        { "harness": "agy", "model": "gemini-helium-high" },
+        { "harness": "claude-code", "model": "sonnet", "effort": "medium" },
         { "harness": "copilot", "model": "auto", "balance": false },
         { "harness": "opencode", "model": "zai-coding-plan/glm-5.4", "balance": false }
       ]

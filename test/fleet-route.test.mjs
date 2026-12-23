@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveImplRole } from "../bin/lib/router.mjs";
 import { STOP_REASON_ORDER, stopReasonFor } from "../bin/lib/runtime.mjs";
 
 const tempDirs = [];
@@ -140,6 +141,10 @@ if (fx.down && a.join(" ").includes(fx.down.on)) {
     if (a.includes("--paginate")) out((fx.branches || []).join("\\n") + "\\n");
     else out(fx.branch || { protected: false });
   }
+  else if (kind === "issues") {
+    if (!fx.issueLabels) { process.stderr.write("HTTP 502\\n"); process.exit(1); }
+    out(fx.issueLabels);
+  }
   else if (kind === "commits") out({ check_runs: fx.checkRuns || [] });
   else if (kind === "actions" && rest[0] === "permissions") {
     if (fx.actionsError) { process.stderr.write(fx.actionsError + "\\n"); process.exit(1); }
@@ -231,7 +236,7 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   fs.mkdirSync(path.join(home, ".copilot"), { recursive: true });
   fs.writeFileSync(path.join(bin, "workmux"), FAKE_WORKMUX, { mode: 0o755 });
   for (const cli of ["claude", "agy", "copilot-fleet", "opencode"]) fs.writeFileSync(path.join(bin, cli), FAKE_CLI, { mode: 0o755 });
-  if (gh) fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "gh"), gh ? FAKE_GH : "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "tmux"), FAKE_TMUX, { mode: 0o755 });
   // Never the real toktop: it would start claude and agy. Off unless a test gives quotas.
   const toktopBin = path.join(dir, "toktop-bin", "toktop");
@@ -5993,4 +5998,104 @@ test("fleet-route runs --by prints 'not available' when toktop is missing or fai
   assert.equal(failText.code, 0, failText.err);
   assert.match(failText.out, /^orchestrator overhead: not available$/m);
   assert.equal(JSON.parse(t.run("runs", "--by", "harness", "--json").out).orchestrator_overhead.available, false);
+});
+
+const ROUTING = { hard_label: "hard", escalate_after_failed_reviews: 2 };
+
+test("resolveImplRole picks hard for the label or enough failed reviews and leaves other roles alone", () => {
+  const cases = [
+    ["developer", [], 0, "implement", "standard", false, "default"],
+    ["implement", ["story"], 1, "implement", "standard", false, "default"],
+    ["developer", ["hard"], 0, "hard", "hard", false, "label"],
+    ["developer", [], 2, "hard", "hard", true, "review-failures"],
+    ["hard", [], 0, "hard", "hard", false, "role"],
+    ["light", ["hard"], 5, "light", "light", false, "role"],
+    ["review", ["hard"], 5, "review", null, false, "role"],
+  ];
+  for (const [requestedRole, labels, priorFailedReviews, role, difficulty, escalated, reason] of cases) {
+    assert.deepEqual(resolveImplRole({ requestedRole, labels, priorFailedReviews, routing: ROUTING }),
+      { role, difficulty, escalated, reason }, `${requestedRole} ${labels} ${priorFailedReviews}`);
+  }
+});
+
+const reviewedRun = (id, repo, { model = "sonnet", branch = "feat/3-story", rounds = ["blockers", "blockers"], commit = "abc" } = {}) => [
+  { run_id: id, type: "start", repo, branch, model },
+  ...rounds.map((verdict, i) => ({ run_id: id, type: "review", round: i + 1, verdict, commit: `${commit}${i}` })),
+];
+
+test("foreman-cycle spawns hard for the label or after 2 failed reviews without Opus on the same issue", () => {
+  const dispatched = (labels, rows) => foreman("dispatch", { items: [story(3, { labels })],
+    input: { orchestrators: [], in_flight: [] }, facts: (repo) => rows(fs.realpathSync(repo)) }).answer.prompt;
+  const hard = /fleet-worker spawn hard <type>\/3-/;
+  assert.match(dispatched(["hard"], () => []), hard);
+  assert.match(dispatched(["hard"], () => []), /label: hard/);
+  assert.match(dispatched([], (repo) => reviewedRun("r1", repo)), hard);
+  assert.match(dispatched([], (repo) => reviewedRun("r1", repo)), /2 failed reviews/);
+  assert.match(dispatched([], (repo) => ["a", "b"].flatMap((c) => reviewedRun(c, repo, { rounds: ["blockers"], commit: c }))), hard);
+  const standard = {
+    "one failed review": (repo) => reviewedRun("r1", repo, { rounds: ["blockers", "ready"] }),
+    "the same round recorded again": (repo) => ["r1", "r1", "r2"].flatMap((id) => reviewedRun(id, repo, { rounds: ["blockers"] })),
+    "another repo": () => reviewedRun("r1", "/elsewhere"),
+    "another issue": (repo) => reviewedRun("r1", repo, { branch: "feat/33-story" }),
+    "Claude Code Opus": (repo) => reviewedRun("r1", repo, { model: "opus" }),
+    "agy Opus": (repo) => reviewedRun("r1", repo, { model: "claude-opus-5-5-medium" }),
+  };
+  for (const [name, rows] of Object.entries(standard)) {
+    assert.match(dispatched([], rows), /fleet-worker spawn developer <type>\/3-/, name);
+  }
+});
+
+const issueCalls = (t) => t.ghCalls().filter(({ args }) => args[0] === "api" && args[1].includes("/issues/"));
+
+function spawnOn(gh, args, { facts: rows = () => [] } = {}) {
+  const t = setup({}, { gh: { tokens: { KKogaa: SECRET }, ...gh } });
+  const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+  fs.mkdirSync(path.dirname(factsFile(t)), { recursive: true });
+  fs.writeFileSync(factsFile(t), rows(repo).map((r) => `${JSON.stringify(r)}\n`).join(""));
+  const r = t.runIn(repo, "spawn", ...args, "--prompt", "x", "--no-sync", "--json");
+  return { t, r, repo, worker: r.code === 0 ? JSON.parse(r.out) : null };
+}
+
+test("spawn developer reads the issue's labels once and runs a hard story on Opus as the developer agent", () => {
+  const { t, r, worker: w } = spawnOn({ issueLabels: ["story", "hard"] }, ["developer", "feat/3-story"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([w.role, w.agent, w.harness, w.model, w.effort], ["hard", "developer", "claude-code", "opus", "high"]);
+  assert.match(r.err, /using hard for #3 \(label: hard\)/);
+  assert.deepEqual(issueCalls(t).map(({ args }) => args[1]), ["repos/KKogaa/proj/issues/3"]);
+});
+
+test("spawn developer escalates after 2 failed reviews and fails open when GitHub does not answer", () => {
+  const failed = spawnOn({}, ["developer", "fix/3-again"], { facts: (repo) => reviewedRun("r1", repo) });
+  assert.equal(failed.worker.role, "hard");
+  assert.match(failed.r.err, /2 failed reviews/);
+  const open = spawnOn({}, ["developer", "feat/3-story"]);
+  assert.equal(open.r.code, 0, open.r.err);
+  assert.equal(open.worker.role, "implement");
+});
+
+test("spawn skips the label lookup with --difficulty, another role, --pr or a branch without an issue", () => {
+  const gh = { issueLabels: ["hard"], prs: [{ number: 3, headRefName: "feat/x" }] };
+  const cases = [
+    [["developer", "feat/3-story", "--difficulty", "standard"], "implement"],
+    [["developer", "feat/3-story", "--difficulty", "light"], "light"],
+    [["developer", "feat/story", "--difficulty", "hard"], "hard"],
+    [["light", "feat/3-story"], "light"],
+    [["developer", "--pr", "3"], "implement"],
+    [["developer", "feat/story"], "implement"],
+  ];
+  for (const [args, role] of cases) {
+    const { t, r, worker: w } = spawnOn(gh, args);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(w.role, role, args.join(" "));
+    assert.deepEqual(issueCalls(t), [], args.join(" "));
+  }
+  assert.match(spawnOn(gh, ["developer", "feat/3-story", "--difficulty", "huge"]).r.err, /invalid --difficulty huge/);
+  assert.match(spawnOn(gh, ["light", "feat/3-story", "--difficulty", "hard"]).r.err, /only applies to developer/);
+});
+
+test("handoff keeps a hard worker on hard", () => {
+  const { t, worker: w } = spawnOn({}, ["hard", "feat/story"]);
+  const plan = JSON.parse(t.run("handoff", w.name, "--json", "--no-sync").out);
+  assert.match(plan.spawn, /spawn hard feat\/story-handoff-/);
+  assert.equal(plan.to.model, "claude-opus-5-5-high");
 });

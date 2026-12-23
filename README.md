@@ -284,13 +284,13 @@ skills, and the global rules as `rules/AGENTS.md`), validates it with
 after `rulesync generate`, and `doctor` checks it's up to date. OpenCode and Copilot
 CLI still get the generated files, but the fleet doesn't route work to them.
 
-`fleet-models.json` lists, per role (`plan`, `review`, `implement`, `light`,
-`scout`), the harness and model to try in order. Roles differ by effort:
+`fleet-models.json` lists, per role (`plan`, `review`, `implement`, `hard`,
+`light`, `scout`), the harness and model to try in order. Roles differ by effort:
 Neon first (`high` for planning, `medium` for review and implementation, `low` for
 scouting and light tasks), then Claude Code (`opus`/`sonnet`), then agy's Opus, with
-Copilot and OpenCode as backups. `bin/fleet-route` picks the first that is installed,
-signed in and under its limits, and refuses any model outside the file's `allowed`
-list:
+Copilot and OpenCode as backups; `hard` puts Opus first. `bin/fleet-route` picks the
+first that is installed, signed in and under its limits, and refuses any model outside
+the file's `allowed` list:
 
 ```bash
 fleet-route roles                          # the table

@@ -108,6 +108,8 @@ export function parseRepoSlug(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+export const branchIssue = (branch) => Number(String(branch || "").match(/^(?:[a-z]+[/-])?(\d+)(?:-|$)/)?.[1]) || null;
+
 export const branchHasIssue = (branch, number) => new RegExp(`^(?:[a-z]+[/-])?${number}(?:-|$)`).test(String(branch || ""));
 
 export function makeGhHelper() {
@@ -126,7 +128,7 @@ export function makeGhHelper() {
   };
   const json = (args, slug, opts = {}) => {
     const r = spawnSync("gh", args, {
-      encoding: "utf8", env: envFor(slug), timeout: 20000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8", env: envFor(slug), timeout: opts.timeout ?? 20000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
     });
     try {
