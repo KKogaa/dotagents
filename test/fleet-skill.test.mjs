@@ -48,3 +48,25 @@ test("codemaxxing is documented where the orchestrator and every gated agent rea
   assert.match(read("subagents", "planner.md"), /approved by planner \(codemaxxing\)/);
   assert.match(read("subagents", "developer.md"), /Decisions taken without the human/);
 });
+
+test("interface PRs need phone and desktop screenshots, and the reviewer blocks on clutter", () => {
+  const read = (...p) => fs.readFileSync(path.join(ROOT, ".rulesync", ...p), "utf8").replace(/\s+/g, " ");
+  const reviewer = read("subagents", "reviewer.md");
+  const workflow = read("skills", "fleet", "references", "review-workflow.md");
+  const section = workflow.match(/#### Screenshots \(interface PRs\).*?(?=#### Severity)/)?.[0] ?? "";
+  for (const [name, text] of Object.entries({ reviewer, workflow: section })) {
+    for (const needle of [/390x844/, /1280x800/, /\[Blocker\]/, /missing screenshots/i, /repeated information/i, /too much text/i, /hidden items that need the person/i]) {
+      assert.match(text, needle, name);
+    }
+  }
+  const developer = read("subagents", "developer.md");
+  for (const needle of ["390x844", "1280x800", "~/.local/state/dotagents/screenshots/<repo>/<n>-{phone,desktop}.png"]) {
+    assert.ok(developer.includes(needle), `developer.md mentions ${needle}`);
+  }
+  assert.ok(section.includes("~/.local/state/dotagents/screenshots/<repo>/<n>-phone.png"));
+});
+
+test("reviewer.md stays within its size before the screenshot check", () => {
+  const bytes = fs.statSync(path.join(ROOT, ".rulesync", "subagents", "reviewer.md")).size;
+  assert.ok(bytes <= 7794, `reviewer.md is ${bytes} bytes: move detail into references/review-workflow.md`);
+});
