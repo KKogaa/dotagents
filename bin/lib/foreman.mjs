@@ -6,7 +6,7 @@ import { die } from "./cli.mjs";
 import { ROOT, CONFIG, TERMINAL } from "./config.mjs";
 import { agyBackgroundTask } from "./panes.mjs";
 import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
-import { gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, ghFail, GhUnavailable, GH_UNAVAILABLE_EXIT, PERSONAL_OWNER } from "./git.mjs";
+import { branchHasIssue, gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, ghFail, GhUnavailable, GH_UNAVAILABLE_EXIT, PERSONAL_OWNER } from "./git.mjs";
 import { readLatestFacts } from "./facts.mjs";
 import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
 import {
@@ -17,6 +17,7 @@ import { appendCycle } from "./foreman-log.mjs";
 import { SIGNAL_ITEM_RE, SIGNAL_SOURCES, isSignalBranch, newSignalBranch } from "./foreman-signals.mjs";
 import { emptySlotReason, overlapReason, storyNotes } from "./foreman-disjoint.mjs";
 import { PROPOSER, proposerProblem, runProposer } from "./foreman-proposer.mjs";
+import { startBoardSync } from "./board-sync.mjs";
 
 const FOREMAN_CONTRACT = 1;
 
@@ -401,8 +402,6 @@ function foremanPrompt(input, next) {
   ].join("\n");
 }
 
-const branchHasIssue = (branch, number) => new RegExp(`^(?:[a-z]+[/-])?${number}(?:-|$)`).test(String(branch || ""));
-
 function prClosesItem(pr, slug, number) {
   const closes = (pr.closingIssuesReferences || []).some((i) => i.number === number &&
     (!i.repository || `${i.repository.owner?.login}/${i.repository.name}`.toLowerCase() === slug.toLowerCase()));
@@ -716,6 +715,7 @@ export function foremanCycle(opts) {
   appendCycle({ input, slug, answer, outcomes, parked: input.parked.length, quota: quota.windows, proposed,
     readProposals: () => readLatestFacts("proposal") });
   console.log(JSON.stringify(answer));
+  startBoardSync(slug, { project: opts.project, ready: board.ready });
 }
 
 // ---------- permissions ----------

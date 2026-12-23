@@ -78,6 +78,7 @@ else if (a[0] === "capture") {
   out("created\\n");
 } else if (a[0] === "path") out(path.join(process.cwd() + "__worktrees", a[1]) + "\\n");
 else if (a[0] === "list") out(fx.list || []);
+else if (a[0] === "board" && fx.board) out(a[1] === "schema" ? { v: 1 } : fx.board);
 else if (a[0] === "remove") out("removed\\n");
 else if (a[0] === "send" && a.includes("--help")) {
   out("Usage: workmux send [OPTIONS]\\n      --until <UNTIL>  [possible values: working, waiting, done" + (fx.checkSupport ? ", check" : "") + "]\\n");
@@ -3299,6 +3300,22 @@ test("foreman-cycle dispatches the top Ready/Todo story by priority then size, s
     assert.ok(prompt.includes(part), part);
   }
   assert.ok(!prompt.includes("Hard stops"), "foreman prompt must not include Hard stops");
+});
+
+test("foreman-cycle answers the same with the board store in shadow, and logs how the store compares", async () => {
+  const items = [story(1), story(2, { priority: "P0" })];
+  const issue = { open: true, labels: [], depends_on: [], priority: "P1", size: "M", state: "todo", conflict: null };
+  const board = { v: 1, project: null, outbox: [], items: { 1: issue, 2: { ...issue, state: "parked" } },
+    sync: { imported_at: iso(-60e3), etags: {}, failures: 0, retry_at: null, lease: null } };
+  const without = foreman("dispatch", { items });
+  const shadow = foreman("dispatch", { items, wm: { board } });
+  const decision = ({ action, item, reason, harness, model, effort }) => ({ action, item, reason, harness, model, effort });
+  assert.deepEqual(decision(shadow.answer), decision(without.answer));
+  const log = path.join(shadow.t.dir, "state", "dotagents", "board-sync.jsonl");
+  for (let tries = 0; tries < 100 && !fs.existsSync(log); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+  const row = JSON.parse(fs.readFileSync(log, "utf8"));
+  assert.deepEqual([row.type, row.repo, row.same, row.github, row.store], ["compare", "KKogaa/proj", false, [2, 1], [1]]);
+  assert.equal(fs.existsSync(path.join(without.t.dir, "state", "dotagents", "board-sync.jsonl")), false);
 });
 
 const parallel = (issues, items, input = {}) => {

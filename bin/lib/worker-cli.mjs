@@ -1,5 +1,6 @@
 import path from "node:path";
 import { die, parseArgs, printHelp, setProgram } from "./cli.mjs";
+import { syncRecentBoards } from "./board-sync.mjs";
 import { ROOT } from "./config.mjs";
 import {
   answerCmd, autonomyCmd, cleanup, handoff, listCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
@@ -16,7 +17,10 @@ const commands = {
   deny: () => answerCmd("deny", pos[0] || die("deny needs a worker name"), opts),
   autonomy: () => autonomyCmd(opts),
   handoff: () => handoff(pos[0] || die("handoff needs a worker name"), opts),
-  cleanup: () => cleanup(opts),
+  cleanup: () => {
+    cleanup(opts);
+    if (opts.kill && !opts.self) syncRecentBoards();
+  },
   notify: () => notifyCmd(pos[0] || die("notify needs a worker name"), pos[1] || die("notify needs a text")),
   list: () => listCmd(pos[0]),
 };

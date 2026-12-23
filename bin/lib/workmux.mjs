@@ -10,8 +10,9 @@ const seconds = (key) => (config ??= loadFleetConfig().config.workmux || {})[key
 
 export { shq };
 
-export function run(args, { cwd, timeoutMs = seconds("command_timeout_seconds") * 1000 } = {}) {
-  const r = spawnSync("workmux", args, { cwd, encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+export function run(args, { cwd, input, timeoutMs = seconds("command_timeout_seconds") * 1000 } = {}) {
+  const r = spawnSync("workmux", args, { cwd, input, encoding: "utf8", timeout: timeoutMs, maxBuffer: Infinity,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
   return { code: r.error ? null : r.status, out: r.stdout || "", err: r.stderr || "", error: r.error };
 }
 
@@ -71,11 +72,34 @@ export function list({ cwd, all = false, name, timeoutMs } = {}) {
   return json(run(["list", ...(all ? ["--all"] : []), "--json", ...(name ? [name] : [])], { cwd, timeoutMs }));
 }
 
+const stateDir = () => path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "workmux");
+
+const BOARD_SCHEMA = 1;
+
+export const supportsBoard = () => json(run(["board", "schema"]))?.v === BOARD_SCHEMA;
+
+function board(action, slug, input) {
+  const r = run(["board", action, "--repo", slug], { input });
+  const out = json(r);
+  if (!out) throw new Error(`workmux board ${action} failed: ${(r.err || r.error?.message || "no JSON answer").trim()}`);
+  return out;
+}
+
+export const boardShow = (slug) => board("show", slug);
+export const boardRebuild = (slug) => board("rebuild", slug);
+export const boardApply = (slug, ops) => board("apply", slug, JSON.stringify({ v: BOARD_SCHEMA, ops })).results;
+
+export function foremanInFlight() {
+  const root = path.join(stateDir(), "foreman");
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root).map((dir) => path.join(root, dir, "record.json")).filter((f) => fs.existsSync(f))
+    .flatMap((f) => JSON.parse(fs.readFileSync(f, "utf8")).in_flight || []);
+}
+
 export function latestRunIdSince(worktreePath, sinceSeconds) {
-  const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
   let text;
   try {
-    text = fs.readFileSync(path.join(stateHome, "workmux", "runs.jsonl"), "utf8");
+    text = fs.readFileSync(path.join(stateDir(), "runs.jsonl"), "utf8");
   } catch (e) {
     if (e.code !== "ENOENT") console.error(`warning: can't read workmux runs: ${e.message}`);
     return null;

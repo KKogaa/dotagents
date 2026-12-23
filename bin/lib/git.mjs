@@ -108,6 +108,8 @@ export function parseRepoSlug(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+export const branchHasIssue = (branch, number) => new RegExp(`^(?:[a-z]+[/-])?${number}(?:-|$)`).test(String(branch || ""));
+
 export function makeGhHelper() {
   const tokenCache = new Map();
   let failedCount = 0;
