@@ -6270,6 +6270,7 @@ test("cleanup drops the temp folder of a worker whose worktree is gone, but not 
   assert.equal(r.code, 0, r.err);
   assert.deepEqual([gone, alive, open].map((w) => fs.existsSync(w.dir)), [false, true, true]);
   assert.deepEqual(Object.keys(t.state().workers).sort(), ["proj:alive", "proj:open"]);
+  assert.ok(JSON.parse(r.out).skipped.some((s) => s.worker === "proj:open"), r.out);
 });
 
 test("cleanup --kill removes the temp folder with the worker, and --self only after workmux removed it", () => {
@@ -6295,4 +6296,25 @@ test("cleanup --kill removes the temp folder with the worker, and --self only af
   const script = self.t.tmuxCalls().at(-1)[2].replace("sleep 60; ", "").replaceAll("##", "#");
   assert.equal(spawnSync("sh", ["-c", script], { env: self.t.env }).status, 0);
   assert.equal(fs.existsSync(selfDir), false);
+});
+
+test("a respawn over a gone worker's name removes its temp folder, unless the add fails or the record is another repo's", () => {
+  const cases = [
+    { fixtures: {}, sameRepo: true, kept: false },
+    { fixtures: { addFails: true }, sameRepo: true, kept: true },
+    { fixtures: {}, sameRepo: false, kept: true },
+  ];
+  for (const { fixtures, sameRepo, kept } of cases) {
+    const old = removedTmp("feat-8");
+    const t = setup(fixtures);
+    const repo = fs.realpathSync(repoAt(path.join(t.dir, "proj")));
+    const oldRepo = sameRepo ? repo : fs.realpathSync(repoAt(path.join(t.dir, "other", "proj")));
+    fs.mkdirSync(path.join(t.dir, "state", "dotagents"), { recursive: true });
+    fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"), JSON.stringify({
+      marks: {}, workers: { "proj:feat-8": { ...old.record, repo: oldRepo } },
+    }));
+    const r = t.runIn(repo, "spawn", "developer", "feat/8", "--prompt", "x", "--no-sync");
+    assert.equal(r.code, fixtures.addFails ? 1 : 0, r.err);
+    assert.equal(fs.existsSync(old.dir), kept, JSON.stringify({ fixtures, sameRepo }));
+  }
 });

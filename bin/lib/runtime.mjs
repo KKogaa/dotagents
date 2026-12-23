@@ -245,8 +245,10 @@ function plannedWorktree(args, repo) {
   return line.slice("Worktree:".length).trim();
 }
 
-/** Only after `workmux add` took the name: a record still holding it belongs to a gone worker. */
-const removeReplacedWorkerTmp = (project, name) => removeWorkerTmp(readWorkers()[`${project}:${name}`]?.tmpDir);
+const removeReplacedWorkerTmp = (project, name, repo) => {
+  const old = readWorkers()[`${project}:${name}`];
+  if (old && mainRoot(old.repo) === mainRoot(repo)) removeWorkerTmp(old.tmpDir);
+};
 
 const mayStillBeRunning = (w, agent) => Boolean(agent) || (fs.existsSync(w.repo) && workerWindowOpen(w));
 
@@ -307,7 +309,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     removeWorkerTmp(tmpDir);
     throw e;
   }
-  removeReplacedWorkerTmp(project, name);
+  removeReplacedWorkerTmp(project, name, repo);
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
     runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
@@ -1634,7 +1636,10 @@ function runCleanup(opts, only = null) {
     if (!w.path || !fs.existsSync(w.path)) {
       // a self-pruned entry stays for a day so `wait` can still say what happened
       if (only || (w.pruned && now - Date.parse(w.pruned.at) < CLEANUP_IDLE_HOURS * 3600e3)) continue;
-      if (w.tmpDir && mayStillBeRunning(w, agent)) continue;
+      if (w.tmpDir && mayStillBeRunning(w, agent)) {
+        if (opts.kill) skipped.push({ worker: target, reasons: ["worktree gone but the worker may still be running"] });
+        continue;
+      }
       const slug = slugOf(w.repo);
       const failBefore = gh.failedCount();
       const pr = opts.kill ? resolvePrForWorker(gh, slug, w, null) : null;
