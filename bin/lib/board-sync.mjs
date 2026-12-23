@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { dependsOn, itemOps, readyNumbers } from "./board-store.mjs";
+import { dependsOn, isOffBoard, itemOps, readyNumbers, removedOps } from "./board-store.mjs";
 import { program } from "./cli.mjs";
 import { CONFIG, ROOT } from "./config.mjs";
 import { boundariesText } from "./foreman-disjoint.mjs";
@@ -60,12 +60,14 @@ function readPage(gh, slug, url, etag) {
 function readItems(gh, slug, first) {
   const rows = [];
   const pages = {};
-  for (let url = first; url;) {
+  let url = first;
+  for (let n = 0; url && n < SYNC.max_pages; n++) {
     const page = readPage(gh, slug, url);
     rows.push(...page.rows);
     if (page.etag) pages[url] = page.etag;
     url = page.next;
   }
+  if (url) throw new Error(`the Project has more than ${SYNC.max_pages} pages of items (board_sync.max_pages)`);
   return { rows, pages };
 }
 
@@ -143,7 +145,7 @@ const closesIssue = (pr, number) => branchHasIssue(pr.head.ref, number) ||
   new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+#${number}\\b`, "i").test(pr.body || "");
 
 function evidenceReader(gh, slug) {
-  const prs = read(gh, slug, ["api", `repos/${slug}/pulls?state=all&per_page=${SYNC.page_size}`]);
+  const prs = ["open", "closed"].flatMap((state) => read(gh, slug, ["api", `repos/${slug}/pulls?state=${state}&per_page=${SYNC.page_size}`]));
   const workers = liveWorkers(slug);
   const inFlight = workmux.foremanInFlight();
   const { merges = {}, workers: known = {} } = readState();
@@ -170,9 +172,11 @@ const retryDelay = (failures) => Math.min(SYNC.retry_base_seconds * 2 ** failure
 
 const conflictMayHaveEnded = (items) => Object.values(items).some((i) => i.conflict);
 
+const waitsOffBoard = (items) => Object.values(items).some((i) => i.open && i.depends_on.some((n) => isOffBoard(items[n])));
+
 function unchangedSince(gh, slug, { sync, project: known, items }, project) {
   const pages = Object.entries(sync.etags.pages || {});
-  if (conflictMayHaveEnded(items)) return false;
+  if (conflictMayHaveEnded(items) || waitsOffBoard(items)) return false;
   if (!pages.length || olderThan(sync.etags.full_import_at, SYNC.full_import_interval_seconds)) return false;
   if (known?.number !== project.number || !same(known.owner, project.owner)) return false;
   return pages.every(([url, etag]) => readPage(gh, slug, url, etag).unchanged);
@@ -184,7 +188,12 @@ function importOps(slug, board, wantedProject) {
   if (unchangedSince(gh, slug, board, project)) return { ops: [{ op: "import", items: [] }], unchanged: true };
   const { issues, columns, pages } = readProject(gh, slug, project);
   const evidenceFor = evidenceReader(gh, slug);
-  const changes = issues.map(({ item, ...issue }) => itemOps(item, issue, { board, evidence: evidenceFor(item), columns }));
+  const onProject = new Set(issues.map((i) => i.item));
+  const removed = Object.keys(board.items).map(Number).filter((n) => !onProject.has(n));
+  const changes = [
+    ...issues.map(({ item, ...issue }) => itemOps(item, issue, { board, evidence: evidenceFor(item), columns })),
+    ...removed.map((n) => removedOps(n, { board, evidence: evidenceFor(n) })),
+  ];
   const etags = { full_import_at: new Date().toISOString(), pages };
   return {
     ops: [...changes.flatMap((c) => c.before), { op: "import", items: issues, project, etags }, ...changes.flatMap((c) => c.after)],

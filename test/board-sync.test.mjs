@@ -126,7 +126,7 @@ else if (/\\/items\\?/.test(url)) {
   const next = start + fx.pageSize;
   const link = next < fx.items.length ? 'Link: <https://api.github.com/user/1/projectsV2/1/items?per_page=100&after=' + next + '>; rel="next"\\r\\n' : "";
   process.stdout.write("HTTP/2.0 200 OK\\r\\nEtag: " + etag + "\\r\\n" + link + "\\r\\n" + body);
-} else if (/\\/pulls\\?/.test(url)) print(fx.pulls);
+} else if (/\\/pulls\\?/.test(url)) print(fx.pulls.filter((p) => p.state === url.match(/state=(\\w+)/)[1]));
 else if (/\\/issues\\/\\d+$/.test(url)) {
   const issue = fx.issues[url.split("/").pop()];
   if (!issue) fail("gh: Not Found (HTTP 404)");
@@ -276,6 +276,17 @@ test("a dependency off the board blocks only while its issue is open", () => {
     issues: { 90: { state: "open" }, 91: { state: "closed" } } });
   t.synced("--github-ready", "2,3");
   assert.deepEqual(t.rows("compare").map((r) => [r.same, r.store]), [[true, [2, 3]]]);
+  t.github({ issues: { 90: { state: "closed" }, 91: { state: "closed" } } });
+  t.age({});
+  t.synced("--github-ready", "1,2,3");
+  assert.equal(t.rows("compare").at(-1).same, true);
+});
+
+test("a Project with more pages than the limit fails instead of importing part of it", () => {
+  const t = setup({ items: Array.from({ length: 4 }, (_, i) => card(i + 1)), pageSize: 1 });
+  t.put(t.at("config", "dotagents", "fleet-models.local.json"), { board_store: "shadow", board_sync: { max_pages: 3 } });
+  assert.match(t.sync().err, /more than 3 pages/);
+  assert.deepEqual(t.board().items, {});
 });
 
 test("hand edit: an unchanged Status leaves the local state alone", () => {
@@ -341,6 +352,28 @@ test("hand edit: a closed issue or a blocking label is never ready, and a live w
   assert.deepEqual(t.rows("compare").at(-1).conflicts.map((c) => c.item), [3]);
   t.reimport([card(1, { state: "closed" }), card(2), card(3), card(4)]);
   assert.equal(t.item(3).conflict, null);
+});
+
+for (const [what, gone] of [["removed", () => []], ["archived", () => [{ ...card(1), archived_at: "2026-12-21T00:00:00Z" }]]]) {
+  test(`hand edit: a card ${what} from the Project is not ready, and is again once it is back`, () => {
+    const t = imported([card(1), card(2)]);
+    t.github({ items: [...gone(), card(2)] });
+    t.age({});
+    t.synced("--github-ready", "2");
+    assert.deepEqual(t.rows("compare").at(-1).store, [2]);
+    assert.equal(t.item(1).state, "parked");
+    t.reimport([card(1, { status: null }), card(2)]);
+    assert.deepEqual([t.item(1).state, t.item(1).parked], ["todo", null]);
+  });
+}
+
+test("hand edit: removing the card of a live worker is a conflict, and parks it once the worker is gone", () => {
+  const t = imported([card(1), card(2)], (x) => { x.claimed(1); x.worker(1); });
+  t.reimport([card(2)]);
+  assert.deepEqual([t.item(1).state, t.item(1).conflict], ["claimed", "removed from the Project while a worker is live"]);
+  t.worker(1, { live: false });
+  t.reimport([card(2)]);
+  assert.deepEqual([t.item(1).state, t.item(1).conflict], ["parked", null]);
 });
 
 test("hand edit: a new body or dependency list is used from the next import", () => {
@@ -422,6 +455,15 @@ test("recovery: a deleted store repeats the first import and loses no claimed, i
   t.synced();
   assert.deepEqual(states(t), { ...STATES, 1: "in_progress" });
   assert.equal(t.item(1).claim.branch, "feat/1-x");
+});
+
+test("recovery: a first import keeps a live worker's story in progress when an earlier PR for it merged", () => {
+  const t = setup({ items: [card(1, { status: "In Progress" }), card(2, { body: "Depends on #1" })],
+    pulls: [pull(70, "feat/1-part-one", { state: "closed", merged_at: "2026-12-01T00:00:00Z" })] });
+  t.worker(1);
+  t.synced("--github-ready", "");
+  assert.equal(t.item(1).state, "in_progress");
+  assert.deepEqual(t.rows("compare").at(-1).store, []);
 });
 
 test("a sync killed while importing leaves a lease that expires, and no half import", () => {

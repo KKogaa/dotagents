@@ -11,6 +11,8 @@ const COLUMN_STATES = { todo: "todo", "in-progress": "in_progress", "in-review":
 const SAME_COLUMN = { claimed: "in_progress", merged: "closed" };
 const PROGRESS = { todo: 0, in_progress: 1, in_review: 2 };
 const STATUS_CONFLICT = "moved by hand to";
+const REMOVED = "removed from the Project";
+const SETTLED = new Set(["parked", "merged", "closed"]);
 
 export function columnFor(options, wanted) {
   const key = wanted.toLowerCase();
@@ -28,6 +30,8 @@ export const byPriority = (a, b) =>
   (PRIORITY_ORDER[a.priority] ?? 9) - (PRIORITY_ORDER[b.priority] ?? 9) ||
   (SIZE_ORDER[a.size] ?? 9) - (SIZE_ORDER[b.size] ?? 9) ||
   a.number - b.number;
+
+export const isOffBoard = (item) => !item || item.parked === REMOVED;
 
 export function readyNumbers(board) {
   const settled = (n) => {
@@ -52,7 +56,7 @@ function firstState(issue, evidence, columns) {
   const onGitHub = stateOf(issue, columns);
   if (!issue.open) return evidence.mergedPr ? "merged" : "closed";
   if (evidence.openPr) return "in_review";
-  if (evidence.mergedPr && onGitHub !== "todo") return "merged";
+  if (evidence.mergedPr && !evidence.worker && onGitHub !== "todo") return "merged";
   if (onGitHub === "closed" || onGitHub === "in_review") return onGitHub;
   if (evidence.worker) return "in_progress";
   return evidence.claim ? "claimed" : onGitHub;
@@ -65,7 +69,7 @@ const sameColumn = (state, wanted, columns) =>
 const advances = (state, wanted) => wanted === "merged" || PROGRESS[wanted] > PROGRESS[SAME_COLUMN[state] ?? state];
 
 function editOf(known, issue, evidence, columns) {
-  const edited = known.gh_status !== issue.gh_status || known.open !== issue.open;
+  const edited = known.gh_status !== issue.gh_status || known.open !== issue.open || isOffBoard(known);
   const disputed = known.conflict?.startsWith(STATUS_CONFLICT) && known.state !== "merged";
   if (!edited && !disputed) return {};
   const onGitHub = stateOf(issue, columns);
@@ -87,6 +91,24 @@ const transition = (item, from, { to, by }, evidence) => ({
   ...(to !== "todo" && (evidence.openPr || evidence.mergedPr) ? { pr: evidence.openPr || evidence.mergedPr } : {}),
 });
 
+function note(item, known, changes) {
+  const changed = Object.entries(changes).filter(([key, value]) => known[key] !== value);
+  return changed.length ? [{ op: "note", item, ...Object.fromEntries(changed) }] : [];
+}
+
+const dropWrites = (writes) => writes.map((w) => ({ op: "ack", id: w.id }));
+
+export function removedOps(number, { board, evidence }) {
+  const known = board.items[number];
+  const active = known.open && !SETTLED.has(known.state);
+  if (active && evidence.worker) return { before: [], after: note(number, known, { conflict: `${REMOVED} while a worker is live` }) };
+  if (!active) return { before: [], after: note(number, known, { conflict: null }) };
+  return {
+    before: dropWrites(board.outbox.filter((w) => w.item === number)),
+    after: [transition(number, known.state, { to: "parked", by: "human" }, evidence), ...note(number, known, { conflict: null, parked: REMOVED })],
+  };
+}
+
 export function itemOps(number, issue, { board, evidence, columns }) {
   const known = board.items[number];
   if (!known) {
@@ -102,8 +124,8 @@ export function itemOps(number, issue, { board, evidence, columns }) {
   const conflict = edit.conflict || labelConflict(issue, evidence);
   const replaced = board.outbox.filter((w) => w.item === number && (edit.to || (edit.conflict && w.op === "status")));
   return {
-    before: replaced.map((w) => ({ op: "ack", id: w.id })),
+    before: dropWrites(replaced),
     after: [...(edit.to ? [transition(number, known.state, edit, evidence)] : []),
-      ...(conflict === known.conflict ? [] : [{ op: "note", item: number, conflict }])],
+      ...note(number, known, { conflict, ...(isOffBoard(known) ? { parked: null } : {}) })],
   };
 }

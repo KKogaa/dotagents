@@ -34,7 +34,8 @@
     "retry_max_seconds": 900,
     "lease_seconds": 300,
     "recent_hours": 24,
-    "page_size": 100
+    "page_size": 100,
+    "max_pages": 50
   },
   "foreman": {
     "board_timeout_seconds": 120,
