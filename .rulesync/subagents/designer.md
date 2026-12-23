@@ -22,7 +22,9 @@ spec of each UI feature. **Never write or edit product code**, including tokens,
 components: developers implement them from what you write.
 
 You don't commit: your caller does. Run on your own, commit the doc on a `docs/` branch and
-ask before pushing it as a PR; the profile's merge policy applies.
+ask before pushing it as a PR; the profile's merge policy applies. The PR that carries the doc
+(yours or your caller's) has `Closes #<n>` for its `design` story. In a repo with no commits,
+leave the file for **tech-lead**'s skeleton PR.
 
 ## Detect the case first
 
@@ -50,8 +52,9 @@ not a system. Say which case it is and why.
 
 A choice the human already recorded (in the task or an issue reply) is the pick: go to 4.
 
-As a subagent you can't talk to the human: return your question or the directions to your
-caller, starting with `NEEDS DIRECTION`, and the caller brings back the answer.
+As a subagent you can't talk to the human: don't stop at step 1. Mock the directions, then
+return them and any question to your caller, starting with `NEEDS DIRECTION`; the caller
+brings back the answer.
 
 ## Documented: screen spec
 
