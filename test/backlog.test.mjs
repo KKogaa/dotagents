@@ -35,7 +35,12 @@ else if (cmd === "issue create") {
   save();
 } else if (cmd === "project list") out({ projects: [{ number: 1, title: "Board", id: "P", url: "u" }] });
 else if (cmd === "project edit") { db.readme = flag("--readme"); save(); }
-else if (cmd === "project field-list") out({ fields: ["Status", "Priority", "Size"].map((name) => ({ name, id: name, options: [] })) });
+else if (cmd === "api graphql") out({ data: { node: { fields: { nodes: db.fields } } } });
+else if (cmd === "project field-create") {
+  const name = flag("--name");
+  db.fields.push({ name, id: "F_" + name, options: flag("--single-select-options").split(",").map((o) => ({ id: "O_" + o, name: o })) });
+  save();
+} else if (cmd === "project item-edit") { db.itemEdits.push([flag("--project-id"), flag("--field-id"), flag("--single-select-option-id")]); save(); }
 else if (cmd === "project item-add") out({ id: "ITEM" });
 else if (cmd === "project link") out("");
 else if (a[0] === "api") out(a.includes("--jq") ? "1" : []);
@@ -58,7 +63,7 @@ function setup(brief) {
   const file = path.join(dir, "backlog.json");
   const db = path.join(dir, "db.json");
   fs.writeFileSync(file, JSON.stringify(BACKLOG));
-  fs.writeFileSync(db, JSON.stringify({ issues: [], edits: [], readme: "" }));
+  fs.writeFileSync(db, JSON.stringify({ issues: [], edits: [], readme: "", fields: [{ name: "Title" }], itemEdits: [] }));
   const writeBrief = (text) => fs.writeFileSync(path.join(dir, "brief.md"), text);
   if (brief) writeBrief(brief);
   const run = (cmd) => {
@@ -137,4 +142,14 @@ test("without brief.md the README comes from the product fields and epics have n
   const { readme, issues: [epic] } = read();
   assert.match(readme, /\*\*Problem:\*\* Nobody can do it\./);
   assert.ok(!epic.body.includes("Product brief"));
+});
+
+test("apply creates missing Priority and Size fields once and sets the story's options", () => {
+  const { run, read } = setup(null);
+  run("apply");
+  run("apply");
+  const { fields, itemEdits } = read();
+  assert.deepEqual(fields.map((f) => f.name), ["Title", "Priority", "Size"]);
+  assert.ok(itemEdits.some((e) => e.join() === "P,F_Priority,O_P0"));
+  assert.ok(itemEdits.some((e) => e.join() === "P,F_Size,O_S"));
 });

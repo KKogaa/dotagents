@@ -299,6 +299,9 @@ function ensureLabels(repo) {
   }
 }
 
+const FIELDS_QUERY = `query($id:ID!){node(id:$id){... on ProjectV2{
+  fields(first:100){nodes{... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{id options{id name}}}}}}}`;
+
 function ensureProject(b, brief) {
   let p = findProject(b);
   if (p.missing) {
@@ -308,7 +311,7 @@ function ensureProject(b, brief) {
   gh(["project", "link", String(p.number), "--owner", p.owner, "--repo", b.repo], { allowFail: true });
   gh(["project", "edit", String(p.number), "--owner", p.owner, "--readme", projectReadme(b.product, brief),
     "--description", (b.product.vision || b.product.name).slice(0, 250)]);
-  const fieldList = () => gh(["project", "field-list", String(p.number), "--owner", p.owner, "--limit", "100", "--format", "json"], { json: true }).fields;
+  const fieldList = () => gh(["api", "graphql", "-f", `query=${FIELDS_QUERY}`, "-f", `id=${p.id}`], { json: true }).data.node.fields.nodes;
   let fields = fieldList();
   for (const [name, opts] of [["Priority", PRIORITIES], ["Size", SIZES]]) {
     if (!fields.some((f) => f.name === name)) {

@@ -25,17 +25,16 @@ else if (a[0] === "api" && a[1] === "graphql") {
   const q = a.find((x) => x.startsWith("query=")) || "";
   if (q.includes("projectsV2")) {
     out({ data: { repository: { projectsV2: { nodes: [{ number: 1, title: "Board", closed: false, owner: { login: "KKogaa" } }] } } } });
+  } else if (q.includes("repositoryOwner")) {
+    const fields = fx.projectFields || [{ name: "Title" }, { id: "FLD_S", name: "Status", options: fx.statusOptions || [
+      { id: "OPT_TODO", name: "Todo" },
+      { id: "OPT_IP", name: "In Progress" },
+      { id: "OPT_DONE", name: "Done" },
+    ] }];
+    out({ data: { repositoryOwner: fx.noOwner ? null : { projectV2: { id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board", fields: { nodes: fields } } } } });
   } else {
     out({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fx.items } } } });
   }
-} else if (a[0] === "project" && a[1] === "view") {
-  out({ id: "PVT_1", url: "https://github.com/users/KKogaa/projects/1", title: "Board" });
-} else if (a[0] === "project" && a[1] === "field-list") {
-  out({ fields: [{ id: "FLD_S", name: "Status", options: fx.statusOptions || [
-    { id: "OPT_TODO", name: "Todo" },
-    { id: "OPT_IP", name: "In Progress" },
-    { id: "OPT_DONE", name: "Done" },
-  ] }] });
 } else if (a[0] === "pr" && a[1] === "list") {
   if (fx.failPrList) process.exit(1);
   const stateIdx = a.indexOf("--state");
@@ -417,4 +416,30 @@ test("board reconcile reports failure count in summary when all planned actions 
   const res = JSON.parse(r.out);
   assert.equal(res.summary, "reconcile failed (1)");
   assert.equal(res.failures.length, 1);
+});
+
+test("board ready resolves the project with one small query, never project view or field-list", () => {
+  const t = setup({ items: [item(10, "Todo", [])] });
+  const r = t.run("ready", "--repo", "KKogaa/toktop", "--json");
+  assert.equal(r.code, 0, r.err);
+  const calls = t.ghCalls();
+  assert.deepEqual(calls.filter((c) => c[0] === "project"), []);
+  assert.equal(calls.filter((c) => c[0] === "api" && c[1] === "graphql").length, 3, "find the project, read its fields, read its items");
+});
+
+test("board --project @me/1 looks up the signed-in user's project", () => {
+  const t = setup({ items: [], user: "KKogaa" });
+  const r = t.run("status", "--repo", "KKogaa/toktop", "--project", "@me/1", "--json");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(JSON.parse(r.out).project.owner, "@me");
+  assert.ok(t.ghCalls().some((c) => c.includes("owner=KKogaa") && c.includes("number=1")));
+});
+
+test("board exits 1 when the project has no Status field or its owner is unknown", () => {
+  const noStatus = setup({ items: [], projectFields: [{ name: "Title" }] }).run("ready", "--repo", "KKogaa/toktop");
+  assert.equal(noStatus.code, 1);
+  assert.match(noStatus.err, /project KKogaa\/1 has no Status field/);
+  const noOwner = setup({ items: [], noOwner: true }).run("ready", "--repo", "KKogaa/toktop", "--project", "nobody/7");
+  assert.equal(noOwner.code, 1);
+  assert.match(noOwner.err, /project nobody\/7 not found/);
 });
