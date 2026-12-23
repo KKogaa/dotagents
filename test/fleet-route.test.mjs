@@ -6099,3 +6099,16 @@ test("handoff keeps a hard worker on hard", () => {
   assert.match(plan.spawn, /spawn hard feat\/story-handoff-/);
   assert.equal(plan.to.model, "claude-opus-5-5-high");
 });
+
+test("failed reviews on a PR that is still open send the handoff and the next spawn to hard", () => {
+  const body = "## Verdict\n**Ready once the blockers are fixed**\n\n<sub>reviewed by the dotagents reviewer</sub>";
+  const reviews = ["a", "b"].map((c, i) => ({ state: "COMMENTED", body, submittedAt: iso(i * 1000), commit: { oid: c.repeat(40) } }));
+  const prs = [{ number: 7, state: "OPEN", headRefName: "feat/3-story", reviews }];
+  const { t, repo, worker: w } = spawnOn({ issueLabels: ["story"], prs }, ["developer", "feat/3-story"]);
+  assert.equal(w.role, "implement");
+  assert.doesNotMatch(fs.readFileSync(factsFile(t), "utf8"), /"type":"review"/);
+  assert.match(JSON.parse(t.run("handoff", w.name, "--json", "--no-sync").out).spawn, /spawn hard /);
+  const next = t.runIn(repo, "spawn", "developer", "fix/3-again", "--prompt", "x", "--no-sync", "--json");
+  assert.equal(JSON.parse(next.out).role, "hard");
+  assert.match(next.err, /2 failed reviews/);
+});

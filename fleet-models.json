@@ -25,7 +25,7 @@
     "escalate_after_failed_reviews": 2,
     "hard_label": "hard",
     "escalation_exempt_models": ["opus", "claude-opus-*"],
-    "label_timeout_ms": 5000
+    "lookup_timeout_ms": 5000
   },
   "proposal": { "min_runs": 10, "min_advantage": 0.15 },
   "cleanup": {

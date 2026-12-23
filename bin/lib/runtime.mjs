@@ -15,7 +15,7 @@ import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
 import {
-  gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
+  gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
 import {
   globMatch, isImplementation, poolOf, markActive, quotaFor, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
@@ -147,8 +147,19 @@ function mainRoot(repo) {
 
 const isEscalationExempt = (model) => CONFIG.routing.escalation_exempt_models.some((p) => globMatch(p, String(model)));
 
+function liveReviews(repo, issue) {
+  const root = mainRoot(repo);
+  const slug = parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
+  const helper = makeGhHelper();
+  const gh = { json: (args, forSlug) => helper.json(args, forSlug, { timeout: CONFIG.routing.lookup_timeout_ms }) };
+  const runs = Object.values(readWorkers()).filter((w) => w.runId && !isEscalationExempt(w.model)
+    && branchHasIssue(w.branch, issue) && mainRoot(w.repo) === root);
+  return runs.flatMap((w) => reviewRounds(resolvePrForWorker(gh, slug, w, null)).map((round) => ({ run_id: w.runId, ...round })));
+}
+
 export function implementationRole({ repo, issue, labels }) {
-  const priorFailedReviews = countFailedReviews(mainRoot(repo), issue, { isExempt: isEscalationExempt });
+  const extraReviews = labels.includes(CONFIG.routing.hard_label) ? [] : liveReviews(repo, issue);
+  const priorFailedReviews = countFailedReviews(mainRoot(repo), issue, { isExempt: isEscalationExempt, extraReviews });
   const resolved = resolveImplRole({ requestedRole: "developer", labels, priorFailedReviews, routing: CONFIG.routing });
   const why = { label: `label: ${CONFIG.routing.hard_label}`, "review-failures": `${priorFailedReviews} failed reviews` };
   return { ...resolved, why: why[resolved.reason] };
@@ -158,7 +169,7 @@ function issueLabels(repo, issue) {
   const slug = parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
   if (!slug) return [];
   const labels = makeGhHelper().json(["api", `repos/${slug}/issues/${issue}`, "--jq", "[.labels[].name]"], slug,
-    { timeout: CONFIG.routing.label_timeout_ms });
+    { timeout: CONFIG.routing.lookup_timeout_ms });
   return Array.isArray(labels) ? labels : [];
 }
 

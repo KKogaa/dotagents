@@ -75,13 +75,13 @@ function readReviewFacts() {
   return fs.readFileSync(FACTS, "utf8").split("\n").map(parseJsonLine).filter((row) => row?.type === "review");
 }
 
-export function countFailedReviews(repo, issue, { isExempt }) {
+export function countFailedReviews(repo, issue, { isExempt, extraReviews }) {
   const starts = readLatestFacts("start");
   const counts = ({ run_id }) => {
     const start = starts.get(run_id);
     return start?.repo === repo && branchHasIssue(start.branch, issue) && !isExempt(start.model);
   };
-  const failed = readReviewFacts().filter((row) => row.verdict === "blockers" && counts(row));
+  const failed = [...readReviewFacts(), ...extraReviews].filter((row) => row.verdict === "blockers" && counts(row));
   const distinctRounds = new Set(failed.map((row) => `${row.round}:${row.commit ?? row.run_id}`));
   return distinctRounds.size;
 }
