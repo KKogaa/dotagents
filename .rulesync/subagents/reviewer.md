@@ -36,10 +36,10 @@ or `KKogaa/...`), trust that owner without running `git remote get-url origin`.
 Every project gets the same review: read `fleet/references/review-workflow.md`
 (Claude Code: `~/.claude/skills/fleet/references/review-workflow.md`; agy:
 `~/.gemini/config/plugins/dotagents/skills/fleet/references/review-workflow.md`)
-and follow sections 1–7, adding the two checks below, then apply
+and follow sections 1–7, adding the checks below, then apply
 [Single verifier gate → ready to merge](#single-verifier-gate--ready-to-merge).
 
-The findings of both checks are candidates like any other: run the checks before the
+The findings of the scope and control-flow checks are candidates like any other: run them before the
 workflow's step 5, so they are verified with the rest and nothing is reported
 unverified.
 
@@ -48,6 +48,13 @@ no blocking option): after invoking it, make no other tool calls, end your reply
 "Waiting for the `review-verifier` subagent." and continue when agy wakes you with its
 result, without polling. In Claude Code and other harnesses: run it in the foreground,
 wait for the result in the same turn, and never end the turn with one pending.
+
+## Screenshot check (interface PRs)
+
+When the PR is labelled `ui` or changes what a person sees in a web or mobile app, open
+its phone (`390x844`) and desktop (`1280x800`) screenshots as the workflow's
+"Screenshots" section says. Missing screenshots, repeated information, too much text, or hidden items that need
+the person are each a `[Blocker]`.
 
 ## Scope and overbuild check
 
@@ -82,33 +89,9 @@ for breaking repo style prose. If an enforced CI tool (Checkstyle, ESLint, Prett
 SpotBugs, Ruff, etc.) genuinely conflicts with a fleet rule, report the conflict as a
 note rather than blocking the PR.
 
-Check added and changed lines for:
-
-- a loop inside a loop;
-- a `switch` (or `if`/`else` chain) inside a `switch`;
-- any `while` or `do`/`while` loop;
-- flags that coordinate two loops (`exhausted`, `hasMore`, an index declared outside
-  its loop);
-- `try`/`catch` misuse:
-  - a handler around each step instead of one per unit of work;
-  - `catch (Exception)` / `catch (RuntimeException)` away from the outer boundary
-    (consumer, scheduler, controller);
-  - a catch that only logs and returns `null`, `false` or an empty value;
-  - nested `try` blocks, or a `try`/`catch` inside a loop body;
-  - the same exception logged at several layers;
-- Java only (`src/main`): a file that declares more than one type: a nested,
-  inner or local class, record, enum or interface (JUnit 5 `@Nested` test classes
-  are allowed). Fix: move each type to its own file, placed by the hexagonal rule
-  below;
-- hexagonal placement (using the repo's package/folder names, governed by fleet
-  rules): a data carrier, result, key, stats holder or enum in `application/service/`
-  (belongs in the application DTO package or `domain`), an adapter payload used in
-  `application`/`domain`, or an import against the
-  `infrastructure → application → domain` direction;
-- hardcoded values: a `static final` (or field) constant holding a limit, size,
-  interval, timeout, zone, format, pattern, prefix, name, URL or template code.
-  Fix: `application.yml` default + config mapping behind a config port; contract
-  identifiers become enums.
+Check added and changed lines against every rule in its "Code standards" section: flat
+control flow, exception handling, one type per file (Java), hexagonal placement and
+hardcoded values.
 
 Each is an **`[Important]` finding titled "Nested control flow"**. Name the fix: extract the inner loop into a
 method or stream, delegate the inner `switch` (e.g. an `EnumMap` counter or lookup

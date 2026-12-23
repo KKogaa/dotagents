@@ -70,10 +70,7 @@ Then the **profile** and the **project config**:
   - **Workflow and project facts**: `.claude/fleet.md` and `AGENTS.md` (commands,
     layout names, definition-of-done checks) > profile (account, base branch,
     branch/PR format, merge policy) > the defaults above.
-  - **Code style and practices**: fleet rules (`fleet/references/code-standards.md`,
-    principles below, language best-practices skills) always win over repo docs
-    (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`,
-    `.github/instructions/*`, `CONTRIBUTING.md`); enforced CI tooling still must pass.
+  - **Code style and practices**: always the fleet rules, as above.
 
 ## Board commands
 
@@ -115,9 +112,8 @@ Apply these throughout planning, coding, and verification:
 - **Model the domain.** Encode stateful or branchy logic in a structure (state
   machine, discriminated union, table/registry, typed model) instead of scattered
   booleans and conditionals.
-- **Code standards (`fleet/references/code-standards.md`).** Always apply the
-  fleet's code standards over any conflicting style prose in a repo's docs (use the
-  repo's own package and folder names, but apply the fleet's rules):
+- **Code standards (`fleet/references/code-standards.md`)**, over any style prose in the
+  repo's docs:
   - **Flat control flow:** one loop and at most one `switch` per method; no nested
     loops, no `switch` (or `if`/`else` chain) inside a `switch`, no `while` or
     `do`/`while` loops, and no flags coordinating two loops (`exhausted`, `hasMore`,
@@ -267,16 +263,14 @@ changes small, root-cause focused, and backed by behavioral tests.
 ## 4. Integrate and verify
 
 - **Checks without duplication:** while iterating, run only the affected tests (the
-  project's `.claude/fleet.md` fast checks when present), not the whole suite after each
-  edit. Run the full check suite (lint, format, type-check, test, build) **once** right
-  before the push gate, and again only after a rebase or a later file change. If an
-  upstream or sibling parallel PR merges into the base branch while this branch is open,
-  rebase or update cleanly onto the latest base branch and re-verify before final
-  review/merge. Don't re-download tools with `npx -y`: use the repo's installed or
-  lockfile-pinned one (`node_modules/.bin`, uv, cargo), else install the pinned version
-  once into the session scratchpad and reuse it. Run doc format/check scripts only when
-  docs changed. Keep build/test output compact (`-q` or tailing on success) so logs don't bloat
-  context.
+  project's `.claude/fleet.md` fast checks when present). Run the full check suite (lint,
+  format, type-check, test, build) **once** right before the push gate, and again only
+  after a rebase or a later file change. If another PR merges into the base branch while
+  this one is open, update onto it and re-verify before final review/merge. Don't
+  re-download tools with `npx -y`: use the repo's installed or lockfile-pinned one
+  (`node_modules/.bin`, uv, cargo), else install the pinned version once into the session
+  scratchpad. Run doc checks only when docs changed. Keep output compact (`-q` or tailing
+  on success).
 - Check **every acceptance criterion** one by one against the code and tests, and
   exercise the running app for behavioral criteria.
 - **Reverse scope check.** Then go the other way: list the new public surface in the
@@ -335,6 +329,14 @@ changes small, root-cause focused, and backed by behavioral tests.
   ## Notes
   - <migrations, new env vars, follow-ups; omit if empty>
   ```
+- **Screenshots (interface PRs):** when the story is labelled `ui` or the change alters
+  what a person sees in a web or mobile app, capture that screen with test data at
+  `390x844` (phone) and `1280x800` (desktop), viewport only, using `.claude/skills/verify-<app>/` when
+  present, else the repo's browser tool. Fix repeated information, too much text and
+  hidden items that need the person before pushing. Once the PR has a number, save both as
+  `~/.local/state/dotagents/screenshots/<repo>/<n>-{phone,desktop}.png` (never in git) and
+  list the paths in the PR's Verification section, before the reviewer runs. Recapture
+  after any fix that changes the screen.
 - `board move <issue> in-review` (when the repo has a Project).
 - **Non-personal missing-reviewer check:** after opening a PR in a non-personal project,
   check `gh pr view <n> --json reviewDecision,reviewRequests`. If the repo requires
@@ -350,9 +352,9 @@ changes small, root-cause focused, and backed by behavioral tests.
     same turn. Never end the turn with one pending: a background completion would leave
     you idle.
 - **Never wait for CI.** Your local full checks and the evidence in the PR body prove
-  the change; code checks CI at merge time. Don't run `gh pr checks --watch`, watch CI
-  runs, rerun them in a loop or start a CI fix round. Order after the push: **review
-  first** (single verification gate below), then E2E, then Done.
+  the change; code checks CI at merge time. Don't watch or rerun CI or start a CI fix
+  round. Order after the push: **review first** (single verification gate below), then
+  E2E, then Done.
 - **E2E** (when e2e scenarios exist and the human approved the run), after the first
   review has been published: wait for the
   deploy of the pushed commit (`gh run list --branch <branch> --commit <sha> --json
@@ -399,11 +401,8 @@ changes small, root-cause focused, and backed by behavioral tests.
 - **Ready to merge**: the task is ready to merge when the full local checks pass, their
   evidence is in the PR body, the review passes (**Ready to merge** / **VERIFIED — READY TO MERGE**) and all confirmed findings are resolved (and their PR
   threads resolved). CI is checked at merge time, not here:
-  1. Do **not** move the GitHub Project board card to Done or close the issue before
-     the PR merges. Leave the card **In Review**; merging a PR with `Closes #<issue>`
-     closes the issue and moves the card to Done through GitHub (which keeps
-     Project workflows such as Project 6's Auto-close issue from closing anything
-     early).
+  1. Leave the board card **In Review** and the issue open: merging a PR with
+     `Closes #<issue>` closes the issue and moves the card to Done through GitHub.
   2. When running as a fleet worker (your prompt starts with the fleet worker rules), end
      your turn with the final report those rules describe (when abandoning, its outcome is
      `Abandoned: <why>`), and do
