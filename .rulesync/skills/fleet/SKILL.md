@@ -188,14 +188,16 @@ Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 | `plan` | product-owner, tech-lead, planner | agy `gemini-helium-high` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `review` | reviewer | agy `gemini-helium-medium` | Claude Code `opus` (high), agy `claude-opus-5-5-high`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `implement` | developer | agy `gemini-helium-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
+| `hard` | developer, high-risk or hard stories | Claude Code `opus` (high) | agy `claude-opus-5-5-high`, agy `gemini-helium-high`, Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 | `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 
 `light` is opt-in: spawn `developer` with `fleet-worker spawn light ...` (not
 `spawn developer`) only for mechanical, low-risk tasks such as `no-comments` cleanup,
-docs, renames, formatting or dependency bumps. Anything with real logic, debugging or
-cross-repo changes stays on `implement`. Every gate (verification, push, reviewer)
-still applies.
+docs, renames, formatting or dependency bumps. `hard` is picked for you: `spawn developer`
+on an issue's branch uses it when the issue is labelled `hard` or had 2 failed review
+rounds without Opus; `--difficulty hard|standard|light` overrides that. Everything else
+stays on `implement`. Every gate (verification, push, reviewer) still applies.
 
 Don't respawn a task in a fresh session when its session stops or hits a limit, and
 don't run the same review on several harnesses at once: every new session re-reads the

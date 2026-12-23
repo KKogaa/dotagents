@@ -47,7 +47,8 @@ skills), so design to those, not to the repo's style prose.
   open decision, not a fact.
 - Plan the smallest change that meets the goal: every line of the scope map serves an
   acceptance criterion, and anything without one is cut. If the task gave no criteria,
-  write them and have the human confirm them.
+  write them and have the human confirm them. Say in the plan if the change is `hard`
+  (interface design, multi-repo, money, security or core logic), so it is spawned as `hard`.
 
 ## 3. Write the plan
 

@@ -51,7 +51,7 @@ export const QUOTA = {
   } : null,
 };
 
-const globMatch = (pattern, s) =>
+export const globMatch = (pattern, s) =>
   new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(s);
 
 /**
@@ -650,6 +650,30 @@ function disallowed() {
   const matches = (h, m) => (allowed[h] || []).some((p) => globMatch(p, m));
   return Object.entries(CONFIG.roles).flatMap(([role, r]) =>
     r.candidates.filter((c) => !matches(c.harness, c.model)).map((c) => `${role}: ${c.harness} ${c.model}`));
+}
+
+const DIFFICULTY_ROLES = { hard: "hard", standard: "implement", light: "light" };
+
+export const isImplementation = (target) => target === "developer" || target === "implement";
+
+export function roleForDifficulty(requestedRole, difficulty) {
+  if (!isImplementation(requestedRole)) die(`--difficulty only applies to developer, not ${requestedRole}`);
+  if (!Object.hasOwn(DIFFICULTY_ROLES, difficulty)) {
+    die(`invalid --difficulty ${difficulty}; allowed: ${Object.keys(DIFFICULTY_ROLES).join(", ")}`);
+  }
+  return DIFFICULTY_ROLES[difficulty];
+}
+
+export function resolveImplRole({ requestedRole, labels, priorFailedReviews, routing }) {
+  if (!isImplementation(requestedRole)) {
+    const difficulty = Object.keys(DIFFICULTY_ROLES).find((d) => d === requestedRole) ?? null;
+    return { role: requestedRole, difficulty, escalated: false, reason: "role" };
+  }
+  if (labels.includes(routing.hard_label)) return { role: "hard", difficulty: "hard", escalated: false, reason: "label" };
+  if (priorFailedReviews >= routing.escalate_after_failed_reviews) {
+    return { role: "hard", difficulty: "hard", escalated: true, reason: "review-failures" };
+  }
+  return { role: "implement", difficulty: "standard", escalated: false, reason: "default" };
 }
 
 function roleFor(nameOrAgent) {

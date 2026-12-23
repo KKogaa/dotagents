@@ -8,7 +8,7 @@ import { agyBackgroundTask } from "./panes.mjs";
 import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { branchHasIssue, gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, ghFail, GhUnavailable, GH_UNAVAILABLE_EXIT, PERSONAL_OWNER } from "./git.mjs";
 import { readLatestFacts } from "./facts.mjs";
-import { agentFor, capture, AUTONOMY_LINE, settle, SOURCE } from "./runtime.mjs";
+import { agentFor, capture, AUTONOMY_LINE, implementationRole, settle, SOURCE } from "./runtime.mjs";
 import {
   KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, effectiveCap, liveWorkerCounts,
   markActive, markKeys, poolOf, quotaFor, toktopQuota, windowName,
@@ -339,7 +339,7 @@ function boardItems(context) {
   if (board.outage) throw new GhUnavailable(board.outage);
   return (board.ready ?? readReady(context)).filter((x) => x.status).map((x) => ({
     item: `${x.repo}#${x.number}`, title: x.title, url: x.url, dependsOn: x.dependsOn,
-    source: "board", priority: x.priority, size: x.size,
+    source: "board", priority: x.priority, size: x.size, labels: x.labels || [],
   }));
 }
 
@@ -377,10 +377,13 @@ function assertDependenciesReadable(next, slug, gh) {
   }
 }
 
-function workLines(next) {
+function workLines(next, repo) {
   if (!next.task) {
     const number = next.item.split("#")[1];
-    return [`Have the developer agent implement this one item and nothing else, in one worker (\`fleet-worker spawn developer <type>/${number}-<slug> --codemaxxing\`). Keep the issue number in the branch name.`];
+    const { role, why } = implementationRole({ repo, issue: number, labels: next.labels });
+    const hard = role === "hard";
+    return [`Have the developer agent implement this one item and nothing else, in one worker (\`fleet-worker spawn ${hard ? role : "developer"} <type>/${number}-<slug> --codemaxxing\`). Keep the issue number in the branch name.`,
+      ...(hard ? [`Spawn it as \`hard\` (${why}).`] : [])];
   }
   return [
     next.task,
@@ -396,7 +399,7 @@ function foremanPrompt(input, next) {
     `Repo: ${input.repo}`,
     `Loop objective: ${input.objective ?? ""}`,
     "",
-    ...workLines(next),
+    ...workLines(next, input.repo),
     "Autonomy: codemaxxing — answer every gate, dialog, and question with the recommended option and log it to the orchestrator ledger.",
     'Merge policy: follow the "Merge policy" section of the repo\'s profile (fleet skill profiles/; none: never merge).',
   ].join("\n");

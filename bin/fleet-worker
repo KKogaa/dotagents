@@ -2,7 +2,8 @@
 // fleet-worker: run fleet workers in workmux (git worktree + tmux window per worker).
 //
 //   fleet-worker spawn <role|agent> [<branch>] (--prompt-file f | --prompt text) [--repo dir]
-//                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker] [--codemaxxing] [--json]
+//                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker]
+//                     [--difficulty hard|standard|light] [--codemaxxing] [--json]
 //       Start a worker: picks the harness, writes the prompt (worker rules + task) and runs
 //       `workmux add <branch> -b -a <cmd> -P <prompt>` in the repo (default: the current one).
 //       The base defaults to origin/develop when it exists, else origin's default branch;
@@ -15,7 +16,9 @@
 //       so wait, send, handoff and cleanup know its repo, harness and model. Prints its
 //       target (<project>:<name>). --from records it as the handoff of that worker (the
 //       spawn `handoff` prints passes it). Says when it balanced, as pick does, and records
-//       it on the worker. Exit 3 when no harness is available.
+//       it on the worker. Exit 3 when no harness is available. A developer on an issue's
+//       branch runs as `hard` when the issue has the hard label or 2 failed review rounds
+//       (`routing` in fleet-models.json); --difficulty sets it and skips that lookup.
 //   fleet-worker wait <worker> [--timeout 10m] [--interval 5s] [--any] [--first-turn]
 //                    [--retry-rate-limit] [--backoff 90s] [--max-retries 5] [--json]
 //       Wait until the worker's turn ends (workmux status done, waiting or check). A worker

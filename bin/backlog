@@ -29,7 +29,10 @@ const BRIEF_RE = new RegExp(`${BRIEF_START}[\\s\\S]*${BRIEF_END}`);
 const LABELS = {
   epic: { color: "5319e7", description: "A user-facing outcome, split into stories" },
   story: { color: "0e8a16", description: "A user story with acceptance criteria" },
+  hard: { color: "b60205", description: "High-risk or hard story: built by the strongest model" },
+  ui: { color: "1d76db", description: "Changes what the user sees" },
 };
+const STORY_LABELS = ["hard", "ui"];
 
 const EXAMPLE = {
   repo: "owner/repo",
@@ -60,6 +63,7 @@ const EXAMPLE = {
           ],
           priority: "P0",
           size: "S",
+          labels: ["ui"],
           notes: "Optional: constraints, links to the discovery brief, designs.",
           dependsOn: [],
         },
@@ -135,6 +139,9 @@ function validate(b) {
       if (!Array.isArray(s.acceptance) || !s.acceptance.length) errs.push(`${ws}: needs acceptance criteria`);
       if (!PRIORITIES.includes(s.priority)) errs.push(`${ws}: priority must be one of ${PRIORITIES}`);
       if (!SIZES.includes(s.size)) errs.push(`${ws}: size must be one of ${SIZES}`);
+      if (s.labels !== undefined && !(Array.isArray(s.labels) && s.labels.every((l) => STORY_LABELS.includes(l)))) {
+        errs.push(`${ws}: labels must be a list of ${STORY_LABELS}`);
+      }
     }
   }
   for (const e of b.epics || []) {
@@ -260,7 +267,7 @@ function plan(b, { brief = null, json = false } = {}) {
     rows.push({ id: e.id, kind: "epic", title: e.title, issue: cur?.number || null,
       briefRefresh: Boolean(cur && refreshedBody(cur.body, brief)) });
     for (const s of e.stories) {
-      rows.push({ id: s.id, kind: "story", title: s.title, priority: s.priority, size: s.size, epic: e.id,
+      rows.push({ id: s.id, kind: "story", title: s.title, priority: s.priority, size: s.size, labels: s.labels || [], epic: e.id,
         wave: wave[s.id], dependsOn: s.dependsOn || [], issue: existing[s.id]?.number || null });
     }
   }
@@ -281,7 +288,7 @@ function plan(b, { brief = null, json = false } = {}) {
   for (const r of rows) {
     const what = r.issue ? `exists #${r.issue}` : "create";
     const meta = r.kind === "story"
-      ? ` [${r.priority} ${r.size}] wave ${r.wave}${r.dependsOn.length ? ` after ${r.dependsOn.join(", ")}` : ""}`
+      ? ` [${[r.priority, r.size, ...r.labels].join(" ")}] wave ${r.wave}${r.dependsOn.length ? ` after ${r.dependsOn.join(", ")}` : ""}`
       : r.briefRefresh ? " (brief block will be refreshed)" : "";
     console.log(`  ${what.padEnd(12)} ${r.kind === "epic" ? "EPIC " : "  - "}${r.title}${meta}`);
   }
@@ -350,10 +357,10 @@ function apply(b, { brief = null, update = false, json = false } = {}) {
   const result = [];
   const touched = new Set();
 
-  const upsert = (id, title, body, label) => {
+  const upsert = (id, title, body, labels) => {
     const cur = existing[id];
     if (!cur) {
-      const url = gh(["issue", "create", "-R", repo, "--title", title, "--label", label, "--body-file", "-"], { input: body });
+      const url = gh(["issue", "create", "-R", repo, "--title", title, ...labels.flatMap((l) => ["--label", l]), "--body-file", "-"], { input: body });
       nums[id] = issueNumber(url);
       touched.add(id);
       result.push({ id, action: "created", issue: nums[id], url });
@@ -369,8 +376,8 @@ function apply(b, { brief = null, update = false, json = false } = {}) {
   };
 
   // Pass 1: epics, then stories (bodies may reference numbers not known yet).
-  for (const e of b.epics) upsert(e.id, e.title, epicBody(e, brief), "epic");
-  for (const e of b.epics) for (const s of e.stories) upsert(s.id, s.title, storyBody(s, nums[e.id], nums), "story");
+  for (const e of b.epics) upsert(e.id, e.title, epicBody(e, brief), ["epic"]);
+  for (const e of b.epics) for (const s of e.stories) upsert(s.id, s.title, storyBody(s, nums[e.id], nums), ["story", ...(s.labels || [])]);
 
   for (const e of b.epics) {
     const cur = existing[e.id];
