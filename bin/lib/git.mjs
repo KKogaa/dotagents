@@ -211,7 +211,8 @@ const UNAVAILABLE = new RegExp([
   "rate limit", "abuse detection", "unknown owner type", "HTTP (?:429|5\\d\\d)", "status code: (?:429|5\\d\\d)",
   "something went wrong while executing your query", "error connecting to", "dial tcp", "no such host", "could not resolve host",
   "connection (?:refused|reset|timed out)", "network is unreachable", "TLS handshake", "i/o timeout",
-  "deadline exceeded", "unexpected EOF", "\": EOF",
+  "deadline exceeded", "unexpected EOF", "\": EOF", "stream error", "GOAWAY", "client connection lost",
+  "Client\\.Timeout", "timeout awaiting response headers",
 ].join("|"), "i");
 
 /** True when a failed gh run says GitHub can't answer now, judged from that call alone: `gh api rate_limit` can disagree with it. */

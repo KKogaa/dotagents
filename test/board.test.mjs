@@ -454,6 +454,10 @@ const OUTAGES = [
   "error connecting to api.github.com",
   "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host",
   "unknown owner type",
+  "stream error: stream ID 1; INTERNAL_ERROR; received from peer",
+  "http2: server sent GOAWAY and closed the connection",
+  "http2: client connection lost",
+  "net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)",
 ];
 
 test("board exits 3 with one plain line when GitHub is rate limited, down or unreachable", () => {
@@ -490,4 +494,15 @@ test("board reconcile --ready lists what ready would after the repairs, from one
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(JSON.parse(r.out).ready.map((x) => x.number), [10, 104]);
   assert.equal(t.ghCalls().filter((c) => c[1] === "graphql" && c.join(" ").includes("items(")).length, 1);
+});
+
+test("board reconcile --ready leaves out a merged story it could not move to Done", () => {
+  const t = setup({
+    items: [item(10, "Todo", []), item(99, "Todo", [])],
+    allPrs: [{ number: 201, state: "MERGED", headRefName: "feat/99-x", title: "X", body: "", baseRefName: "develop", closingIssuesReferences: [] }],
+    down: { on: "item-edit", err: "API rate limit exceeded" },
+  });
+  const res = JSON.parse(t.run("reconcile", "--ready", "--repo", "KKogaa/toktop", "--json").out);
+  assert.deepEqual(res.failures.map((f) => f.number), [99]);
+  assert.deepEqual(res.ready.map((x) => x.number), [10]);
 });

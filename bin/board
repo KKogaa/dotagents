@@ -557,7 +557,9 @@ function cmdReconcile(repo, project, opts) {
   const textParts = actions.length ? [summary] : failures.length ? [] : [summary];
   for (const f of failures) textParts.push(`failed #${f.number}: ${f.error}`);
   if (failures.length) process.exitCode = 1;
-  const found = opts.ready ? readyAndBlocked(candidates(repo, project, allItems)) : {};
+  // A story whose repair failed still has a wrong status, so it is not offered as ready.
+  const settled = allItems.filter((x) => !failures.some((f) => f.number === x.number));
+  const found = opts.ready ? readyAndBlocked(candidates(repo, project, settled)) : {};
   if (opts.ready) textParts.push(`ready: ${found.ready.map((x) => `#${x.number}`).join(", ") || "none"}`);
   out(opts, { dryRun, actions, failures, summary, ...found }, textParts.join("; "));
 }
