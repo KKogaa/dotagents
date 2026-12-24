@@ -76,9 +76,10 @@ export function seriousRounds(pr) {
     .map((review) => {
       const lines = unfencedLines(String(review.body));
       const headings = findingHeadings(lines).filter((line) => SERIOUS_RE.test(line));
-      const { verdict, findings } = parseReview(review);
-      const left = verdict === "blockers" || findings?.blocker + findings?.important > 0 || hasOpenFinding(lines);
-      return { kinds: headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean), left };
+      const { findings } = parseReview(review);
+      const open = hasOpenFinding(lines);
+      const left = findings?.blocker + findings?.important > 0 || open;
+      return { kinds: headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean), open, left };
     });
 }
 

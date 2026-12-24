@@ -44,6 +44,7 @@ export function stuck(pr) {
   const latest = rounds.at(-1);
   return {
     again: [...new Set(latest?.kinds.filter((kind) => earlier.has(kind)))],
+    open: Boolean(latest?.open),
     escalate: rounds.length >= 3 && latest.left,
   };
 }
@@ -52,9 +53,10 @@ export function stuck(pr) {
 export function againFromReviews(gh, repo, pr) {
   const view = readReviews(gh, repo, pr);
   if (!view) return null;
-  const { again, escalate } = stuck(view);
+  const { again, open, escalate } = stuck(view);
   const lines = [
     ...(again.length ? [`came back: ${again.join(", ")}. Stop patching: find the cause and rethink the design before pushing.`] : []),
+    ...(open ? ["still open after a fix. Stop patching: find the cause and rethink the design before pushing."] : []),
     ...(escalate ? ["3 reviews and Blocker or Important findings are left: move to a stronger model or split the PR."] : []),
   ];
   return lines.length ? lines : ["nothing came back"];

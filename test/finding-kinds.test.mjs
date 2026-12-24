@@ -3,7 +3,7 @@ import { fake } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parseList, readRows, recordKinds, repeated, stuck, STORE } from "../bin/lib/finding-kinds.mjs";
+import { parseList, readRows, againFromReviews, recordKinds, repeated, stuck, STORE } from "../bin/lib/finding-kinds.mjs";
 import { findingKinds, reviewRounds } from "../bin/lib/reviews.mjs";
 
 const signed = (...lines) => ({ state: "COMMENTED", body: [...lines, "<sub>reviewed by the dotagents reviewer</sub>"].join("\n") });
@@ -56,4 +56,12 @@ test("three reviews with a Blocker or Important left escalate, a passed third on
   assert.equal(stuck(rounds(found, open, open)).escalate, true);
   assert.equal(stuck(rounds(found, open, fixed)).escalate, false);
   assert.equal(stuck(rounds(found, open)).escalate, false);
+});
+
+test("again prints what to do, and nothing for reviews GitHub could not give", () => {
+  const open = ["## Previous findings", "- [Important] A: **Open**, still reachable."];
+  const gh = (view) => ({ json: () => view });
+  assert.match(againFromReviews(gh(rounds(["### [Important] A"], open)), "o/r", 1).join(), /still open/);
+  assert.deepEqual(againFromReviews(gh(rounds(["## Findings"])), "o/r", 1), ["nothing came back"]);
+  assert.equal(againFromReviews(gh(null), "o/r", 1), null);
 });

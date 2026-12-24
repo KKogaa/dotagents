@@ -195,8 +195,8 @@ human gates; the rest of this file applies with these changes:
 - Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option
   (never the design direction: see "Design first"), and list each under "Decisions taken without the human" in the PR body.
 - Do up to 2 fix rounds (3 reviews) on reviewer findings instead of one, then follow the merge policy; if
-  blockers remain after them, record them in the PR body and ledger and finish with status clearly
-  reported rather than stopping for the human.
+  findings are left after them, follow **Stuck?** (section 5) rather than stopping for the human. After
+  a split, record what is left in each PR body and the ledger.
 
 ## 2. Choose the playbook and plan
 
@@ -396,7 +396,8 @@ changes small, root-cause focused, and backed by behavioral tests.
     second review so the re-review anchors on the final commit SHA instead of forcing
     a full re-review on a rewritten history.
   - **Stuck?** After each published re-review, before fixing, run
-    `~/.aiglobal/bin/finding-kinds again <owner/repo> <n>`. A kind that **came back**: stop
+    `~/.aiglobal/bin/finding-kinds again <owner/repo> <n>`. A kind that **came back**, or a finding
+    **still open**: stop
     patching, find the cause and rethink the design, then push. **3 reviews** with findings
     left: stop fixing. Below Opus, end your turn (no `Final report:`) with "Needs a stronger
     model": the orchestrator runs `fleet-worker handoff <worker> --agent hard --why stuck`.
