@@ -3,7 +3,7 @@ import { fake } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parseList, readRows, againFromReviews, recordKinds, repeated, stuck, STORE } from "../bin/lib/finding-kinds.mjs";
+import { parseList, readRows, againFromReviews, recordFromReviews, recordKinds, repeated, stuck, STORE } from "../bin/lib/finding-kinds.mjs";
 import { findingKinds, reviewRounds } from "../bin/lib/reviews.mjs";
 
 const signed = (...lines) => ({ state: "COMMENTED", body: [...lines, "<sub>reviewed by the dotagents reviewer</sub>"].join("\n") });
@@ -60,10 +60,35 @@ test("three reviews with a Blocker or Important left escalate, a passed third on
   assert.equal(stuck(rounds(found, open, redCi)).escalate, false);
 });
 
+const apiGh = (reviews, comments) => ({ json: (args) => {
+  const rows = args.at(-1).includes("/comments") ? comments : reviews?.map((r, id) => ({ id, body: r.body, submitted_at: r.submittedAt }));
+  return rows && [rows];
+} });
+const inline = (review, heading, over) => ({ pull_request_review_id: review, body: `### ${heading}\n\nWhy.`, ...over });
+
+test("findings that are only inline comments of a signed review are saved and counted in its round", (t) => {
+  fake(t);
+  const { reviews } = rounds(["## Verdict"], ["## Verdict"]);
+  const gh = apiGh(reviews, [inline(0, "[Important] A · kind: `race-condition`"), inline(1, "[Blocker] B · kind: `race-condition`")]);
+  assert.deepEqual(recordFromReviews(gh, "o/inline", 1), ["race-condition"]);
+  assert.match(againFromReviews(gh, "o/inline", 1).join(), /came back: race-condition/);
+});
+
+test("replies and comments of unsigned or unknown reviews are ignored", (t) => {
+  fake(t);
+  const gh = apiGh([...rounds(["## Findings"]).reviews, { body: "not the reviewer" }], [
+    inline(0, "[Important] A · kind: `reply`", { in_reply_to_id: 7 }),
+    inline(1, "[Important] B · kind: `unsigned`"),
+    inline(9, "[Important] C · kind: `orphan`"),
+  ]);
+  assert.deepEqual(recordFromReviews(gh, "o/ignored", 1), []);
+});
+
 test("again prints what to do, and nothing for reviews GitHub could not give", () => {
   const open = ["## Previous findings", "- [Important] A: **Open**, still reachable."];
-  const gh = (view) => ({ json: () => view });
+  const gh = (view) => apiGh(view.reviews, []);
   assert.match(againFromReviews(gh(rounds(["### [Important] A"], open)), "o/r", 1).join(), /still open/);
   assert.deepEqual(againFromReviews(gh(rounds(["## Findings"])), "o/r", 1), ["nothing came back"]);
-  assert.equal(againFromReviews(gh(null), "o/r", 1), null);
+  assert.equal(againFromReviews(apiGh(null, []), "o/r", 1), null);
+  assert.equal(againFromReviews(apiGh([], null), "o/r", 1), null);
 });

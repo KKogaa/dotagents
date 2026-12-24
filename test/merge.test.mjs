@@ -26,6 +26,8 @@ function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = t
     if (name !== "gh") return;
     if (args[0] === "auth") return TOKEN;
     if (args[1] === "view") return JSON.stringify(view(typeof pr === "function" ? pr() : pr));
+    if (args.at(-1).includes("/pulls/5/reviews")) return JSON.stringify([pr.reviews || []]);
+    if (args.at(-1).includes("/pulls/5/comments")) return JSON.stringify([[]]);
     if (args[1].includes("/git/ref/heads/")) return JSON.stringify({ object: { sha: ref } });
     if (args[1].endsWith("/actions/permissions")) return JSON.stringify({ enabled: actions });
     if (args[1].includes("/branches/")) return JSON.stringify({ protection: { required_status_checks: { contexts: required } } });

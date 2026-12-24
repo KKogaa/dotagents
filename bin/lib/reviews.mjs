@@ -47,12 +47,16 @@ function headingCounts(lines, verdict) {
 
 const isSigned = (body) => body.trimEnd().endsWith(SIGNATURE);
 
+/** The finding headings of one review: those in its body and in its inline comments. */
+function reviewHeadings(review) {
+  return [review, ...(review.comments || [])].flatMap(({ body }) => findingHeadings(unfencedLines(String(body || ""))));
+}
+
 /** The kinds labelled on the findings of a PR's signed reviews, each once. */
 export function findingKinds(pr) {
   const headings = (Array.isArray(pr?.reviews) ? pr.reviews : [])
-    .map((review) => String(review.body || ""))
-    .filter(isSigned)
-    .flatMap((body) => findingHeadings(unfencedLines(body)));
+    .filter((review) => isSigned(String(review.body || "")))
+    .flatMap(reviewHeadings);
   return [...new Set(headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean))];
 }
 
@@ -74,11 +78,10 @@ export function seriousRounds(pr) {
     .filter((review) => isSigned(String(review.body || "")))
     .sort((a, b) => (Date.parse(a.submittedAt) || 0) - (Date.parse(b.submittedAt) || 0))
     .map((review) => {
-      const lines = unfencedLines(String(review.body));
-      const headings = findingHeadings(lines).filter((line) => SERIOUS_RE.test(line));
+      const headings = reviewHeadings(review).filter((line) => SERIOUS_RE.test(line));
       const { findings } = parseReview(review);
-      const open = hasOpenFinding(lines);
-      const left = findings?.blocker + findings?.important > 0 || open;
+      const open = hasOpenFinding(unfencedLines(String(review.body)));
+      const left = headings.length > 0 || findings?.blocker + findings?.important > 0 || open;
       return { kinds: headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean), open, left };
     });
 }
