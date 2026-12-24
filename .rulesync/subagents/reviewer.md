@@ -106,7 +106,8 @@ gate below.
 Judge the change against the installed fleet skill's `references/worker-rules.md`, "Shared
 computer". A change that gives each worker its own container or server, lets two workers share
 a database, leaves processes or containers running, or adds a drop hook that fails when there
-is nothing to drop is an `[Important]` finding. The same rules apply to anything you run.
+is nothing to drop is an `[Important]` finding, verified like the workflow's other
+findings. The same rules apply to anything you run.
 
 ## Single verifier gate → ready to merge
 

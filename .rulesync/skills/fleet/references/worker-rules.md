@@ -59,11 +59,13 @@ Many workers share this machine. These rules hold for every project.
   server per worker. Each worker gets its own named space in it (database, schema or key prefix)
   derived from its worktree folder name, which comes from the branch. Two workers never share a
   database. The space is dropped by the project's `.workmux.yaml` `pre_remove` hook, which
-  exits 0 when there is nothing to drop or the service is down (otherwise the removal aborts):
+  exits 0 when there is nothing to drop or the service is down (otherwise the removal aborts).
+  It runs while the worker's own servers may still be connected, so the drop must disconnect
+  them (`--force`, PostgreSQL 13+). Start the shared server from outside any worktree:
 
   ```yaml
   pre_remove:
-    - 'dropdb --if-exists "app_$(printf %s "$WM_HANDLE" | tr -c a-zA-Z0-9 _)" || true'
+    - 'dropdb --if-exists --force "app_$(printf %s "$WM_HANDLE" | tr -c a-zA-Z0-9 _)" || true'
     - "<cleanup-node-modules>"
   ```
 - **Local checks** are lint, format and type-check, unit tests, and only the integration tests

@@ -26,6 +26,7 @@ test("stops what runs inside the worktree, and nothing in the main checkout", { 
   for (const dir of [main, path.join(worktree, "sub")]) fs.mkdirSync(dir, { recursive: true });
   const inside = await sleeper(t, path.join(worktree, "sub"));
   const outside = await sleeper(t, main);
+  assert.deepEqual(listProcesses(worktree, main, ["slee"]), [], "a spared name, such as a shared server, stays");
 
   assert.deepEqual(listProcesses(main, main), [], "the main checkout is never swept");
   assert.deepEqual(listProcesses(root, main), [], "nor a folder that holds it");

@@ -1,12 +1,13 @@
 // Processes a finished worker left running inside its worktree (dev servers, test runners).
 // List before the removal, stop after it:
-//   node worktree-procs.mjs list <worktree> <main checkout>
+//   node worktree-procs.mjs list <worktree> <main checkout> <spared process name>...
 //   node worktree-procs.mjs stop <pid:starttime>...
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const GRACE_MS = 2000;
+const POLL_MS = 50;
 
 // /proc/<pid>/stat fields after the "(comm)", which may itself hold spaces
 function stat(pid) {
@@ -27,6 +28,14 @@ function cwdOf(pid) {
   }
 }
 
+function commOf(pid) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 const within = (dir, root) => dir === root || dir.startsWith(root + path.sep);
 
 function ancestors(pid) {
@@ -35,8 +44,11 @@ function ancestors(pid) {
   return seen;
 }
 
-/** `pid:starttime` of every process whose cwd is inside the worktree, except the caller's chain. */
-export function listProcesses(worktree, mainCheckout) {
+/**
+ * `pid:starttime` of every process whose cwd is inside the worktree, except the caller's chain and
+ * the `spared` names: a shared server started from a worktree keeps it as its cwd.
+ */
+export function listProcesses(worktree, mainCheckout, spared = []) {
   if (!worktree || !fs.existsSync(worktree) || !fs.existsSync("/proc")) return [];
   const root = fs.realpathSync(worktree);
   // a worktree holding the main checkout (or being it) is never swept
@@ -45,6 +57,7 @@ export function listProcesses(worktree, mainCheckout) {
   return fs.readdirSync("/proc")
     .filter((n) => /^\d+$/.test(n) && !caller.has(Number(n)))
     .filter((n) => within(cwdOf(n) ?? "", root))
+    .filter((n) => !spared.some((name) => commOf(n).startsWith(name)))
     .map((n) => `${n}:${stat(n)?.start}`);
 }
 
@@ -55,26 +68,26 @@ function survivor(id) {
   return s && s.start === start && s.state !== "Z" && s.tty === 0 ? Number(pid) : null;
 }
 
-function signal(ids, name) {
-  for (const pid of ids.map(survivor).filter(Boolean)) {
-    try {
-      process.kill(pid, name);
-    } catch {
-      /* exited in between */
-    }
+function send(pid, name) {
+  try {
+    process.kill(pid, name);
+  } catch (e) {
+    if (e.code !== "ESRCH") console.error(`could not send ${name} to ${pid}: ${e.message}`);
   }
 }
+
+const signal = (ids, name) => ids.map(survivor).filter(Boolean).forEach((pid) => send(pid, name));
 
 export function stopProcesses(ids) {
   if (!ids.some(survivor)) return;
   signal(ids, "SIGTERM");
-  const until = Date.now() + GRACE_MS;
-  while (Date.now() < until && ids.some(survivor)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let left = GRACE_MS; left > 0 && ids.some(survivor); left -= POLL_MS) Atomics.wait(pause, 0, 0, POLL_MS);
   signal(ids, "SIGKILL");
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, ...args] = process.argv.slice(2);
-  if (cmd === "list") console.log(listProcesses(...args).join(" "));
+  if (cmd === "list") console.log(listProcesses(args[0], args[1], args.slice(2)).join(" "));
   else if (cmd === "stop") stopProcesses(args);
 }

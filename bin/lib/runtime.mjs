@@ -1168,6 +1168,7 @@ export function handoff(sel, opts) {
 const IN_PROGRESS_STATUSES = new Set(["in progress", "doing", "in-progress"]);
 
 const CLEANUP_IDLE_HOURS = Number(CONFIG.cleanup?.idle_hours ?? 24);
+const SPARED_PROCESSES = CONFIG.cleanup?.spare_processes ?? [];
 
 const REVIEW_PASS_RE = /\b(listo para (fusionar|merge)|ready to merge)\b/i;
 
@@ -1273,7 +1274,7 @@ function schedulePrune(w, log, checked) {
     // anything written since the checks passed would be lost without a patch: keep the worker
     `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
     // run-shell shows any output in view mode over the user's pane: log it and show a short status message instead
-    `left=$(${procs} list ${shq(w.path)} ${shq(mainRoot(w.repo))})`,
+    `left=$(${procs} list ${[w.path, mainRoot(w.repo), ...SPARED_PROCESSES].map(shq).join(" ")})`,
     `{ cd ${shq(w.repo)} && ${workmux.removeShell(w.name)}${removeTmp}; } >> ${shq(log)} 2>&1 && ` +
       `tmux display-message -d 4000 ${shq(`fleet: removed worktree ${w.name}`)} || ` +
       `tmux display-message -d 4000 ${shq(`fleet: could not remove ${w.name}, see ${log}`)}`,
@@ -1799,7 +1800,7 @@ function runCleanup(opts, only = null) {
         const savedText = log ? (capture(w, 200) || "") : null;
         if (log) fs.writeFileSync(log, savedText, { mode: 0o600 });
         const finalText = capturedText ?? savedText ?? (agent ? captureOnce() : null);
-        const leftovers = listProcesses(w.path, mainRoot(w.repo));
+        const leftovers = listProcesses(w.path, mainRoot(w.repo), SPARED_PROCESSES);
         const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
           stopProcesses(leftovers);

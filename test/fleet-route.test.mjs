@@ -2579,8 +2579,8 @@ test("cleanup ignores an untracked node_modules symlink, but not other untracked
   assert.deepEqual(removed(t), ["linked"]);
 });
 
-test("cleanup stops processes a removed worker left running in its worktree", { skip: !fs.existsSync("/proc") }, async (ctx) => {
-  const { t, repos } = pruneSetup({ agents: [], list: [] }, { left: {} });
+async function leftoverServer(ctx, fx) {
+  const { t, repos } = pruneSetup(fx, { left: {} });
   fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({ tokens: { KKogaa: SECRET }, prs: [pr(1, "MERGED", "left", repos.left.headOid)] }));
   const main = repos.left.w.repo;
   const worktree = path.join(fs.realpathSync(t.dir), "wt", "left-worktree");
@@ -2591,11 +2591,30 @@ test("cleanup stops processes a removed worker left running in its worktree", { 
   const server = spawn("sleep", ["30"], { cwd: worktree, detached: true, stdio: "ignore" });
   ctx.after(() => server.kill("SIGKILL"));
   await once(server, "spawn");
-  const gone = once(server, "exit");
+  return { t, worktree, server, gone: once(server, "exit") };
+}
+
+test("cleanup stops processes a removed worker left running in its worktree", { skip: !fs.existsSync("/proc") }, async (ctx) => {
+  const { t, gone } = await leftoverServer(ctx, { agents: [], list: [] });
 
   const res = JSON.parse(t.run("cleanup", "--kill", "--json").out);
 
   assert.deepEqual(res.killed, ["proj:left"]);
+  assert.equal((await gone)[1], "SIGTERM");
+});
+
+test("cleanup --self stops leftover processes only once the worktree is really gone", { skip: !fs.existsSync("/proc") }, async (ctx) => {
+  const { t, worktree, server, gone } = await leftoverServer(ctx, { agents: [agent("left", "agy", "working")], list: [] });
+  const r = t.runIn(worktree, "cleanup", "--self", "--json");
+  assert.equal(r.code, 0, r.out + r.err);
+  const script = t.tmuxCalls().at(-1)[2].replace("sleep 60; ", "").replaceAll("##", "#");
+  const fire = (body) => assert.equal(spawnSync("sh", ["-c", body], { env: t.env }).status, 0);
+
+  fire(script);
+  assert.equal(server.exitCode ?? server.signalCode, null, "a worktree that stayed keeps its processes");
+
+  // the fake workmux leaves the folder, so the removal is completed here
+  fire(script.replace(/remove --force --keep-branch '?left'?/, (m) => `${m} && rm -rf '${worktree}'`));
   assert.equal((await gone)[1], "SIGTERM");
 });
 
