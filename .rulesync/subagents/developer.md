@@ -194,8 +194,8 @@ human gates; the rest of this file applies with these changes:
   fixed threads. Show the same facts (diff stat, check results, criteria) in the PR body.
 - Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option
   (never the design direction: see "Design first"), and list each under "Decisions taken without the human" in the PR body.
-- Do up to 3 fix rounds on reviewer findings instead of one, then follow the merge policy; if
-  blockers remain after 3, record them in the PR body and ledger and finish with status clearly
+- Do up to 2 fix rounds (3 reviews) on reviewer findings instead of one, then follow the merge policy; if
+  blockers remain after them, record them in the PR body and ledger and finish with status clearly
   reported rather than stopping for the human.
 
 ## 2. Choose the playbook and plan
@@ -395,6 +395,12 @@ changes small, root-cause focused, and backed by behavioral tests.
     example to scrub leaked PII from commit history), do that **before** invoking the
     second review so the re-review anchors on the final commit SHA instead of forcing
     a full re-review on a rewritten history.
+  - **Stuck?** After each published re-review, before fixing, run
+    `~/.aiglobal/bin/finding-kinds again <owner/repo> <n>`. A kind that **came back**: stop
+    patching, find the cause and rethink the design, then push. **3 reviews** with findings
+    left: stop fixing. Below Opus, end your turn (no `Final report:`) with "Needs a stronger
+    model": the orchestrator runs `fleet-worker handoff <worker> --agent hard --why stuck`.
+    On Opus already, split the PR into smaller ones (attended: propose the split first).
   - **Resolve fixed threads after the second review**: after the re-review completes,
     resolve every PR review thread whose finding was confirmed
     **Fixed** (or **Answered** with no open blocker)
@@ -418,7 +424,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
-  If blockers remain after one fix round (three under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not merge it or move it to Done — stop and escalate to the human.
+  If blockers remain after one fix round (two under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not merge it or move it to Done — stop and escalate to the human.
 - **After the reviewer gate**, follow the profile's merge policy (none: never merge).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read

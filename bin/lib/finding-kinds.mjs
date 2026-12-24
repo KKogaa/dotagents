@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CONFIG, ROOT } from "./config.mjs";
-import { findingKinds } from "./reviews.mjs";
+import { findingKinds, seriousRounds } from "./reviews.mjs";
 import { STATE } from "./state.mjs";
 
 export const STORE = path.join(path.dirname(STATE), "finding-kinds.jsonl");
@@ -33,9 +33,36 @@ export function recordKinds(repo, pr, kinds) {
   return fresh;
 }
 
+function readReviews(gh, repo, pr, opts = {}) {
+  return gh.json(["pr", "view", String(pr), "-R", repo, "--json", "reviews"], repo, { ...opts, timeout: GH_TIMEOUT_MS });
+}
+
+/** What the latest published review asks of the developer: kinds that came back, and three reviews not passed. */
+export function stuck(pr) {
+  const rounds = seriousRounds(pr);
+  const earlier = new Set(rounds.slice(0, -1).flatMap((r) => r.kinds));
+  const latest = rounds.at(-1);
+  return {
+    again: [...new Set(latest?.kinds.filter((kind) => earlier.has(kind)))],
+    escalate: rounds.length >= 3 && latest.left,
+  };
+}
+
+/** The lines `finding-kinds again` prints; null when GitHub could not be read. */
+export function againFromReviews(gh, repo, pr) {
+  const view = readReviews(gh, repo, pr);
+  if (!view) return null;
+  const { again, escalate } = stuck(view);
+  const lines = [
+    ...(again.length ? [`came back: ${again.join(", ")}. Stop patching: find the cause and rethink the design before pushing.`] : []),
+    ...(escalate ? ["3 reviews and Blocker or Important findings are left: move to a stronger model or split the PR."] : []),
+  ];
+  return lines.length ? lines : ["nothing came back"];
+}
+
 /** Reads the PR's reviews from GitHub and saves their kinds; null when GitHub could not be read. */
 export function recordFromReviews(gh, repo, pr, opts = {}) {
-  const view = gh.json(["pr", "view", String(pr), "-R", repo, "--json", "reviews"], repo, { ...opts, timeout: GH_TIMEOUT_MS });
+  const view = readReviews(gh, repo, pr, opts);
   return view && recordKinds(repo, pr, findingKinds(view));
 }
 

@@ -3,7 +3,7 @@ import { fake } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parseList, readRows, recordKinds, repeated, STORE } from "../bin/lib/finding-kinds.mjs";
+import { parseList, readRows, recordKinds, repeated, stuck, STORE } from "../bin/lib/finding-kinds.mjs";
 import { findingKinds, reviewRounds } from "../bin/lib/reviews.mjs";
 
 const signed = (...lines) => ({ state: "COMMENTED", body: [...lines, "<sub>reviewed by the dotagents reviewer</sub>"].join("\n") });
@@ -38,4 +38,22 @@ test("only unchecked kinds seen in 2+ PRs are listed, or 1 PR for a first-sight 
     .map(([repo, pr, kind]) => ({ repo: `o/${repo}`, pr, kind }));
   assert.deepEqual(repeated(rows, list).map((f) => [f.repo, f.kind, f.prs]),
     [["o/r", "a", [1, 2]], ["o/r", "leak", [3]], ["o/t", "b", [1, 2]]]);
+});
+
+const rounds = (...bodies) => ({ reviews: bodies.map((lines, i) => ({ ...signed(...lines), submittedAt: `2026-01-0${i + 1}` })) });
+
+test("a Blocker or Important kind found again by a later review came back", () => {
+  const first = ["### [Important] A · kind: `race-condition`", "### [Suggestion] B · kind: `stale-docs`"];
+  assert.deepEqual(stuck(rounds(first, ["### [Blocker] C · kind: `race-condition`"])).again, ["race-condition"]);
+  const other = ["### [Important] D · kind: `bad-parsing`", "### [Suggestion] E · kind: `stale-docs`"];
+  assert.deepEqual(stuck(rounds(first, other)).again, []);
+});
+
+test("three reviews with a Blocker or Important left escalate, a passed third one does not", () => {
+  const found = ["### [Important] A · kind: `race-condition`"];
+  const open = ["## Previous findings", "- [Important] A: **Open**, still reachable."];
+  const fixed = ["## Previous findings", "- **Fixed** [Important] A", "- [Suggestion] B: **Open**"];
+  assert.equal(stuck(rounds(found, open, open)).escalate, true);
+  assert.equal(stuck(rounds(found, open, fixed)).escalate, false);
+  assert.equal(stuck(rounds(found, open)).escalate, false);
 });

@@ -56,6 +56,32 @@ export function findingKinds(pr) {
   return [...new Set(headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean))];
 }
 
+const SERIOUS_RE = /^###\s*\[(Blocker|Important)\]/;
+const OPEN_RE = /\*\*Open\b|\bOpen\*\*/;
+
+/** A Blocker or Important finding an earlier review reported that this one says is still open. */
+function hasOpenFinding(lines) {
+  let previous = false;
+  return lines.some((line) => {
+    if (/^##\s/.test(line)) previous = /^##\s+Previous findings/.test(line);
+    return previous && OPEN_RE.test(line) && !line.includes("Suggestion");
+  });
+}
+
+/** Per signed review, oldest first: the kinds of its new Blocker and Important findings, and whether any are left. */
+export function seriousRounds(pr) {
+  return (Array.isArray(pr?.reviews) ? pr.reviews : [])
+    .filter((review) => isSigned(String(review.body || "")))
+    .sort((a, b) => (Date.parse(a.submittedAt) || 0) - (Date.parse(b.submittedAt) || 0))
+    .map((review) => {
+      const lines = unfencedLines(String(review.body));
+      const headings = findingHeadings(lines).filter((line) => SERIOUS_RE.test(line));
+      const { verdict, findings } = parseReview(review);
+      const left = verdict === "blockers" || findings?.blocker + findings?.important > 0 || hasOpenFinding(lines);
+      return { kinds: headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean), left };
+    });
+}
+
 function parseReview(review) {
   const body = String(review.body || "");
   const oid = SHA_RE.test(review.commit?.oid || "") ? review.commit.oid : null;
