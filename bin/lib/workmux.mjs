@@ -158,9 +158,26 @@ export function hooksInstalled() {
   };
 }
 
-export function orchestratorAutonomy(pane) {
-  if (!pane) return "attended";
+function windowCodemaxxing(pane) {
+  if (!pane) return false;
   const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, "@workmux_orchestrator_codemaxxing"],
     { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
-  return r.status === 0 && r.stdout.trim() === "1" ? "codemaxxing" : "attended";
+  return r.status === 0 && r.stdout.trim() === "1";
+}
+
+/** The line `workmux codemaxxing status` prints for the folder; it exits non-zero outside a repo, with the global line already printed. */
+function folderCodemaxxing(dir) {
+  const { out } = run(["codemaxxing", "status"], { cwd: dir, timeoutMs: 5000 });
+  const on = /Codemaxxing is ON (globally|for this project)/.exec(out);
+  if (!on) return null;
+  return on[1] === "globally" ? "global" : "project";
+}
+
+/**
+ * { autonomy, source } for the caller's pane and a folder. Codemaxxing is on when workmux has it on for the
+ * window, the project or every project. There is no per-window off: turning a window off only unsets its option.
+ */
+export function autonomy(pane, dir = process.cwd()) {
+  const source = windowCodemaxxing(pane) ? "window" : folderCodemaxxing(dir);
+  return source ? { autonomy: "codemaxxing", source } : { autonomy: "attended", source: null };
 }

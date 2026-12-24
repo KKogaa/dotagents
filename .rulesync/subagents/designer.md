@@ -45,7 +45,8 @@ not a system. Say which case it is and why.
 2. Mock **2-3 distinct directions** of the key screens as static HTML under
    `~/.local/state/dotagents/designs/<owner>/<repo>/`, never in the repo. Screenshot each at
    `390x844` (phone) and `1280x800` (desktop) with test data.
-3. Show the paths, what sets each apart and your recommendation. **The human picks, always.**
+3. Show the paths, what sets each apart and your recommendation. **The human picks** (under
+   codemaxxing you do, see below).
 4. Write `docs/design-system.md` from the pick: colour, type, spacing, components,
    navigation, states (loading, empty, error, disabled, focus), do and don't. Give values
    as named tokens a developer can copy, with accessible contrast.
@@ -69,17 +70,7 @@ Spec only what the story asks for. Its items are acceptance criteria for the dev
 
 ## Autonomy: codemaxxing
 
-With the line `Autonomy: codemaxxing` in your task, take your own recommendation everywhere
-**except the direction: that always needs the human**. In case None with no recorded pick,
-still make the mocks, but don't choose and **don't ask a question** (the orchestrator
-auto-answers them). On the issue, if there is one:
-
-```bash
-gh issue comment <n> --body-file <directions, mock paths, "reply with your pick, then remove needs-decision">
-gh issue edit <n> --add-label needs-decision
-~/.aiglobal/bin/board release <n>
-```
-
-Then end with a report that states, without any question or request, that the work is
-parked for a design direction. As a subagent, return `NEEDS DIRECTION`: your caller parks it
-this way.
+With the line `Autonomy: codemaxxing` in your task, take your own recommendation everywhere,
+the direction too: pick your recommended mock, write `docs/design-system.md` from it, and report
+the pick, why and the mock paths so your caller logs it under "Decisions taken without the human"
+and in the ledger. Never end with a question, and never return `NEEDS DIRECTION`.

@@ -3,7 +3,7 @@ import { fake, folder } from "./fakes.mjs";
 import fs from "node:fs";
 import { spawnCmd } from "../bin/lib/runtime.mjs";
 
-export function fleet(t, { live = 0, toktop, freeGb = 500 } = {}) {
+export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing } = {}) {
   const repo = folder(t, "repo-");
   const names = Array.from({ length: live }, (_, i) => `w${i}`);
   const f = fake(t, (name, args) => {
@@ -13,6 +13,7 @@ export function fleet(t, { live = 0, toktop, freeGb = 500 } = {}) {
     if (name === "workmux" && args[0] === "status") {
       return JSON.stringify({ agents: names.map((worktree) => ({ worktree, project: "proj", status: "working" })) });
     }
+    if (name === "workmux" && line === "codemaxxing status") return codemaxxing;
     if (name === "workmux" && args[0] === "path") return folder(t);
     if (name === "git" && line.includes("--show-toplevel")) return repo;
     if (name === "git" && line.includes("symbolic-ref")) return "origin/main";

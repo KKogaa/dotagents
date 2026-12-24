@@ -177,17 +177,25 @@ Apply these throughout planning, coding, and verification:
 
 ## Autonomy: codemaxxing
 
-When your task has the line `Autonomy: codemaxxing`, the run is unattended and there are no
-human gates; the rest of this file applies with these changes:
+When your task has the line `Autonomy: codemaxxing` (or, in the human's own session,
+`fleet-worker autonomy` prints `codemaxxing`), the run is unattended and there are no
+human gates. Never end a turn with a question to the human: every "ask", "stop and ask" and
+"escalate" below means take your recommended option, log it (PR body and ledger) and go on. A
+story that truly can't continue is parked (comment, `needs-decision`, `board release`) and you
+start the next one. The rest of this file applies with these changes:
 
 - The push gate is approved once the local checks pass and `git diff --stat` matches the
   scope. Don't ask: push, open the PR, run e2e, publish the reviewer's comments and resolve
   fixed threads. Show the same facts (diff stat, check results, criteria) in the PR body.
 - Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option
-  (never the design direction: see "Design first"), and list each under "Decisions taken without the human" in the PR body.
+  (the design direction too), and list each under "Decisions taken without the human" in the PR body.
 - Do up to 2 fix rounds (3 reviews) on reviewer findings instead of one, then follow the merge policy; if
   findings are left after them, follow **Stuck?** (section 5) rather than stopping for the human. After
   a split, record what is left in each PR body and the ledger.
+- A **Needs discussion** verdict: answer its open question with your recommendation, fix, and
+  have it reviewed again within those rounds. Never merge a PR that didn't pass the reviewer.
+- A refused step (a push, a card move, `gh auth refresh`, a reviewer request) is skipped and
+  named in the final report, never worked around ("Pushes and refused steps" in the worker rules).
 
 ## 2. Choose the playbook and plan
 
@@ -223,7 +231,8 @@ a new database column, migration, or cross-repo contract — confirm whether an
 existing column or sibling repo's guard already defines the invariant.
 
 If the story is ambiguous or contradicts the code, the brief, or an ADR, stop: ask
-the human, or, if working unattended, comment the question on the issue, add the
+the human (attended); under codemaxxing take your recommendation, and only if the story can't
+continue, comment the question on the issue, add the
 `needs-decision` label, `board release` it, and move on.
 
 A change that needs another repo isn't yours to make: write down the contract it
@@ -242,8 +251,7 @@ its criteria and the repo path. Its screen spec counts as acceptance criteria: d
 build the frontend from it, and paste it in the PR body under `## Screen spec` so the
 reviewer sees it. Commit any design doc it wrote with the story. A `design` story is the
 designer's: your part is the commit, PR and gates. On `NEEDS DIRECTION`, relay it to the
-human and run designer again with the answer; unattended, park the issue as
-`designer.md`'s "Autonomy: codemaxxing" says and end.
+human and run designer again with the answer (under codemaxxing designer picks itself).
 
 **E2E design in parallel:** if `.claude/fleet.md` has an `## E2E` section and the
 change is observable from outside (an event, endpoint, message, or row), start the
@@ -303,6 +311,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   tests, docs, and lockfiles). If it exceeds ~400 lines, call it out at the push gate
   and offer to split standalone scaffolding (such as a new `AGENTS.md` or unrelated
   refactors) into its own PR so review stays fast and focused.
+- **Every push** names your branch, as its own command: `git push origin <branch>`. Never a bare
+  `git push` (the deny rules can't tell what it pushes), never the default branch, never force.
 - **Push gate.** Pushing writes to GitHub and may deploy, so ask first (skipped under `Autonomy: codemaxxing`, see above). Show the
   human the branch, `git diff --stat <base>...HEAD`, the check results, each
   acceptance criterion's status, what the push deploys (from `.claude/fleet.md`, e.g.
@@ -330,12 +340,14 @@ changes small, root-cause focused, and backed by behavioral tests.
   ```
 - **Screenshots (interface PRs):** when the story is labelled `ui` or the change alters
   what a person sees in a web or mobile app, capture that screen with test data at
-  `390x844` (phone) and `1280x800` (desktop), viewport only, using `.claude/skills/verify-<app>/` when
+  `390x844` (phone) and `1280x800` (desktop), viewport only (one set per screen, at most two tries, about 3 minutes in
+  total), using `.claude/skills/verify-<app>/` when
   present, else the repo's browser tool. Fix repeated information, too much text and
   hidden items that need the person before pushing. Once the PR has a number, save both as
-  `~/.local/state/dotagents/screenshots/<repo>/<n>-{phone,desktop}.png` (never in git) and
-  list the paths in the PR's Verification section, before the reviewer runs. Recapture
-  after any fix that changes the screen.
+  `~/.local/state/dotagents/screenshots/<repo>/<n>-{phone,desktop}.png` before the reviewer
+  runs. They are never pushed to the repo (no branch or ref) and the PR body doesn't need them.
+  Recapture after a fix that changes the screen. If both tries fail, say so in the PR body and
+  go on.
 - `board move <issue> in-review` (when the repo has a Project).
 - **Non-personal missing-reviewer check:** after opening a PR in a non-personal project,
   check `gh pr view <n> --json reviewDecision,reviewRequests`. If the repo requires
@@ -383,7 +395,8 @@ changes small, root-cause focused, and backed by behavioral tests.
     its PR thread explaining why if you disagree) in one push ("Speed"), and ask the same review
     agent to re-review once (again without waiting for CI) and publish its re-review (replying on each
     previous finding thread with **Fixed**, **Answered** or **Open**). If a fix requires squashing/force-pushing (for
-    example to scrub leaked PII from commit history), do that **before** invoking the
+    example to scrub leaked PII from commit history; attended only, with the human's yes, and under
+    codemaxxing park the story instead), do that **before** invoking the
     second review so the re-review anchors on the final commit SHA instead of forcing
     a full re-review on a rewritten history.
   - **Stuck?** After each published re-review, before fixing, run
@@ -416,7 +429,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
-  If blockers remain after one fix round (two under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not merge it or move it to Done — stop and escalate to the human.
+  If blockers remain after one fix round (two under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not merge it or move it to Done: attended, stop and escalate to the human; under codemaxxing, park it (see "Autonomy: codemaxxing").
 - **After the reviewer gate**, follow the profile's merge policy (none: never merge).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read

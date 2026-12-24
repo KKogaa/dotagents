@@ -102,7 +102,7 @@ stack works, from UI through API to database where the product has them:
   `references/worker-rules.md`, "Unit tests only"); no E2E section in `.claude/fleet.md` unless
   the human asks for one
 - **design system** (products with screens): without `docs/design-system.md`, run the
-  **designer** subagent first (on `NEEDS DIRECTION`, ask the human and run it again). The
+  **designer** subagent first (on `NEEDS DIRECTION`, attended, ask the human and run it again). The
   skeleton implements its tokens, core components and navigation, plus one finished example
   screen that later screens copy
 - **shared computer**: follow the installed fleet skill's `references/worker-rules.md`,
@@ -202,4 +202,4 @@ dependency or architecture change, or when CI or the deploy needs rework.
 
 ## Autonomy: codemaxxing
 
-With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question, except that the design direction is never yours: on `NEEDS DIRECTION`, park the work as `designer.md` says. Without the line, every gate stays.
+With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question; designer picks the design direction itself. Without the line, every gate stays.

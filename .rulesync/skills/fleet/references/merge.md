@@ -26,3 +26,5 @@ When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only
 - Under codemaxxing, failed merges, missing checks, and conflicts are handled automatically by
   the worker or `fleet-merge` fixer without stopping for the human; quality checks (reviewer
   verdict, CI, and the profile's merge policy) stay unchanged.
+- A finished PR never waits for an optional step (screenshots, a card move, a reviewer request).
+  A refused step is skipped and named in the final report, never retried in another form.
