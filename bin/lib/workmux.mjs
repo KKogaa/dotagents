@@ -25,10 +25,17 @@ function json(r) {
   }
 }
 
-export function status() {
-  const out = json(run(["status", "--json", "--all"]));
+let muxInstance = null;
+
+const readStatus = () => json(run(["status", "--json", "--all"]));
+
+export function status(read = readStatus) {
+  const out = read();
+  muxInstance = out?.context?.instance ?? muxInstance;
   return out && (out.agents || []);
 }
+
+export const instance = () => muxInstance;
 
 export function capture(target, n) {
   const r = run(["capture", target, "-n", String(n)]);

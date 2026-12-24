@@ -54,7 +54,9 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   and move the task with `fleet-worker handoff <worker>`.
 - **Waiting and talking:** `fleet-worker wait <worker> [--timeout 10m]` blocks until its turn
   ends; `fleet-worker send <worker> "<text>"` (or `--file`) sends the human's answer and waits
-  for the next turn. Exit codes: 0 done (read its output with `workmux capture <worker> -n 60`
+  for the next turn. While workmux's event broker is reachable both sleep until the worker's
+  status changes and otherwise check once a minute; without it, or with `--interval`, they
+  check every 5s (or that interval). Exit codes: 0 done (read its output with `workmux capture <worker> -n 60`
   before acting; raise `-n` only when the report is cut), 2 waiting for the human (never under
   codemaxxing: `wait` auto-answers every dialog, question form, interrupted turn, and plain-text
   gate with the recommended option and logs it to the ledger; in attended mode relay a
@@ -149,10 +151,24 @@ session that polls workers costs far more than the workers themselves.
   push, a decision) belongs to you: ask it, then `fleet-worker send` the answer.
 - When a gate waits on the human, say so in your reply and end the turn. A ledger line alone
   reaches nobody.
-- One blocking call per check-in: `fleet-worker wait <worker> --timeout <T>` with `T` as long
-  as your shell tool lets a command run (10m for Claude Code's Bash; up to 30m in Code Mode,
-  giving the shell command a matching timeout), or `workmux wait ... --any` for several
-  workers. Don't loop short waits, sleeps or `workmux status` checks.
+- One call per check-in. Don't loop short waits, sleeps or `workmux status` checks. For
+  several workers, `workmux wait ... --any`.
+- Where the shell tool wakes you when a background command ends (Claude Code: Bash with
+  `run_in_background: true`; agy: `run_command` with a short `WaitMsBeforeAsync`; Copilot
+  CLI: `bash` with `mode: "async"`), run the wait there and end your turn. A wait that only
+  timed out (exit 5) starts again without waking you, for up to 2 hours:
+
+  ```bash
+  for i in 1 2 3 4; do fleet-worker wait <worker> --any --timeout 30m; rc=$?; [ $rc = 5 ] || break; done; exit $rc
+  ```
+
+  Each timeout still checks for a dialog or a question, which ends the loop. If it ends with
+  5, read the worker's output to see whether it is stuck.
+  A session that is itself a fleet worker waits in the foreground, since ending its turn reads
+  as done.
+- Elsewhere (OpenCode, Codex): one blocking `fleet-worker wait <worker> --timeout <T>` with
+  `T` as long as your shell tool lets a command run (up to 30m, giving the shell command a
+  matching timeout).
 - One feature per orchestrator session. When a worker's PR is merged or handed off, write the
   ledger and tell the human to start a fresh session (or `/clear`) for the next feature; a new
   session resumes from the ledger, not from this conversation.
