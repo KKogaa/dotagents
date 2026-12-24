@@ -1,14 +1,14 @@
 // Review finding kinds per merged PR, to spot the ones worth an automatic check.
 import fs from "node:fs";
 import path from "node:path";
-import { ROOT } from "./config.mjs";
+import { CONFIG, ROOT } from "./config.mjs";
 import { findingKinds } from "./reviews.mjs";
 import { STATE } from "./state.mjs";
 
 export const STORE = path.join(path.dirname(STATE), "finding-kinds.jsonl");
 const LIST = path.join(ROOT, ".rulesync", "skills", "fleet", "references", "finding-kinds.md");
 const ENTRY_RE = /^- `([a-z0-9-]+)`:(.*)$/;
-const GH_TIMEOUT_MS = 10000;
+const GH_TIMEOUT_MS = CONFIG.merge?.lookup_timeout_ms;
 
 function parseRow(line) {
   try {
@@ -29,7 +29,7 @@ export function recordKinds(repo, pr, kinds) {
   const fresh = [...new Set(kinds)].filter((kind) => !saved.has(kind));
   if (!fresh.length) return fresh;
   fs.mkdirSync(path.dirname(STORE), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(STORE, fresh.map((kind) => JSON.stringify({ repo, pr, kind }) + "\n").join(""));
+  fs.appendFileSync(STORE, fresh.map((kind) => "\n" + JSON.stringify({ repo, pr, kind })).join(""));
   return fresh;
 }
 

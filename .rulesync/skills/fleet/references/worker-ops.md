@@ -293,10 +293,13 @@ Between stories run `~/.aiglobal/bin/finding-kinds repeated`. For a listed kind,
 `developer` a small separate PR that adds the check, only if a tool can decide it reliably:
 
 - it ships one bad and one good example, checks changed code only, and is never part of the PR
-  where the finding was found; it also adds the repo to the kind's `Check:` in
-  `finding-kinds.md`. Remove a check that keeps flagging good code.
+  where the finding was found. Remove a check that keeps flagging good code.
 - `(first sight)` kinds are proposed after one PR.
-- A check PR is for the human to approve: never `fleet-merge` it.
+- A check PR is for the human to approve: never `fleet-merge` it, and say so in the handoff.
+- `finding-kinds.md` lives in dotagents: update the kind's `Check:` there when a check is
+  merged or removed.
+- Only `fleet-merge` merges are saved by themselves. For any other merge run
+  `~/.aiglobal/bin/finding-kinds record <owner/repo> <pr>`.
 
 ## Worker cleanup
 

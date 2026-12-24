@@ -27,8 +27,9 @@ test("saving a PR twice does not count it twice", (t) => {
   fake(t);
   recordKinds("o/r", 1, ["a", "a"]);
   assert.deepEqual(recordKinds("o/r", 1, ["a", "b"]), ["b"]);
-  fs.appendFileSync(STORE, "half a li");
-  assert.deepEqual(readRows().map((r) => r.kind), ["a", "b"]);
+  fs.appendFileSync(STORE, "\nhalf a li");
+  recordKinds("o/r", 2, ["c"]);
+  assert.deepEqual(readRows().map((r) => r.kind), ["a", "b", "c"]);
 });
 
 test("only unchecked kinds seen in 2+ PRs are listed, or 1 PR for a first-sight kind", () => {
