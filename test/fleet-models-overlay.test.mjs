@@ -1,3 +1,4 @@
+import "./isolate.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -31,8 +32,12 @@ function runNode(args, env) {
 }
 
 function baseEnv(dir, { xdg, home } = {}) {
+  // `pick` needs an installed harness: a fake one, and none of this machine's tools
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
   const env = {
-    PATH: process.env.PATH,
+    PATH: `${bin}:/usr/bin:/bin`,
     HOME: home ?? path.join(dir, "home"),
     XDG_STATE_HOME: path.join(dir, "state"),
     FLEET_ROUTE_TOKTOP: "off",

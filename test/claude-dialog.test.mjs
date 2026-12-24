@@ -1,5 +1,6 @@
 // Claude Code permission dialogs: detection, the approval classifier and approve/deny. The
 // dialogs are panes captured from Claude Code 2.1.348.
+import "./isolate.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

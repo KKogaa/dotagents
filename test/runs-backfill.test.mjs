@@ -73,7 +73,7 @@ function setup(ghFixture = {}) {
   fs.writeFileSync(ghLogPath, "");
 
   const env = {
-    PATH: `${bin}:/usr/bin:/bin`,
+    PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
     HOME: home,
     XDG_CONFIG_HOME: path.join(dir, "config"),
     XDG_STATE_HOME: stateHome,

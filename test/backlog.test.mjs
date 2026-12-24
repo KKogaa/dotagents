@@ -1,6 +1,7 @@
 // Tests for how bin/backlog publishes brief.md. Runs the real script against a fake
 // `gh` that keeps issues and the project README in a JSON file.
 //   node --test test/backlog.test.mjs
+import "./isolate.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
