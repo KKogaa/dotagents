@@ -35,10 +35,9 @@ Apply these to all code you write or change; refactor untouched existing code on
 when the task touches it.
 
 - **Flat control flow.** Keep each method to one loop and at most one `switch`:
-  - no loop inside a loop;
+  - no loop inside a loop (extract the inner loop into a named method or a stream),
+    and no `while` or `do`/`while` loops (use a for-each, bounded `for` or stream);
   - no `switch` (or `if`/`else` chain) inside a `switch`;
-  - no `while` or `do`/`while` loops at all — iterate with a for-each, a bounded
-    `for` over a known range, or a stream (`limit`, `takeWhile`, `flatMap`);
   - no flags that coordinate two loops (`exhausted`, `hasMore`, an index declared
     outside its loop) — extract the inner loop into a named method or let a small
     stream-producing object hide paging;
@@ -102,6 +101,8 @@ when the task touches it.
 
 ## Review enforcement
 
+- What the repo's linter enforces, the linter and its marked exceptions decide:
+  don't re-check it by hand. Check the rest yourself.
 - Added or changed lines that break these rules are **`[Important]`**
   findings — even if the repo's `AGENTS.md` or `.github/instructions/*` allows them.
   Code the diff doesn't touch is at most `[Suggestion]`.
