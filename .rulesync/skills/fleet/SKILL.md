@@ -76,7 +76,11 @@ but name them in a handoff when the work depends on them:
   ## How the repos relate
   <who calls whom (HTTP, queues, events), shared libraries, shared tables>
   ## Verification
-  <full checks (whole suite, coverage, lint, static analysis) and fast checks (affected tests only) per stack>
+  <fast checks (affected tests), local checks before a push, and what only CI runs (full suite,
+  build, smoke), per stack. Rules: references/worker-rules.md, "Shared computer">
+  ## Shared services
+  <the one server per service, how each worktree's space is named, and the .workmux.yaml
+  pre_remove line that drops it>
   ## Review checklist
   <project rules the reviewer must check>
   ## Deployment

@@ -32,7 +32,8 @@
   },
   "proposal": { "min_runs": 10, "min_advantage": 0.15 },
   "cleanup": {
-    "idle_hours": 24
+    "idle_hours": 24,
+    "spare_processes": ["tmux", "postgres", "redis-server", "mongod", "mysqld", "mariadbd"]
   },
   "board_store": "shadow",
   "board_sync": {
