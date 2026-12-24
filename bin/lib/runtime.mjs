@@ -7,6 +7,7 @@ import {
   GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
 } from "./panes.mjs";
 import * as workmux from "./workmux.mjs";
+import { createPacer, lastSeqs, openWaiter } from "./events.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
 import { MAX_ROW_BYTES, countFailedReviews, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
@@ -700,8 +701,30 @@ function timedOut(w, agent, attempts = new Map()) {
   return { outcome: "timed out; still working", code: 5 };
 }
 
-function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
-  const polls = Math.ceil(timeout / interval) + 1;
+function pacerFor(w, { timeout, interval, paced }) {
+  const since = paced ? lastSeqs() : null;
+  const subscribe = (paneId) => {
+    const instance = workmux.instance();
+    if (!instance) return undefined;
+    return openWaiter({ instance, worktree: w.path, paneId, since, connectTimeoutMs: TERMINAL.event_connect_timeout_ms });
+  };
+  return createPacer({
+    timeout, interval, sleep, now: Date.now,
+    safety: Math.max(interval, TERMINAL.safety_check_seconds * 1000),
+    subscribe: paced ? subscribe : null,
+  });
+}
+
+function pollTurn(w, turn) {
+  const pace = pacerFor(w, turn);
+  try {
+    return watchTurn(w, turn, pace);
+  } finally {
+    pace.close();
+  }
+}
+
+function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace) {
   let seen = false;
   let sawWorking = false;
   let statusReadRetries = 0;
@@ -712,8 +735,7 @@ function pollTurn(w, { start, prevAt, timeout, interval, firstTurn, any }) {
     const answered = autoAnswer(w, curAgent, curText, attempts);
     return answered.answered ? null : { outcome: answered.outcome, code: answered.code, agent: curAgent };
   };
-  for (let i = 0; i < polls; i++) {
-    if (i) sleep(interval);
+  for (let due = true; due; due = pace.next({ paneId: agent?.pane_id, hurry: statusReadRetries > 0 })) {
     const agents = workmux.status();
     if (!agents) {
       if (statusReadRetries++ >= TERMINAL.status_read_max_retries) {
@@ -854,6 +876,7 @@ export function waitFor(sel, opts) {
       prevAt,
       timeout,
       interval,
+      paced: !opts.interval,
       firstTurn: firstTurn && attempt === 0,
       any: attempt === 0 ? !!opts.any : false,
     });
@@ -875,10 +898,9 @@ const pollInterval = (opts) => Math.max(1e3, Math.min(parseDuration(opts.interva
 
 const turnTimeout = (opts) => Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3);
 
-/** Polls a turn that is under way, so an open dialog is seen while it still shows working. */
-function followTurn(w, { start, timeout, interval }) {
+function followTurn(w, { start, timeout, interval, paced }) {
   const left = Math.max(0, timeout - (Date.now() - start));
-  return pollTurn(w, { start, prevAt: null, timeout: left, interval, firstTurn: false, any: true });
+  return pollTurn(w, { start, prevAt: null, timeout: left, interval, paced, firstTurn: false, any: true });
 }
 
 function sent(w, window) {
@@ -911,7 +933,7 @@ const SEND_EXITS = {
 export function sendCmd(sel, text, opts) {
   const w = resolveWorker(sel);
   if (!text && !opts.file) die("send needs text or --file");
-  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
+  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts), paced: !opts.interval };
   const screen = capture(w);
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
@@ -969,7 +991,7 @@ function dialogClosed(w, id, kind = "dialog") {
 export function answerCmd(verb, sel, opts) {
   const w = resolveWorker(sel);
   const codemaxxing = isCodemaxxing(w);
-  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts) };
+  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts), paced: !opts.interval };
   const agent = agentFor(w, workmux.status());
   const dialog = agent ? openAnyDialog(capture(w), w.harness) : null;
   if (!dialog) die(`${targetOf(w)}: no ${codemaxxing ? "" : "Claude Code "}permission dialog is open; nothing sent`);

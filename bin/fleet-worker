@@ -21,7 +21,9 @@
 //       (`routing` in fleet-models.json); --difficulty sets it and skips that lookup.
 //   fleet-worker wait <worker> [--timeout 10m] [--interval 5s] [--any] [--first-turn]
 //                    [--retry-rate-limit] [--backoff 90s] [--max-retries 5] [--json]
-//       Wait until the worker's turn ends (workmux status done, waiting or check). A worker
+//       Wait until the worker's turn ends (workmux status done, waiting or check). With workmux's
+//       event broker it sleeps until the status changes and otherwise checks every
+//       workmux.safety_check_seconds; without it, or with --interval, it polls. A worker
 //       that asks in plain text ends its turn as done, so every worker that shows done is read
 //       with `workmux capture` and treated as waiting when its last output (above the input
 //       box) asks the human something (a gate); a worker workmux marks waiting is read the
