@@ -3,6 +3,7 @@ const MARKER_RE = /^<!-- dotagents-review verdict=(ready|blockers|discussion) co
 const FENCE_RE = /^\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
 const SEVERITY_RE = /^###\s*\[(Blocker|Important|Suggestion)\]/;
 const SHA_RE = /^[0-9a-f]{7,40}$/;
+const KIND_RE = /\bkind:\s*`([a-z0-9]+(?:-[a-z0-9]+)*)`\s*$/;
 const VERDICTS = [
   ["ready to merge", "ready"],
   ["ready once the blockers are fixed", "blockers"],
@@ -28,24 +29,37 @@ function headingVerdict(lines) {
   return VERDICTS.find(([prefix]) => text.startsWith(prefix))?.[1] ?? null;
 }
 
+/** Headings of the findings a review reports for the first time. */
+function findingHeadings(lines) {
+  let previous = false;
+  return lines.filter((line) => {
+    if (/^##\s/.test(line)) previous = /^##\s+Previous findings/.test(line);
+    return !previous && SEVERITY_RE.test(line);
+  });
+}
+
 function headingCounts(lines, verdict) {
   const counts = { blocker: 0, important: 0, suggestion: 0 };
-  let previous = false;
-  let found = false;
-  for (const line of lines) {
-    if (/^##\s/.test(line)) previous = /^##\s+Previous findings/.test(line);
-    const severity = !previous && line.match(SEVERITY_RE)?.[1];
-    if (!severity) continue;
-    counts[severity.toLowerCase()] += 1;
-    found = true;
-  }
-  return found || verdict ? counts : null;
+  const headings = findingHeadings(lines);
+  for (const line of headings) counts[line.match(SEVERITY_RE)[1].toLowerCase()] += 1;
+  return headings.length || verdict ? counts : null;
+}
+
+const isSigned = (body) => body.trimEnd().endsWith(SIGNATURE);
+
+/** The kinds labelled on the findings of a PR's signed reviews, each once. */
+export function findingKinds(pr) {
+  const headings = (Array.isArray(pr?.reviews) ? pr.reviews : [])
+    .map((review) => String(review.body || ""))
+    .filter(isSigned)
+    .flatMap((body) => findingHeadings(unfencedLines(body)));
+  return [...new Set(headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean))];
 }
 
 function parseReview(review) {
   const body = String(review.body || "");
   const oid = SHA_RE.test(review.commit?.oid || "") ? review.commit.oid : null;
-  if (!body.trimEnd().endsWith(SIGNATURE)) return { verdict: null, commit: oid, findings: null };
+  if (!isSigned(body)) return { verdict: null, commit: oid, findings: null };
   const lines = unfencedLines(body);
   const marker = lines.map((l) => l.match(MARKER_RE)).findLast(Boolean);
   if (marker) {

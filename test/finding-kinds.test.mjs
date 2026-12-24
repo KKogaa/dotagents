@@ -1,0 +1,41 @@
+// Repeated review findings are counted once per PR, from new and old review formats.
+import { fake } from "./fakes.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { parseList, readRows, recordKinds, repeated, STORE } from "../bin/lib/finding-kinds.mjs";
+import { findingKinds, reviewRounds } from "../bin/lib/reviews.mjs";
+
+const signed = (...lines) => ({ state: "COMMENTED", body: [...lines, "<sub>reviewed by the dotagents reviewer</sub>"].join("\n") });
+
+test("kinds come from the new findings of signed reviews only", () => {
+  const pr = { reviews: [
+    signed("## Findings", "### [Important] Twice — `a:1` · kind: `nested-loop`", "### [Suggestion] Again · kind: `nested-loop`",
+      "```", "### [Blocker] Quoted · kind: `quoted`", "```", "## Previous findings", "### [Blocker] Old · kind: `old`"),
+    { state: "COMMENTED", body: "### [Blocker] Someone else · kind: `unsigned`" },
+  ] };
+  assert.deepEqual(findingKinds(pr), ["nested-loop"]);
+});
+
+test("a review without kinds still counts its findings", () => {
+  const pr = { reviews: [signed("## Findings", "### [Important] Old format — `a:1`")] };
+  assert.deepEqual(findingKinds(pr), []);
+  assert.equal(reviewRounds(pr)[0].findings.important, 1);
+});
+
+test("saving a PR twice does not count it twice", (t) => {
+  fake(t);
+  recordKinds("o/r", 1, ["a", "a"]);
+  assert.deepEqual(recordKinds("o/r", 1, ["a", "b"]), ["b"]);
+  fs.appendFileSync(STORE, "\nhalf a li");
+  recordKinds("o/r", 2, ["c"]);
+  assert.deepEqual(readRows().map((r) => r.kind), ["a", "b", "c"]);
+});
+
+test("only unchecked kinds seen in 2+ PRs are listed, or 1 PR for a first-sight kind", () => {
+  const list = parseList("- `a`: text\n- `b`: text. Check: o/r, o/s.\n- `leak`: text [first sight]");
+  const rows = [["r", 1, "a"], ["r", 2, "a"], ["r", 2, "a"], ["r", 1, "b"], ["r", 2, "b"], ["r", 3, "leak"], ["r", 1, "new"], ["t", 1, "b"], ["t", 2, "b"]]
+    .map(([repo, pr, kind]) => ({ repo: `o/${repo}`, pr, kind }));
+  assert.deepEqual(repeated(rows, list).map((f) => [f.repo, f.kind, f.prs]),
+    [["o/r", "a", [1, 2]], ["o/r", "leak", [3]], ["o/t", "b", [1, 2]]]);
+});

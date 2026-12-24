@@ -180,7 +180,8 @@ contradict or the code they break.
 8. **Apply the rules** from step 2 (fleet code standards, `.claude/fleet.md` review
    checklist, and accepted ADRs) to added and changed lines; a rule or precedent
    finding cites the fleet rule, ADR, checklist item, or precedent (`path:line`).
-9. **Write down each candidate**: id, `path:line` on the new side (line numbers from
+9. **Write down each candidate**: id, its kind (one name from
+   `fleet/references/finding-kinds.md`, next to this file; a new one only when none fits), `path:line` on the new side (line numbers from
    the file, never counted from hunks), the quoted lines, the basis, the scenario
    (input or state → wrong outcome → who notices), and **the smallest fix as code**:
    - a committable `suggestion` block when the fix replaces consecutive lines inside
@@ -300,7 +301,7 @@ Write in chat, in this order; omit empty sections except the first four:
 1. `<path>`: <why a human should open it first>
 
 ## Findings
-### [Blocker] <short title> — `path:line`
+### [Blocker] <short title> — `path:line` · kind: `<kind>`
 > <quoted line>
 
 <what happens and why, citing the rule, ADR, precedent or criterion>
@@ -327,6 +328,8 @@ Write in chat, in this order; omit empty sections except the first four:
 ## Assumptions
 <defaults used, rules not found, uncommitted changes left out, N candidates dropped after verification>
 ````
+
+Every finding heading, of any severity and under any section, ends with `kind: \`<kind>\``.
 
 **Verdict**, the first that matches:
 1. **Needs discussion**: the diff doesn't do what it promises, an open question would

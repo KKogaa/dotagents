@@ -2,6 +2,7 @@
 import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readRows } from "../bin/lib/finding-kinds.mjs";
 import { merge, mergeWatch } from "../bin/lib/merge.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
@@ -73,6 +74,17 @@ test("without required checks nothing is handed to GitHub's auto-merge: a watche
   assert.equal(f.ran(/^tmux run-shell/).length, 1);
   assert.equal(readState().merges[KEY].mode, "watch");
 });
+
+for (const [what, reviews, saved] of [
+  ["saves the review kinds", [{ body: "### [Important] x · kind: `nested-loop`\n<sub>reviewed by the dotagents reviewer</sub>" }], ["nested-loop"]],
+  ["stays merged when saving the kinds fails", [null], []],
+]) {
+  test(`a merge ${what}`, (t) => {
+    const f = github(t, { pr: { reviews } });
+    assert.equal(watch(f).status, "merged", f.text());
+    assert.deepEqual(readRows().map((r) => r.kind), saved);
+  });
+}
 
 test("the watcher merges green checks, pinned to the head it was armed for", (t) => {
   const f = github(t);
