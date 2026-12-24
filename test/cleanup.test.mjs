@@ -93,7 +93,7 @@ test("--self schedules removal only while the worktree is as it was checked", (t
 });
 
 for (const [what, options] of [
-  ["an open PR", { ahead: 1, pr: open }],
+  ["an open PR", { ahead: 1, pr: open, onRemote: true }],
   ["uncommitted changes", { status: " M src/a.js\0", pr: merged }],
   ["unpushed commits", { ahead: 1 }],
 ]) {
