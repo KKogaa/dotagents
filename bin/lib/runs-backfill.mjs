@@ -3,6 +3,7 @@ import path from "node:path";
 import { program } from "./cli.mjs";
 import { MAX_ROW_BYTES, readLatestFacts, readStatusEvents, tokensForRun } from "./facts.mjs";
 import { checkResults, gitTry, makeGhHelper, parseRepoSlug, resolvePrForWorker } from "./git.mjs";
+import { withInlineComments } from "./finding-kinds.mjs";
 import { reviewRounds } from "./reviews.mjs";
 import { STATE } from "./state.mjs";
 
@@ -290,7 +291,7 @@ export function runsBackfill(opts = {}) {
     })) {
       written += 1;
     }
-    appendReviewRounds(paths.facts, header.id, nowAt, pr);
+    appendReviewRounds(paths.facts, header.id, nowAt, withInlineComments(gh, pr));
   }
 
   if (dryRun) {

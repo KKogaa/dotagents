@@ -3,7 +3,7 @@ import { fake } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parseList, readRows, againFromReviews, recordFromReviews, recordKinds, repeated, stuck, STORE } from "../bin/lib/finding-kinds.mjs";
+import { parseList, readRows, againFromReviews, recordFromReviews, recordKinds, repeated, stuck, withInlineComments, STORE } from "../bin/lib/finding-kinds.mjs";
 import { findingKinds, reviewRounds } from "../bin/lib/reviews.mjs";
 
 const signed = (...lines) => ({ state: "COMMENTED", body: [...lines, "<sub>reviewed by the dotagents reviewer</sub>"].join("\n") });
@@ -17,8 +17,46 @@ test("kinds come from the new findings of signed reviews only", () => {
   assert.deepEqual(findingKinds(pr), ["nested-loop"]);
 });
 
+const unsigned = (...lines) => ({ state: "COMMENTED", body: lines.join("\n"), comments: [] });
+const reviewed = "Reviewed commit: `abc1234`";
+
+test("an unsigned review with the reviewer's verdict line counts, in a first review or a re-review", () => {
+  const pr = { reviews: [
+    unsigned("## Verdict", `**Ready to merge** · ${reviewed}`, "### [Important] A · kind: `first`"),
+    unsigned(`**Verdict:** Needs discussion · ${reviewed}`, "### [Important] B · kind: `again`"),
+  ] };
+  assert.deepEqual(findingKinds(pr), ["first", "again"]);
+  assert.deepEqual(reviewRounds(pr).map((r) => [r.verdict, r.commit]), [["ready", "abc1234"], ["discussion", "abc1234"]]);
+});
+
+test("quoted, fenced or incomplete verdict lines do not make a review", () => {
+  const pr = { reviews: [
+    unsigned(`> **Verdict:** Ready to merge · ${reviewed}`, "### [Important] A · kind: `quoted`"),
+    unsigned("```", "## Verdict", `Ready to merge · ${reviewed}`, "```", "### [Important] B · kind: `fenced`"),
+    unsigned("## Verdict", "Ready to merge", "### [Important] C · kind: `no-commit`"),
+    unsigned(""),
+  ] };
+  assert.deepEqual(findingKinds(pr), []);
+  assert.deepEqual(reviewRounds(pr).map((r) => r.verdict), [null, null, null]);
+});
+
+test("bold severity headings count like ### ones, a list item does not", () => {
+  const pr = { reviews: [{ ...unsigned("## Verdict", `Ready to merge · ${reviewed}`, "- [Important] Listed"),
+    comments: [{ body: "**[Important] A · kind: `bold`**\n\nWhy." }] }] };
+  assert.deepEqual(findingKinds(pr), ["bold"]);
+  assert.deepEqual(reviewRounds(pr)[0].findings, { blocker: 0, important: 1, suggestion: 0 });
+});
+
+test("counts stay unknown until the inline comments are read", () => {
+  const view = { number: 1, url: "https://github.com/o/r/pull/1",
+    reviews: [{ state: "COMMENTED", body: `## Verdict\nReady to merge · ${reviewed}` }] };
+  const comments = [inline(0, "[Blocker] A")];
+  assert.equal(reviewRounds(withInlineComments(apiGh(view.reviews, comments), view))[0].findings.blocker, 1);
+  assert.equal(reviewRounds(withInlineComments(apiGh(view.reviews, null), view))[0].findings, null);
+});
+
 test("a review without kinds still counts its findings", () => {
-  const pr = { reviews: [signed("## Findings", "### [Important] Old format — `a:1`")] };
+  const pr = { reviews: [{ ...signed("## Findings", "### [Important] Old format — `a:1`"), comments: [] }] };
   assert.deepEqual(findingKinds(pr), []);
   assert.equal(reviewRounds(pr)[0].findings.important, 1);
 });
