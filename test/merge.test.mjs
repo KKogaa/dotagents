@@ -15,7 +15,7 @@ const RUNNING = [{ name: "test", status: "IN_PROGRESS" }];
 const view = (over) => ({ number: 5, state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat", baseRefName: "main",
   mergeable: "MERGEABLE", autoMergeRequest: null, statusCheckRollup: GREEN, ...over });
 
-function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true } = {}) {
+function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true, ref = HEAD } = {}) {
   const dir = folder(t);
   const f = fake(t, (name, args) => {
     if (name === "git" && args.includes("--show-toplevel")) return dir;
@@ -25,6 +25,7 @@ function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = t
     if (name !== "gh") return;
     if (args[0] === "auth") return TOKEN;
     if (args[1] === "view") return JSON.stringify(view(typeof pr === "function" ? pr() : pr));
+    if (args[1].includes("/git/ref/heads/")) return JSON.stringify({ object: { sha: ref } });
     if (args[1].endsWith("/actions/permissions")) return JSON.stringify({ enabled: actions });
     if (args[1].includes("/branches/")) return JSON.stringify({ protection: { required_status_checks: { contexts: required } } });
     if (args[1] === `repos/${slug}`) return JSON.stringify(repo);
@@ -95,6 +96,27 @@ for (const [what, options, why] of [
     assert.equal(m.status, "failed");
     assert.match(m.note, why);
     assert.deepEqual(f.merges(), []);
+  });
+}
+
+test("arming again disables an auto-merge left on an earlier commit", (t) => {
+  const f = github(t, { pr: { autoMergeRequest: {}, statusCheckRollup: RUNNING } });
+  assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());
+  assert.equal(f.ran(/^gh pr merge 5 .*--disable-auto/).length, 1);
+});
+
+test("a commit pushed while auto-merge is armed turns auto-merge off", (t) => {
+  const f = github(t, { pr: { headRefOid: "b".repeat(40) } });
+  assert.equal(watch(f, { mode: "auto" }).status, "failed");
+  assert.equal(f.ran(/^gh pr merge 5 .*--disable-auto/).length, 1);
+  assert.deepEqual(f.merges(), []);
+});
+
+for (const [what, ref, deletions] of [["is still at the merged head", HEAD, 1], ["has commits pushed after the merge", "c".repeat(40), 0]]) {
+  test(`after GitHub merges, a remote branch that ${what} is ${deletions ? "deleted" : "kept"}`, (t) => {
+    const f = github(t, { pr: { state: "MERGED" }, ref });
+    assert.equal(watch(f, { mode: "auto" }).status, "merged", f.text());
+    assert.equal(f.ran(/DELETE/).length, deletions);
   });
 }
 

@@ -15,6 +15,7 @@ Object.assign(process.env, {
 });
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
+delete process.env.FLEET_ROUTE_TOKTOP;
 
 const refuse = (what) => (...args) => {
   // fails the file even when the code under test swallows the error
