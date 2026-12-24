@@ -701,15 +701,15 @@ function timedOut(w, agent, attempts = new Map()) {
   return { outcome: "timed out; still working", code: 5 };
 }
 
-function pacerFor(w, { timeout, interval, paced }) {
+export function pacerFor(w, { timeout, interval, paced }, { open = openWaiter, instanceOf = workmux.instance, pause = sleep } = {}) {
   const since = paced ? lastSeqs() : null;
   const subscribe = (paneId) => {
-    const instance = workmux.instance();
+    const instance = instanceOf();
     if (!instance) return undefined;
-    return openWaiter({ instance, worktree: w.path, paneId, since, connectTimeoutMs: TERMINAL.event_connect_timeout_ms });
+    return open({ instance, worktree: w.path, paneId, since, connectTimeoutMs: TERMINAL.event_connect_timeout_ms });
   };
   return createPacer({
-    timeout, interval, sleep, now: Date.now,
+    timeout, interval, sleep: pause, now: Date.now,
     safety: Math.max(interval, TERMINAL.safety_check_seconds * 1000),
     subscribe: paced ? subscribe : null,
   });
@@ -735,13 +735,13 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
     const answered = autoAnswer(w, curAgent, curText, attempts);
     return answered.answered ? null : { outcome: answered.outcome, code: answered.code, agent: curAgent };
   };
-  for (let due = true; due; due = pace.next({ paneId: agent?.pane_id, hurry: statusReadRetries > 0 })) {
+  const check = () => {
     const agents = workmux.status();
     if (!agents) {
       if (statusReadRetries++ >= TERMINAL.status_read_max_retries) {
         return { outcome: `could not read workmux status after ${TERMINAL.status_read_max_retries} retries`, code: 1, agent: null };
       }
-      continue;
+      return null;
     }
     statusReadRetries = 0;
     agent = agentFor(w, agents);
@@ -752,51 +752,45 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
     if (agent && openHumanPrompt(text, w.harness)) {
-      const done = resolveExit2(settle(w, agent, text), agent, text);
-      if (done) return done;
-      continue;
+      return resolveExit2(settle(w, agent, text), agent, text);
     }
     if (agent && runningFooter) {
       if (firstTurn) return { outcome: "took its first turn (working)", code: 0, agent };
-      continue;
+      return null;
     }
     if (agent?.status === "waiting") {
       if (asksHuman(text)) {
-        const done = resolveExit2(settle(w, agent, text), agent, text);
-        if (done) return done;
-        continue;
+        return resolveExit2(settle(w, agent, text), agent, text);
       }
-      continue;
+      return null;
     }
     if (agent?.status === "done" && awaitsSubagent(text)) {
       const settled = settle(w, agent, text);
       if (!settled.subagent) {
-        const done = resolveExit2(settled, agent, text);
-        if (done) return done;
-        continue;
+        return resolveExit2(settled, agent, text);
       }
       if (firstTurn) return { outcome: "took its first turn (waiting on a subagent)", code: 0, agent };
       const failed = nudgeStalledSubagentWait(w, agent);
       if (failed) return { ...failed, agent };
-      continue;
+      return null;
     }
     if (agent?.status === "done" && agyBackgroundTask(text, w.harness)) {
       const settled = settle(w, agent, text);
       if (!settled.backgroundTask) {
-        const done = resolveExit2(settled, agent, text);
-        if (done) return done;
-        continue;
+        return resolveExit2(settled, agent, text);
       }
       if (firstTurn) return { outcome: "took its first turn (running a background task)", code: 0, agent };
-      continue;
+      return null;
     }
     if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
-      const done = resolveExit2(settle(w, agent, text), agent, text);
-      if (done) return done;
-      continue;
+      return resolveExit2(settle(w, agent, text), agent, text);
     }
     if (!agent && seen) return { ...settle(w, null), agent: null };
-  }
+    return null;
+  };
+  const watch = () => check() ?? (pace.next({ paneId: agent?.pane_id, hurry: statusReadRetries > 0 }) ? watch() : null);
+  const settled = watch();
+  if (settled) return settled;
   if (firstTurn && !seen) {
     const s = settle(w, null);
     return s.code === 4 || s.code === 7 ? { ...s, agent: null } : {
@@ -855,7 +849,7 @@ export function waitFor(sel, opts) {
   const w = resolveWorker(sel);
   const firstTurn = !!opts["first-turn"];
   const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
-  const interval = Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
+  const { interval, paced } = pacing(opts);
   const retryRateLimit = !!opts["retry-rate-limit"];
   const backoffMs = retryRateLimit
     ? parseDuration(opts.backoff || `${TERMINAL.rate_limit_retry.backoff_seconds}s`, "--backoff") : 0;
@@ -876,7 +870,7 @@ export function waitFor(sel, opts) {
       prevAt,
       timeout,
       interval,
-      paced: !opts.interval,
+      paced,
       firstTurn: firstTurn && attempt === 0,
       any: attempt === 0 ? !!opts.any : false,
     });
@@ -895,6 +889,8 @@ export function waitFor(sel, opts) {
 }
 
 const pollInterval = (opts) => Math.max(1e3, Math.min(parseDuration(opts.interval || "5s", "--interval"), 60e3));
+
+export const pacing = (opts) => ({ interval: pollInterval(opts), paced: !opts.interval });
 
 const turnTimeout = (opts) => Math.min(parseDuration(opts.timeout || "10m", "--timeout"), 30 * 60e3);
 
@@ -933,7 +929,7 @@ const SEND_EXITS = {
 export function sendCmd(sel, text, opts) {
   const w = resolveWorker(sel);
   if (!text && !opts.file) die("send needs text or --file");
-  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts), paced: !opts.interval };
+  const window = { start: Date.now(), timeout: turnTimeout(opts), ...pacing(opts) };
   const screen = capture(w);
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
@@ -991,7 +987,7 @@ function dialogClosed(w, id, kind = "dialog") {
 export function answerCmd(verb, sel, opts) {
   const w = resolveWorker(sel);
   const codemaxxing = isCodemaxxing(w);
-  const window = { start: Date.now(), timeout: turnTimeout(opts), interval: pollInterval(opts), paced: !opts.interval };
+  const window = { start: Date.now(), timeout: turnTimeout(opts), ...pacing(opts) };
   const agent = agentFor(w, workmux.status());
   const dialog = agent ? openAnyDialog(capture(w), w.harness) : null;
   if (!dialog) die(`${targetOf(w)}: no ${codemaxxing ? "" : "Claude Code "}permission dialog is open; nothing sent`);

@@ -6,6 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createPacer, frame, frameReader, lastSeqs, listen, openWaiter, waiterOn } from "../bin/lib/events.mjs";
+import { pacerFor, pacing } from "../bin/lib/runtime.mjs";
+import * as workmux from "../bin/lib/workmux.mjs";
 
 const MIN = 60e3;
 const WAIT = { instance: "/tmp/tmux-1/default", worktree: "/repo__worktrees/a", paneId: "%7" };
@@ -50,8 +52,8 @@ function fakeTime({ events = [], lostAt = Infinity } = {}) {
       timeout: 9 * MIN, interval: 5e3, safety: MIN, subscribe: () => waiter,
       sleep: (ms) => { at += ms; }, now: () => at, ...opts,
     });
-    for (let due = pace.next(); due; due = pace.next()) checks.push(at);
-    return checks;
+    const drive = () => (pace.next() ? (checks.push(at), drive()) : checks);
+    return drive();
   };
   return { run };
 }
@@ -126,7 +128,7 @@ for (const [name, lose] of [
   ["an unreadable message", ({ conn }) => conn.emit("data", Buffer.from([0, 0, 0, 1, 0x7b]))],
 ]) {
   test(`${name} reports the broker as lost`, (t) => {
-    t.mock.method(console, "error", () => {});
+    t.mock.method(fs, "writeSync", () => 0);
     const broker = fakeBroker();
     lose(broker);
     assert.equal(broker.waiter.sleep(MIN), "lost");
@@ -136,4 +138,19 @@ for (const [name, lose] of [
 
 test("no socket means no waiter", () => {
   assert.equal(openWaiter({ ...WAIT, worktree: os.tmpdir(), since: {}, connectTimeoutMs: 1 }), null);
+});
+
+test("--interval never subscribes, otherwise the worker's broker is opened", () => {
+  const opened = [];
+  const fakes = { open: (args) => { opened.push(args); return null; }, instanceOf: () => "i", pause() {} };
+  const next = (opts) => pacerFor({ path: "/w" }, { timeout: 10e3, ...pacing(opts) }, fakes).next({ paneId: "%7" });
+  next({ interval: "5s" });
+  assert.equal(opened.length, 0);
+  next({});
+  assert.deepEqual(opened.map((a) => [a.instance, a.worktree, a.paneId]), [["i", "/w", "%7"]]);
+});
+
+test("reading the status records the instance that names the event socket", () => {
+  workmux.status(() => ({ context: { instance: WAIT.instance }, agents: [] }));
+  assert.equal(workmux.instance(), WAIT.instance);
 });

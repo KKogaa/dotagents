@@ -50,7 +50,7 @@ export function frameReader(onMessage) {
   };
   return (chunk) => {
     pending = Buffer.concat([pending, chunk]);
-    for (let more = true; more; more = takeOne());
+    for (let left = Math.floor(pending.length / 4); left > 0 && takeOne(); left--);
   };
 }
 
@@ -88,7 +88,7 @@ export function listen({ socket, since, filter, cells }, connect = net.createCon
     try {
       read(chunk);
     } catch (e) {
-      console.error(`warning: unreadable workmux event, polling instead: ${e.message}`);
+      fs.writeSync(2, `warning: unreadable workmux event, polling instead: ${e.message}\n`);
       conn.destroy();
       lose();
     }

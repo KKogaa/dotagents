@@ -27,8 +27,10 @@ function json(r) {
 
 let muxInstance = null;
 
-export function status() {
-  const out = json(run(["status", "--json", "--all"]));
+const readStatus = () => json(run(["status", "--json", "--all"]));
+
+export function status(read = readStatus) {
+  const out = read();
   muxInstance = out?.context?.instance ?? muxInstance;
   return out && (out.agents || []);
 }
