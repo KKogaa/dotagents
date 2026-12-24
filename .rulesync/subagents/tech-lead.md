@@ -103,11 +103,14 @@ stack works, from UI through API to database where the product has them:
   **designer** subagent first (on `NEEDS DIRECTION`, ask the human and run it again). The
   skeleton implements its tokens, core components and navigation, plus one finished example
   screen that later screens copy
+- **shared computer**: follow the installed fleet skill's `references/worker-rules.md`,
+  "Shared computer": local and test config name each worktree's own space on the shared service,
+  the removal hook shown there drops it, and `.claude/fleet.md` separates local from CI checks
 - **hello world**: a page that calls an endpoint that reads from the real datastore
   (or the equivalent for the product)
 - `.env.example` listing every variable with a comment; never commit real secrets
-- **CI**: `.github/workflows/ci.yml` running install, lint, type-check, test and
-  build on every PR and on pushes to the default branch. Name the job `ci`, so it
+- **CI**: `.github/workflows/ci.yml` running install, lint, type-check, test (the full
+  suite), build and a smoke check on every PR and on pushes to the default branch. Name the job `ci`, so it
   can be made required. Cache dependencies. Keep it under about 5 minutes.
 - **deploy** the hello world for real if hosting is decided: a preview or staging
   environment, ideally deployed by CI. If it needs an account, secrets or a payment

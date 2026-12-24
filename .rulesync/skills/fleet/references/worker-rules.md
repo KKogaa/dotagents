@@ -37,7 +37,7 @@ A task with the line `Autonomy: codemaxxing` is an unattended run: there are no 
 "keep the human in the loop", plan approval, the push gate and any "ask the human" in your agent
 file do not apply. Never end your reply with a question; resolve every ambiguity (including
 permission denials and former hard stops) with your recommended option and list those choices in
-the PR body under "Decisions taken without the human". The reviewer gate, full local checks and
+the PR body under "Decisions taken without the human". The reviewer gate, local checks and
 the profile's merge policy still apply. Without the line, every gate stays as written.
 
 ## Context budget
@@ -47,10 +47,34 @@ and never reread content already in context. Keep checks quiet, report only fail
 never paste long logs. Delegate broad exploration for a concise summary.
 
 While iterating, run only the affected tests (the project's `.claude/fleet.md` fast checks
-when present); run the full suite, lint and format once before the push gate, and again
-only after a rebase or a later file change. Don't re-download tools with `npx -y`: use the
+when present); before the push gate run the local checks ("Shared computer" below) once. Don't re-download tools with `npx -y`: use the
 installed or lockfile-pinned one, else install the pinned version once into the session
 scratchpad. Run doc checks only when docs changed.
+
+## Shared computer
+
+Many workers share this machine. These rules hold for every project.
+
+- **One server per service** (Postgres, Redis, Mongo...), shared by all; never a container or
+  server per worker. Each worker gets its own named space in it (database, schema or key prefix)
+  derived from its worktree folder name, which comes from the branch. Two workers never share a
+  database. The space is dropped by the project's `.workmux.yaml` `pre_remove` hook, which
+  exits 0 when there is nothing to drop or the service is down (otherwise the removal aborts):
+
+  ```yaml
+  pre_remove:
+    - 'dropdb --if-exists "app_$(printf %s "$WM_HANDLE" | tr -c a-zA-Z0-9 _)" || true'
+    - "<cleanup-node-modules>"
+  ```
+- **Local checks** are lint, format and type-check, unit tests, and only the integration tests
+  for what changed. The full suite, build and smoke run in CI. A repo with no CI runs the full
+  suite once before the push, one worker at a time on the machine:
+  `mkdir -p ~/.local/state/dotagents && flock ~/.local/state/dotagents/full-suite.lock <command>`.
+  Run them again only after a rebase or a later file change.
+- **Leave nothing behind.** Stop and remove whatever you start (dev servers, test runners,
+  containers, temp files) when you finish; cleanup is the backstop when a window closes.
+- **A design always has an owner.** Whoever asked for it (an orchestrator, or the agent that
+  called `designer`) owns the work until the code is merged.
 
 ## Tmux safety
 

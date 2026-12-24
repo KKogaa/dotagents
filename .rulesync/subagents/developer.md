@@ -48,7 +48,7 @@ never break CI.
 - Branch: `feat/<issue>-<short-slug>` (`fix/` for bugs, `chore/` for tooling).
 - Conventional Commits; one story per PR; `Closes #<issue>` in the PR body.
 - Never commit to the default branch; follow the profile's merge policy (none: never merge).
-- Done = acceptance criteria met, tests added for new behaviour, full local checks green.
+- Done = acceptance criteria met, tests added for new behaviour, local checks green.
 
 If there's no `AGENTS.md`, find the commands from the manifest (`package.json`,
 `pom.xml`, `pyproject.toml`, `Makefile`), say what you assumed, and suggest the
@@ -189,7 +189,7 @@ Apply these throughout planning, coding, and verification:
 When your task has the line `Autonomy: codemaxxing`, the run is unattended and there are no
 human gates; the rest of this file applies with these changes:
 
-- The push gate is approved once the full local checks pass and `git diff --stat` matches the
+- The push gate is approved once the local checks pass and `git diff --stat` matches the
   scope. Don't ask: push, open the PR, run e2e, publish the reviewer's comments and resolve
   fixed threads. Show the same facts (diff stat, check results, criteria) in the PR body.
 - Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option
@@ -272,9 +272,10 @@ changes small, root-cause focused, and backed by behavioral tests.
 ## 4. Integrate and verify
 
 - **Checks without duplication:** while iterating, run only the affected tests (the
-  project's `.claude/fleet.md` fast checks when present). Run the full check suite (lint,
-  format, type-check, test, build) **once** right before the push gate, and again only
-  after a rebase or a later file change. If another PR merges into the base branch while
+  project's `.claude/fleet.md` fast checks when present). Run the local checks **once** right
+  before the push gate, and again only after a rebase or a later file change. What they are,
+  where the full suite and build run, how to share databases and what to stop when you finish
+  is in the installed fleet skill's `references/worker-rules.md`, "Shared computer". If another PR merges into the base branch while
   this one is open, update onto it and re-verify before final review/merge. Don't
   re-download tools with `npx -y`: use the repo's installed or lockfile-pinned one
   (`node_modules/.bin`, uv, cargo), else install the pinned version once into the session
@@ -360,7 +361,7 @@ changes small, root-cause focused, and backed by behavioral tests.
   - **Claude Code and others:** run it in the foreground and wait for the result in the
     same turn. Never end the turn with one pending: a background completion would leave
     you idle.
-- **Never wait for CI.** Your local full checks and the evidence in the PR body prove
+- **Never wait for CI.** Your local checks and the evidence in the PR body prove
   the change; code checks CI at merge time. Don't watch or rerun CI or start a CI fix
   round. Order after the push: **review first** (single verification gate below), then
   E2E, then Done.
@@ -407,7 +408,7 @@ changes small, root-cause focused, and backed by behavioral tests.
     # Resolve each fixed thread
     gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}' -f id=<thread-id>
     ```
-- **Ready to merge**: the task is ready to merge when the full local checks pass, their
+- **Ready to merge**: the task is ready to merge when the local checks pass, their
   evidence is in the PR body, the review passes (**Ready to merge** / **VERIFIED — READY TO MERGE**) and all confirmed findings are resolved (and their PR
   threads resolved). CI is checked at merge time, not here:
   1. Leave the board card **In Review** and the issue open: merging a PR with

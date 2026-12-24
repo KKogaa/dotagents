@@ -192,7 +192,7 @@ safely independent:
    - Shared contract: <topic/queue/endpoint/schema/interface, payload fields, error/idempotency rules>
    - Board & branch: claim #<issue> before editing (`board claim <issue>`); one story per PR on its own branch
    - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (rebase downstream PRs on base after upstream merges)
-   - Verification & review gate: every PR passes full checks, e2e (when configured), push gate, and the `reviewer` gate before Done
+   - Verification & review gate: every PR passes local checks, e2e (when configured), push gate, and the `reviewer` gate before Done
    ```
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
 
@@ -309,6 +309,8 @@ armed by `fleet-merge`; non-personal: PR created, reviewer passed, clean) or aba
   `git cherry`. Never removes working workers, workers waiting on the human under the
   threshold, owned open PRs (except armed personal and ready non-personal PRs), or unpushed commits.
 - Removing is `workmux remove <name> --force --keep-branch` (the local branch stays).
+  It runs the project's `.workmux.yaml` `pre_remove` hooks, then stops processes with no
+  terminal that are still running inside the removed worktree (Linux).
   Dirty worktrees are skipped unless `--kill-dirty` is passed; then `--kill` writes the uncommitted
   changes, untracked files included, to
   `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` just before removing.

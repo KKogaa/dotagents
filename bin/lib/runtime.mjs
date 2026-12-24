@@ -12,6 +12,7 @@ import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
 import { MAX_ROW_BYTES, countFailedReviews, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
 import { reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
+import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
@@ -1264,6 +1265,7 @@ const worktreeState = (worktree) =>
   spawnSync("sh", ["-c", worktreeStateCommand(worktree)], { encoding: "utf8" }).stdout.replace(/\n+$/, "");
 
 function schedulePrune(w, log, checked) {
+  const procs = `${shq(process.execPath)} ${shq(path.join(ROOT, "bin", "lib", "worktree-procs.mjs"))}`;
   const removeTmp = w.tmpDir ? ` && { rm -rf -- ${shq(w.tmpDir)} || :; }` : "";
   const script = [
     "sleep 60", `[ -d ${shq(w.path)} ] || exit 0`, "umask 077",
@@ -1271,9 +1273,12 @@ function schedulePrune(w, log, checked) {
     // anything written since the checks passed would be lost without a patch: keep the worker
     `[ "$(${worktreeStateCommand(w.path)})" = ${shq(checked)} ] || { echo "kept: the worktree changed after cleanup --self" >> ${shq(log)}; exit 0; }`,
     // run-shell shows any output in view mode over the user's pane: log it and show a short status message instead
+    `left=$(${procs} list ${shq(w.path)} ${shq(mainRoot(w.repo))})`,
     `{ cd ${shq(w.repo)} && ${workmux.removeShell(w.name)}${removeTmp}; } >> ${shq(log)} 2>&1 && ` +
       `tmux display-message -d 4000 ${shq(`fleet: removed worktree ${w.name}`)} || ` +
       `tmux display-message -d 4000 ${shq(`fleet: could not remove ${w.name}, see ${log}`)}`,
+    // only once the worktree is gone: a refused removal leaves the worker running
+    `[ -d ${shq(w.path)} ] || ${procs} stop $left >> ${shq(log)} 2>&1`,
   ].join("; ");
   // tmux expands #{...} formats in the command, so a literal # has to be doubled
   return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
@@ -1794,8 +1799,10 @@ function runCleanup(opts, only = null) {
         const savedText = log ? (capture(w, 200) || "") : null;
         if (log) fs.writeFileSync(log, savedText, { mode: 0o600 });
         const finalText = capturedText ?? savedText ?? (agent ? captureOnce() : null);
+        const leftovers = listProcesses(w.path, mainRoot(w.repo));
         const kr = workmux.remove(w.name, { cwd: w.repo });
         if (kr.code === 0) {
+          stopProcesses(leftovers);
           removeWorkerTmp(w.tmpDir);
           if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);

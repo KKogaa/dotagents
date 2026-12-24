@@ -6,6 +6,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2576,6 +2577,26 @@ test("cleanup ignores an untracked node_modules symlink, but not other untracked
   assert.deepEqual(res.skipped.map((s) => [s.worker, s.reasons]).sort(),
     [["proj:mixed", ["has uncommitted changes"]], ["proj:plain", ["has uncommitted changes"]]]);
   assert.deepEqual(removed(t), ["linked"]);
+});
+
+test("cleanup stops processes a removed worker left running in its worktree", { skip: !fs.existsSync("/proc") }, async (ctx) => {
+  const { t, repos } = pruneSetup({ agents: [], list: [] }, { left: {} });
+  fs.writeFileSync(path.join(t.dir, "gh-fixture.json"), JSON.stringify({ tokens: { KKogaa: SECRET }, prs: [pr(1, "MERGED", "left", repos.left.headOid)] }));
+  const main = repos.left.w.repo;
+  const worktree = path.join(fs.realpathSync(t.dir), "wt", "left-worktree");
+  git(main, "checkout", "-q", "--detach");
+  git(main, "worktree", "add", "-q", worktree, "feat/left");
+  fs.writeFileSync(path.join(t.dir, "state", "dotagents", "fleet-route.json"),
+    JSON.stringify({ marks: {}, workers: { "proj:left": { ...repos.left.w, path: worktree } } }));
+  const server = spawn("sleep", ["30"], { cwd: worktree, detached: true, stdio: "ignore" });
+  ctx.after(() => server.kill("SIGKILL"));
+  await once(server, "spawn");
+  const gone = once(server, "exit");
+
+  const res = JSON.parse(t.run("cleanup", "--kill", "--json").out);
+
+  assert.deepEqual(res.killed, ["proj:left"]);
+  assert.equal((await gone)[1], "SIGTERM");
 });
 
 const WORKMUX_YAML = "agent: claude\nfiles:\n  symlink:\n    - node_modules\n    - docs/node_modules\n  copy:\n    - .env*\n";

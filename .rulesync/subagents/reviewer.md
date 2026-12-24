@@ -101,6 +101,13 @@ diff doesn't touch is at most a `[Suggestion]`. Report these under
 their own heading (`## Control flow`) and count them in the
 gate below.
 
+## Shared computer check
+
+Judge the change against the installed fleet skill's `references/worker-rules.md`, "Shared
+computer". A change that gives each worker its own container or server, lets two workers share
+a database, leaves processes or containers running, or adds a drop hook that fails when there
+is nothing to drop is an `[Important]` finding. The same rules apply to anything you run.
+
 ## Single verifier gate → ready to merge
 
 Use the review verdict (plus CI state from `gh pr checks` when reviewing a PR) as
