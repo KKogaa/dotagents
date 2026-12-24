@@ -62,7 +62,7 @@ This applies to `run-events.jsonl` and `run-facts.jsonl`.
 | Type | Latest row wins per |
 |---|---|
 | `status`, `intervention` | never replaced; every row counts |
-| `review` | `run_id`, `round` |
+| `review` | `run_id`, `round` (null `findings` keeps the earlier counts of the same `commit`) |
 | `proposal` | `run_id`, `pr` |
 | all others | `run_id` |
 

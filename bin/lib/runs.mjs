@@ -138,6 +138,11 @@ function getBucket(buckets, runId) {
   return buckets.get(runId);
 }
 
+/** A later row that could not count the same commit's findings keeps the earlier counts. */
+function keepFindings(earlier, row) {
+  return !row.findings && earlier?.commit === row.commit ? { ...row, findings: earlier.findings } : row;
+}
+
 function applyFact(bucket, row) {
   switch (row.type) {
     case "start":
@@ -159,7 +164,7 @@ function applyFact(bucket, row) {
       bucket.interventions.push(row);
       return;
     case "review":
-      bucket.reviews.set(row.round, row);
+      bucket.reviews.set(row.round, keepFindings(bucket.reviews.get(row.round), row));
       return;
     default:
       return;

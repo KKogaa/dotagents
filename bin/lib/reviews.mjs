@@ -66,8 +66,13 @@ const headingKey = (line) => line.replace(/^(?:###\s*|\*\*)/, "").split(/ — | 
 function reviewHeadings(review) {
   const headingsOf = ({ body }) => findingHeadings(unfencedLines(String(body || "")));
   const own = headingsOf(review);
+  const inline = (review.comments || []).flatMap(headingsOf);
   const listed = new Set(own.map(headingKey));
-  return [...own, ...(review.comments || []).flatMap(headingsOf).filter((line) => !listed.has(headingKey(line)))];
+  const kinded = new Map(inline.filter((line) => KIND_RE.test(line)).map((line) => [headingKey(line), line]));
+  return [
+    ...own.map((line) => (KIND_RE.test(line) ? line : kinded.get(headingKey(line)) ?? line)),
+    ...inline.filter((line) => !listed.has(headingKey(line))),
+  ];
 }
 
 /** The kinds labelled on the findings of a PR's reviewer reviews, each once. */

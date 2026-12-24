@@ -53,6 +53,14 @@ test("a finding listed in the body and inline counts once, a second title counts
   assert.equal(reviewRounds(pr)[0].findings.important, 2);
 });
 
+test("a kind written only on the inline heading is kept, another title's kind does not move", () => {
+  const review = (title) => ({ ...unsigned("## Verdict", `Ready to merge · ${reviewed}`, "### [Important] A — `a:1`"),
+    comments: [{ body: `**[Important] ${title} · kind: \`x\`**` }] });
+  assert.deepEqual(findingKinds({ reviews: [review("A")] }), ["x"]);
+  assert.equal(reviewRounds({ reviews: [review("A")] })[0].findings.important, 1);
+  assert.equal(reviewRounds({ reviews: [review("B")] })[0].findings.important, 2);
+});
+
 test("counts stay unknown until the inline comments are read", () => {
   const view = { number: 1, url: "https://github.com/o/r/pull/1",
     reviews: [{ state: "COMMENTED", body: `## Verdict\nReady to merge · ${reviewed}` }] };
