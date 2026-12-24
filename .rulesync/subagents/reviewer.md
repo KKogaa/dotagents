@@ -91,11 +91,10 @@ note rather than blocking the PR.
 
 Check added and changed lines against every rule in its "Code standards" section: flat
 control flow, exception handling, one type per file (Java), hexagonal placement and
-hardcoded values.
+hardcoded values. Skip what the repo's linter enforces ("Review enforcement").
 
-Each is an **`[Important]` finding titled "Nested control flow"**. Name the fix: extract the inner loop into a
-method or stream, delegate the inner `switch` (e.g. an `EnumMap` counter or lookup
-table), replace the `while` with a for-each, bounded `for` or stream, or move the
+Each is an **`[Important]` finding titled "Nested control flow"**. Name the fix:
+delegate the inner `switch` (e.g. an `EnumMap` counter or lookup table) or move the
 `catch` to the unit-of-work boundary with a specific exception type. Code the
 diff doesn't touch is at most a `[Suggestion]`. Report these under
 their own heading (`## Control flow`) and count them in the

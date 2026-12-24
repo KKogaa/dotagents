@@ -114,11 +114,9 @@ Apply these throughout planning, coding, and verification:
   booleans and conditionals.
 - **Code standards (`fleet/references/code-standards.md`)**, over any style prose in the
   repo's docs:
-  - **Flat control flow:** one loop and at most one `switch` per method; no nested
-    loops, no `switch` (or `if`/`else` chain) inside a `switch`, no `while` or
-    `do`/`while` loops, and no flags coordinating two loops (`exhausted`, `hasMore`,
-    outer index). Extract inner loops, delegate inner `switch`es (e.g. `EnumMap` or
-    lookup table), use guard clauses. Apply to added/changed code.
+  - **Flat control flow** and **no hardcoded values:** read both in that file before
+    coding; they apply to added/changed code. What the repo's linter enforces, don't
+    re-check by hand.
   - **Deliberate exception handling:** one handler per unit of work (not around each
     step); catch specific exceptions you can act on (`Exception`/`RuntimeException`
     only at the outer boundary, with reason); never swallow (log + return
@@ -133,13 +131,6 @@ Apply these throughout planning, coding, and verification:
     `domain/model/` (or `domain/enums/`), pure rules/validators in `domain/service/`;
     adapter payloads stay in `infrastructure/adapter/.../dto` or `entity`; respect
     `infrastructure → application → domain`. Extracted classes follow these rules.
-  - **No hardcoded values:** no `static final` constants holding values (limits,
-    sizes, intervals, timeouts, zones, formats, regex patterns, prefixes, names,
-    URLs, template codes) — read from config with defaults in the config file
-    (Quarkus: `application.yml` `${ENV_VAR:default}` via `@ConfigMapping` behind a
-    config port; see `quarkus-best-practices`); fixed contract identifiers are enums;
-    `domain` never reads config; query text and framework constants are code, not
-    values.
 - **Boundary discipline.** Validate and parse external data at system boundaries
   (HTTP, CLI, config, queues, external APIs); trust internal types; keep domain logic
   pure.
