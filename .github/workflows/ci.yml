@@ -9,13 +9,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # two halves of one suite, split by test name, to stay under 5 minutes: every test runs in exactly one
   test:
+    name: test (${{ matrix.half }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - half: waits
+            filter: --test-name-pattern
+          - half: rest
+            filter: --test-skip-pattern
     steps:
       - uses: actions/checkout@v7
       - id: node
@@ -24,4 +34,4 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
           package-manager-cache: false
-      - run: node --test test/*.test.mjs
+      - run: node --test ${{ matrix.filter }}='^(wait|send|foreman)' test/*.test.mjs
