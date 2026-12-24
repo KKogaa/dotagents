@@ -9,6 +9,7 @@ import {
 import {
   gitTry, PERSONAL_OWNER, isPersonalSlug, parseRepoSlug, makeGhHelper, inspectWorktree, checkResults, ghCall, resolvePrForWorker,
 } from "./git.mjs";
+import { recordFromReviews } from "./finding-kinds.mjs";
 
 const WORKER_CLI = path.join(ROOT, "bin", "lib", "worker-cli.mjs");
 const MERGE_CLI = path.join(ROOT, "bin", "fleet-merge");
@@ -175,6 +176,15 @@ function noteInLedger(m, line) {
   console.log(line);
 }
 
+/** Bookkeeping for a PR that already merged: it must never fail the merge. */
+function saveKinds(gh, m) {
+  try {
+    if (!recordFromReviews(gh, m.slug, m.pr, { cwd: m.repo })) console.log(`finding kinds of #${m.pr} not saved: GitHub could not be read`);
+  } catch (err) {
+    console.log(`finding kinds of #${m.pr} not saved: ${err.message}`);
+  }
+}
+
 /** `left` is the merged PR when its branch may still be on GitHub. */
 function finishMerged(gh, m, left) {
   const ghOpts = { cwd: m.repo };
@@ -187,6 +197,7 @@ function finishMerged(gh, m, left) {
     }
   }
   updateMerge(mergeKey(m.slug, m.pr), { status: "merged" });
+  saveKinds(gh, m);
   if (left && left.headRefOid !== m.head) {
     return noteInLedger(m, `PR #${m.pr} (${m.slug}) merged at ${left.headRefOid.slice(0, 7)}, but only ` +
       `${m.head.slice(0, 7)} was reviewed: check the later commits.`);

@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+// finding-kinds: count repeated review findings by kind, so they can become automatic checks.
+//
+//   finding-kinds repeated
+//       Per repo, the kinds found in 2+ different PRs with no check yet (1 PR for leaked
+//       personal data, money or lost work). The list of kinds and existing checks is
+//       .rulesync/skills/fleet/references/finding-kinds.md.
+//   finding-kinds record <owner/repo> <pr> [kind...]
+//       Save a PR's kinds (from its reviews when none are given). fleet-merge does this after
+//       a merge. Saving twice counts once.
+import path from "node:path";
+import { die, parseArgs, printHelp, setProgram } from "./lib/cli.mjs";
+import { ROOT } from "./lib/config.mjs";
+import { recordFromReviews, recordKinds, report } from "./lib/finding-kinds.mjs";
+import { makeGhHelper } from "./lib/git.mjs";
+
+setProgram("finding-kinds");
+const { pos, opts } = parseArgs(process.argv.slice(2));
+const [command, repo, number, ...kinds] = pos;
+
+function record() {
+  const pr = Number(number);
+  if (!repo || !Number.isInteger(pr)) die("record needs <owner/repo> <pr>");
+  const saved = kinds.length ? recordKinds(repo, pr, kinds) : recordFromReviews(makeGhHelper(), repo, pr);
+  if (!saved) die(`could not read the reviews of ${repo}#${pr}`);
+  console.log(`${repo}#${pr}: ${saved.length ? saved.join(", ") : "nothing new"}`);
+}
+
+if (command === "repeated" && !opts.help) report();
+else if (command === "record" && !opts.help) record();
+else printHelp(path.join(ROOT, "bin", "finding-kinds"));
