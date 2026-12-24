@@ -51,7 +51,7 @@ function headingCounts(headings, verdict) {
   return headings.length || verdict ? counts : null;
 }
 
-/** Signed, or shaped like the reviewer's report: it often forgets to sign, and the author can't tell. */
+/** Signed, or shaped like the reviewer's report. */
 function isReviewerReview(review) {
   const body = String(review.body || "");
   if (body.trimEnd().endsWith(SIGNATURE)) return true;
@@ -110,8 +110,8 @@ function parseReview(review) {
   }
   const verdict = lineVerdict(verdictLine(lines));
   const written = body.match(REVIEWED_RE)?.[1] ?? null;
-  // without the inline comments a count would be short, so it stays unknown
-  const findings = review.comments ? headingCounts(reviewHeadings(review), verdict) : null;
+  const inlineCommentsRead = Array.isArray(review.comments);
+  const findings = inlineCommentsRead ? headingCounts(reviewHeadings(review), verdict) : null;
   return { verdict, commit: oid ?? written, findings };
 }
 
