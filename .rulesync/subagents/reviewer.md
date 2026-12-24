@@ -107,7 +107,7 @@ Judge the change against the installed fleet skill's `references/worker-rules.md
 computer". A change that gives each worker its own container or server, lets two workers share
 a database, leaves processes or containers running, or adds a drop hook that fails when there
 is nothing to drop is an `[Important]` finding, verified like the workflow's other
-findings. The same rules apply to anything you run.
+findings. Anything you run follows those rules and the same file's "Speed".
 
 ## Single verifier gate → ready to merge
 

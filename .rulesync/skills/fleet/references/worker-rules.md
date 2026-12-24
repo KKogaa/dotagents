@@ -46,10 +46,29 @@ Use grep/glob to locate before reading; read only needed line ranges, never whol
 and never reread content already in context. Keep checks quiet, report only failures, and
 never paste long logs. Delegate broad exploration for a concise summary.
 
-While iterating, run only the affected tests (the project's `.claude/fleet.md` fast checks
-when present); before the push gate run the local checks ("Shared computer" below) once. Don't re-download tools with `npx -y`: use the
+Which checks to run and when: "Speed" below. Don't re-download tools with `npx -y`: use the
 installed or lockfile-pinned one, else install the pinned version once into the session
 scratchpad. Run doc checks only when docs changed.
+
+## Speed
+
+These rules hold for every project. They remove repeats, not checks: the reviewer gate and the
+required CI checks stay mandatory.
+
+1. While coding, run only the tests for the files you changed (the project's `.claude/fleet.md`
+   fast checks when present). After a failure, rerun only the failed test.
+2. Before pushing, run format, lint, type-check and the affected unit and integration tests.
+   When CI runs the full suite, never run it locally (build and smoke are CI's too). When no CI
+   does, run the full suite once, at the end, one worker at a time on the machine:
+   `mkdir -p ~/.local/state/dotagents && flock ~/.local/state/dotagents/full-suite.lock <command>`.
+3. Push and open the PR as soon as those pass (an attended push gate still asks first). Review
+   and CI run at the same time, never one after the other.
+4. Fix all review findings in one push. After a later change or a rebase, rerun only the affected
+   checks; a wording, naming or tidy-up edit needs only the affected tests.
+5. A suggestion that doesn't affect behaviour never causes another round.
+6. Targets: a small change merges within 10 minutes of starting, a normal one within 15; local
+   checks take under 2 minutes, CI under 5. When a target is missed, your final report names the
+   slowest step and its time.
 
 ## Shared computer
 
@@ -68,13 +87,9 @@ Many workers share this machine. These rules hold for every project.
     - 'dropdb --if-exists --force "app_$(printf %s "$WM_HANDLE" | tr -c a-zA-Z0-9 _)" || true'
     - "<cleanup-node-modules>"
   ```
-- **Local checks** are lint, format and type-check, unit tests, and only the integration tests
-  for what changed. The full suite, build and smoke run in CI. A repo with no CI runs the full
-  suite once before the push, one worker at a time on the machine:
-  `mkdir -p ~/.local/state/dotagents && flock ~/.local/state/dotagents/full-suite.lock <command>`.
-  Run them again only after a rebase or a later file change.
 - **Leave nothing behind.** Stop and remove whatever you start (dev servers, test runners,
-  containers, temp files) when you finish; cleanup is the backstop when a window closes.
+  containers, temp files; never the shared server) when you finish; cleanup is the backstop when a
+  window closes.
 - **A design always has an owner.** Whoever asked for it (an orchestrator, or the agent that
   called `designer`) owns the work until the code is merged.
 
