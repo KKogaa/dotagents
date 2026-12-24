@@ -25,7 +25,7 @@ Pair with `java-best-practices` for plain Java rules. Read `pom.xml` or `build.g
 | Mutiny discipline | Nothing executes until subscribed (returning a `Uni` from a resource subscribes it). Keep `Uni.createFrom().item(supplier)` suppliers non-blocking because they run on the subscribing thread. |
 | Reactive Messaging rules | Set `mp.messaging.<dir>.<channel>.connector` explicitly when >1 messaging connector is on the classpath. Add `@Blocking` or `@Transactional` to async consumers touching JDBC. Reusing the same channel name for `@Outgoing` and `@Incoming` stays in-memory and skips the broker. Always configure a dead-letter/failure strategy in production. |
 | Security & secrets | Use `quarkus-oidc` and `@RolesAllowed` on endpoints, enforce per-record authorization in services, and never commit secrets in `application.properties`. |
-| Real verification | Write `@QuarkusTest` integration tests with Dev Services (`@TestTransaction` for rollback, `Awaitility`/`InMemoryConnector` for messaging) and verify with `./mvnw verify`. |
+| Unit tests | Plain JUnit unit tests with fakes behind the ports; `@QuarkusTest` integration tests only when the human asks. Verify with `./mvnw test`. |
 
 Examples: `references/patterns.md`.
 <!-- Distilled from github/awesome-copilot (skills/quarkus-application-development, MIT). See THIRD_PARTY_LICENSES.md. -->

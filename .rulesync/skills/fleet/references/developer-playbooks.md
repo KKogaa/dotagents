@@ -98,7 +98,6 @@ these domain guardrails whenever applicable:
   layouts.
 
 **Tests:**
-- Unit tests for domain logic; API/integration tests for success, validation errors,
-  auth failures, and not-found; component tests for visible user behavior (including
-  error and empty states). Never call real external services in unit/integration
-  tests.
+- Unit tests only (`worker-rules.md`, "Unit tests only"): domain logic; handlers as
+  functions for success, validation errors, auth failures and not-found; component tests
+  for visible user behavior (including error and empty states).

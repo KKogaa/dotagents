@@ -57,18 +57,27 @@ required CI checks stay mandatory.
 
 1. While coding, run only the tests for the files you changed (the project's `.claude/fleet.md`
    fast checks when present). After a failure, rerun only the failed test.
-2. Before pushing, run format, lint, type-check and the affected unit and integration tests.
+2. Before pushing, run format, lint, type-check and the affected tests.
    When CI runs the full suite, never run it locally (build and smoke are CI's too). When no CI
-   does, run the full suite once, at the end, one worker at a time on the machine:
+   does, run the full suite once, at the end and before the push, one worker at a time on the machine:
    `mkdir -p ~/.local/state/dotagents && flock ~/.local/state/dotagents/full-suite.lock <command>`.
 3. Push and open the PR as soon as those pass (an attended push gate still asks first). Review
    and CI run at the same time, never one after the other.
 4. Fix all review findings in one push. After a later change or a rebase, rerun only the affected
-   checks; a wording, naming or tidy-up edit needs only the affected tests.
+   checks; a wording, naming or tidy-up edit needs no new full run, only the affected tests,
+   plus lint and type-check when code changed.
 5. A suggestion that doesn't affect behaviour never causes another round.
 6. Targets: a small change merges within 10 minutes of starting, a normal one within 15; local
    checks take under 2 minutes, CI under 5. When a target is missed, your final report names the
    slowest step and its time.
+7. Match the effort to the change: the reviewer reads a small change once, a re-review covers
+   only the new commits, and a docs-only change runs only docs checks.
+
+## Unit tests only
+
+Projects have unit tests only. Don't write integration tests: test logic through functions, with
+fakes for the database, terminal and network. Reviewers don't ask for them. The only exception
+is when the human asks for one in that project. Existing tests are not deleted for this.
 
 ## Shared computer
 
