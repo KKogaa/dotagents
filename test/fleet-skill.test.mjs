@@ -1,6 +1,7 @@
 // Guards for .rulesync/skills/fleet/SKILL.md: it must fit agy's skill load limit, and its
 // "Choosing the model" table must list fleet-models.json's candidates in order.
 //   node --test test/fleet-skill.test.mjs
+import "./isolate.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

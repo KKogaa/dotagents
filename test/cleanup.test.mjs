@@ -1,0 +1,131 @@
+// Cleanup never removes a worktree or branch holding uncommitted or unmerged work.
+import { fake, folder } from "./fakes.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { cleanup, waitFor } from "../bin/lib/runtime.mjs";
+import { readState, writeState } from "../bin/lib/state.mjs";
+
+const HEAD = "a".repeat(40);
+
+function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr = null, ghFails = false, onRemote = false,
+  screen = "", agents = true, patchFails = false, fresh = false } = {}) {
+  const repo = folder(t, "repo-");
+  const worktree = folder(t);
+  const f = fake(t, (name, args) => {
+    const line = args.join(" ");
+    if (name === "workmux" && args[0] === "status") {
+      return JSON.stringify({ agents: agents ? [{ worktree: "w", project: "proj", status: "done", pane_id: "%1",
+        workdir: worktree, updated_ts: fresh ? Math.ceil(f.now() / 1000) + 1 : 1 }] : [] });
+    }
+    if (name === "workmux" && args[0] === "capture") return screen;
+    if (name === "sh") return "state";
+    if (name === "workmux" && args[0] === "list") {
+      return "[]";
+    }
+    if (name === "git") {
+      if (line.includes("get-url")) return "https://github.com/KKogaa/proj.git";
+      if (line.includes("--show-toplevel")) return args.includes(process.cwd()) ? worktree : repo;
+      if (line.includes("read-tree")) return patchFails ? { status: 128 } : "";
+      if (line.includes("--abbrev-ref")) return "feat";
+      if (line.endsWith("rev-parse HEAD")) return HEAD;
+      if (line.includes(" status --porcelain")) return gitStatusFails ? { status: 128 } : status;
+      if (line.includes("rev-list --count")) return String(ahead);
+      if (line.includes("rev-list")) return Array.from({ length: ahead }, (_, i) => `c${i}`).join("\n");
+      if (line.includes("for-each-ref")) return "refs/remotes/origin/main";
+      if (line.includes(" cherry ")) return onRemote ? "- c0" : "+ c0";
+      if (line.includes(" diff ")) return line.includes("merge-base") ? "" : "changed.js";
+      if (line.includes(" show ")) return { status: 1 };
+    }
+    if (name === "gh") {
+      if (args[0] === "auth") return "token";
+      if (ghFails) return { status: 1 };
+      if (args[1] === "view") return JSON.stringify(pr);
+      if (args[1] === "list") return JSON.stringify(pr ? [pr] : []);
+    }
+  });
+  writeState({ workers: { "proj:w": { name: "w", project: "proj", repo, path: worktree, branch: "feat", base: "origin/main",
+    harness: "claude-code", role: "implement" } } });
+  const run = () => {
+    f.exit(() => cleanup({ kill: true, idle: "0s", json: true }));
+    return JSON.parse(f.output.find((o) => o.startsWith("{")));
+  };
+  return { ...f, run, worktree, removals: () => f.ran(/^workmux remove/) };
+}
+
+const merged = { number: 7, state: "MERGED", headRefOid: HEAD, headRefName: "feat", statusCheckRollup: [] };
+
+test("a finished worker with a merged PR and a clean tree is removed, keeping its branch", (t) => {
+  const w = finishedWorker(t, { ahead: 1, pr: merged });
+  assert.deepEqual(w.run().killed, ["proj:w"], w.text());
+  assert.equal(w.removals().length, 1);
+  assert.match(w.removals()[0].line, /--keep-branch/);
+  assert.deepEqual(readState().workers, {});
+  assert.deepEqual(w.ran(/branch -[dD]|push .*--delete/), []);
+});
+
+for (const [what, options, reason] of [
+  ["uncommitted changes", { status: " M src/a.js\0", pr: merged }, /uncommitted|dirty/],
+  ["an untracked file", { status: "?? notes.txt\0", pr: merged }, /uncommitted|dirty/],
+  ["a git status that fails", { gitStatusFails: true, pr: merged }, /uncommitted|dirty/],
+  ["unpushed commits and no PR", { ahead: 1 }, /unpushed/],
+  ["commits after the merged head", { ahead: 1, pr: { ...merged, headRefOid: "b".repeat(40) } }, /does not match merged PR/],
+  ["a PR lookup that fails", { ahead: 1, ghFails: true }, /unpushed/],
+]) {
+  test(`cleanup keeps a worker with ${what}`, (t) => {
+    const w = finishedWorker(t, options);
+    const summary = w.run();
+    assert.deepEqual(summary.killed, []);
+    assert.match(summary.skipped[0]?.reasons.join("; ") ?? "", reason, w.text());
+    assert.deepEqual(w.removals(), []);
+    assert.ok(readState().workers["proj:w"]);
+  });
+}
+
+const open = { ...merged, state: "OPEN" };
+const self = (w) => w.exit(() => cleanup({ self: true, json: true }));
+const scheduled = (w) => w.ran(/^tmux run-shell/);
+
+test("--self schedules removal only while the worktree is as it was checked", (t) => {
+  const w = finishedWorker(t, { ahead: 1, pr: merged });
+  assert.equal(self(w), 0, w.text());
+  const script = scheduled(w)[0].args.at(-1);
+  assert.match(script, /= state \] \|\| \{ echo "kept: the worktree changed after cleanup --self"/);
+});
+
+for (const [what, options] of [
+  ["an open PR", { ahead: 1, pr: open, onRemote: true }],
+  ["uncommitted changes", { status: " M src/a.js\0", pr: merged }],
+  ["unpushed commits", { ahead: 1 }],
+]) {
+  test(`--self keeps a worker with ${what}`, (t) => {
+    const w = finishedWorker(t, options);
+    assert.equal(self(w), 1, w.text());
+    assert.deepEqual(scheduled(w), []);
+    assert.deepEqual(w.removals(), []);
+  });
+}
+
+test("a worker whose uncommitted changes cannot be saved as a patch is kept, even with --kill-dirty", (t) => {
+  const w = finishedWorker(t, { status: " M src/a.js\0", pr: merged, patchFails: true });
+  w.exit(() => cleanup({ kill: true, "kill-dirty": true, idle: "0s", json: true }));
+  assert.match(w.text(), /failed to save a patch/);
+  assert.deepEqual(w.removals(), []);
+});
+
+const wait = (w, opts = {}) => w.exit(() => waitFor("w", { json: true, interval: "5s", timeout: "1m", ...opts }));
+
+for (const [what, screen] of [["a final report", "● Final report: all done"], ["a merged PR only", "All set."]]) {
+  test(`wait keeps a finished worker with ${what} and uncommitted changes`, (t) => {
+    const w = finishedWorker(t, { status: " M src/a.js\0", pr: merged, screen, fresh: true });
+    assert.equal(wait(w), 0, w.text());
+    assert.match(w.text(), /kept the worker: .*uncommitted/);
+    assert.deepEqual(w.removals(), []);
+  });
+}
+
+test("wait keeps a never-started worker that has commits", (t) => {
+  const w = finishedWorker(t, { agents: false, ahead: 1, onRemote: true });
+  assert.equal(wait(w, { "first-turn": true }), 6, w.text());
+  assert.match(w.text(), /it has commits or a PR/);
+  assert.deepEqual(w.removals(), []);
+});

@@ -1,8 +1,8 @@
+import "./isolate.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,8 +27,8 @@ const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 const violations = (file, text) => POLICY_TEXT.filter((re) => re.test(flatten(text).replaceAll(WITH_FALLBACK.includes(file) ? FALLBACK : "", "")))
   .map((re) => `${file}: ${re}`);
 
-const instructionFiles = execFileSync("git", ["ls-files", "-co", "--exclude-standard", ".rulesync"], { cwd: ROOT, encoding: "utf8" })
-  .split("\n")
+const instructionFiles = fs.readdirSync(path.join(ROOT, ".rulesync"), { recursive: true })
+  .map((f) => path.posix.join(".rulesync", f))
   .filter((f) => f.endsWith(".md") && !f.startsWith(`${FLEET}/profiles/`) && !f.includes("/.curated/"));
 
 test("merge policy text appears only in the profiles", () => {
