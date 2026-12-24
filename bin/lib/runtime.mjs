@@ -11,6 +11,7 @@ import { createPacer, lastSeqs, openWaiter } from "./events.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
 import { MAX_ROW_BYTES, countFailedReviews, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
+import { withInlineComments } from "./finding-kinds.mjs";
 import { reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
@@ -157,7 +158,7 @@ function liveReviews(repo, issue) {
   const gh = { json: (args, forSlug) => helper.json(args, forSlug, { timeout: CONFIG.routing.lookup_timeout_ms }) };
   const runs = Object.values(readWorkers()).filter((w) => w.runId && !isEscalationExempt(w.model)
     && branchHasIssue(w.branch, issue) && mainRoot(w.repo) === root);
-  return runs.flatMap((w) => reviewRounds(resolvePrForWorker(gh, slug, w, null)).map((round) => ({ run_id: w.runId, ...round })));
+  return runs.flatMap((w) => reviewRounds(withInlineComments(gh, resolvePrForWorker(gh, slug, w, null))).map((round) => ({ run_id: w.runId, ...round })));
 }
 
 export function implementationRole({ repo, issue, labels }) {
@@ -1542,7 +1543,7 @@ function recordOutcome(w, {
     ended_at: endTs,
     ...(missing.length ? { missing } : {}),
   });
-  for (const round of reviewRounds(pr)) tryAppendFact("review", w.runId, round);
+  for (const round of reviewRounds(withInlineComments(makeGhHelper(), pr))) tryAppendFact("review", w.runId, round);
   return true;
 }
 

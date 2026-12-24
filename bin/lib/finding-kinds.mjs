@@ -41,10 +41,17 @@ function readReviews(gh, repo, pr, opts = {}) {
   if (!comments) return null;
   const findings = comments.filter((c) => !c.in_reply_to_id);
   return {
-    reviews: reviews.map(({ id, body, submitted_at: submittedAt }) => ({
-      body, submittedAt, comments: findings.filter((c) => c.pull_request_review_id === id),
+    reviews: reviews.map(({ id, body, state, commit_id: oid, submitted_at: submittedAt }) => ({
+      body, state, commit: { oid }, submittedAt, comments: findings.filter((c) => c.pull_request_review_id === id),
     })),
   };
+}
+
+/** A `gh pr view` result with each review's inline comments; unchanged when they could not be read. */
+export function withInlineComments(gh, pr) {
+  const repo = pr?.url?.match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1];
+  const view = repo && pr.reviews?.length ? readReviews(gh, repo, pr.number) : null;
+  return view ? { ...pr, ...view } : pr;
 }
 
 /** What the latest published review asks of the developer: kinds that came back, and three reviews not passed. */

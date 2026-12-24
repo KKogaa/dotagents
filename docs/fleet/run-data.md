@@ -62,7 +62,7 @@ This applies to `run-events.jsonl` and `run-facts.jsonl`.
 | Type | Latest row wins per |
 |---|---|
 | `status`, `intervention` | never replaced; every row counts |
-| `review` | `run_id`, `round` |
+| `review` | `run_id`, `round` (null `findings` keeps the earlier counts of the same `commit`) |
 | `proposal` | `run_id`, `pr` |
 | all others | `run_id` |
 
@@ -311,12 +311,16 @@ One row per review round on the run's PR, written with every outcome row (and by
 `runs backfill`) from the PR's reviews in submission order. Pending reviews and
 empty-bodied comment reviews (thread replies) are not rounds.
 
-A review ending in the dotagents reviewer's signature is read from its hidden
-`<!-- dotagents-review ... -->` line (format in the fleet skill's
-`references/review-workflow.md`). Without that line, `verdict` comes from the line
-under `## Verdict` and the counts from the `### [Severity]` headings outside code
-fences and `## Previous findings`; with neither, both are null. Any other review
-has a null `verdict` and `findings`. No finding text is stored.
+A reviewer review ends in the dotagents reviewer's signature, or has a known
+verdict and `Reviewed commit:` on the line under `## Verdict` or on a
+`**Verdict:**` line. It is read from its hidden `<!-- dotagents-review ... -->`
+line (format in the fleet skill's `references/review-workflow.md`). Without that
+line, `verdict` comes from the verdict line and the counts from the
+`### [Severity]` or `**[Severity]` headings of its body and inline comments, outside
+code fences and `## Previous findings`, a finding listed in both counting once.
+`findings` is null when the inline comments could not be read, or with neither
+headings nor a verdict. Any other review has a null `verdict` and `findings`. No
+finding text is stored.
 
 `fleet-route runs` shows the rounds and the known blockers per run (`-` when
 unknown); a `reviewer` run is credited with none. `runs --by` shows their means over the runs that have them.
