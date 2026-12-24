@@ -2,6 +2,7 @@
 // (and `gh`, `toktop`) on PATH and a throwaway HOME and XDG_STATE_HOME, so no real worker,
 // tmux window or state is touched.
 //   node --test test/fleet-route.test.mjs
+import "./isolate.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -237,6 +238,8 @@ function setup(fx = {}, { copilotUsers = [], gh = null, toktop = null, workers =
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, ".copilot"), { recursive: true });
   fs.writeFileSync(path.join(bin, "workmux"), FAKE_WORKMUX, { mode: 0o755 });
+  // the fakes start with `env node`, and PATH below has no Node where it is installed outside /usr/bin
+  fs.symlinkSync(process.execPath, path.join(bin, "node"));
   for (const cli of ["claude", "agy", "copilot-fleet", "opencode"]) fs.writeFileSync(path.join(bin, cli), FAKE_CLI, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "gh"), gh ? FAKE_GH : "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "tmux"), FAKE_TMUX, { mode: 0o755 });

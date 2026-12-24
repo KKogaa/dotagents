@@ -1,6 +1,7 @@
 // Regression tests for bin/board (focusing on `board stale`). Runs the real script
 // against fake `gh` and `workmux` binaries on PATH in a throwaway directory.
 //   node --test test/board.test.mjs
+import "./isolate.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

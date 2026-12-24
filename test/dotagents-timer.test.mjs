@@ -1,6 +1,7 @@
 // Unit tests for the worker cleanup systemd user timer in bin/dotagents doctor.
 // Uses a fake `workmux` and fake `systemctl` on PATH with throwaway HOME/XDG dirs.
 //   node --test test/dotagents-timer.test.mjs
+import "./isolate.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

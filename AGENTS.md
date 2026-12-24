@@ -51,6 +51,9 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
    For skills, a local skill wins over an external one with the same name.
 8. Commit `rulesync.jsonc`, `rulesync.lock` and `external-agents.json` together
    with whatever you add, using Conventional Commits (`feat: add api-designer agent`).
+9. **CI runs the full test suite** (`.github/workflows/ci.yml`, on every PR and push
+   to `main`): never run it here. Before pushing, run only the test files affected by
+   your change (`node --test test/<name>.test.mjs`).
 
 ## Layout
 
@@ -71,5 +74,5 @@ on failure, and runs `rulesync generate` for you unless you pass `--no-generate`
 | `bin/fleet-route` | picks harness and model per role from `fleet-models.json`; quota left from `toktop quota --json`, quota marks from workers' output and agy logs; read-only `permissions` and `runs` (joins the three run-data files, `--chains`, `--run`, `--since`/`--until`, `--json`); `foreman-cycle` is foreman's policy command (next approved board story, else a `ci:<workflow>` or `alert:<n>` fix (`foreman.sources`), within its quota slice, and in-flight outcomes, JSON on stdin and stdout); still forwards the moved worker and merge commands ([old to new names](docs/fleet/runtime-split.md)) |
 | `bin/fleet-worker` | runs fleet workers in workmux: `spawn`, bounded `wait`/`send` (a "done" checked against its output for a pending question or subagent), `approve`/`deny` for a Claude Code permission dialog (classifier in `bin/lib/claude-dialog.mjs`), `handoff` to another harness, `cleanup` (stops processes left running in a removed worktree; `--self` is a finished worker's last step; `wait` removes merged and never-started ones; every 10 minutes via `dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; disable with `systemctl --user disable --now dotagents-cleanup.timer`); `autonomy` (codemaxxing or attended from the caller's tmux window; codemaxxing workers get `Autonomy: codemaxxing` and no human gates) |
 | `bin/fleet-merge` | squash-merges a reviewed KKogaa PR once the PR's own CI (`statusCheckRollup`) is green: auto-merge or a detached watcher; gives up early when no checks run after `merge.grace_seconds` or Actions is disabled; nobody waits; reaches workers only through `fleet-worker` |
-| `test/` | `node --test test/*.test.mjs` (fake `workmux`/`gh`, throwaway HOME and state; touches nothing real) |
+| `test/` | unit tests with fake `workmux`/`gh` and a throwaway HOME and config dir (`test/isolate.mjs`, imported first); CI runs them all (rule 9) |
 | `setup.sh` | bootstrap: gets Node via nvm, then runs `bin/dotagents setup` |
