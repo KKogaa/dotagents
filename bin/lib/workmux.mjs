@@ -165,7 +165,7 @@ function windowCodemaxxing(pane) {
   return r.status === 0 && r.stdout.trim() === "1";
 }
 
-/** The line `workmux codemaxxing status` prints for the folder; it exits non-zero outside a repo, with the global line already printed. */
+/** Outside a repo `workmux codemaxxing status` prints the global line and then exits non-zero, so ignore its exit code. */
 function folderCodemaxxing(dir) {
   const { out } = run(["codemaxxing", "status"], { cwd: dir, timeoutMs: 5000 });
   const on = /Codemaxxing is ON (globally|for this project)/.exec(out);
@@ -173,10 +173,7 @@ function folderCodemaxxing(dir) {
   return on[1] === "globally" ? "global" : "project";
 }
 
-/**
- * { autonomy, source } for the caller's pane and a folder. Codemaxxing is on when workmux has it on for the
- * window, the project or every project. There is no per-window off: turning a window off only unsets its option.
- */
+/** workmux has no per-window off: turning a window off only unsets its option. */
 export function autonomy(pane, dir = process.cwd()) {
   const source = windowCodemaxxing(pane) ? "window" : folderCodemaxxing(dir);
   return source ? { autonomy: "codemaxxing", source } : { autonomy: "attended", source: null };
