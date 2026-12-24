@@ -33,8 +33,18 @@ export function recordKinds(repo, pr, kinds) {
   return fresh;
 }
 
+/** The PR's reviews, each with its inline comments (not replies); null when either list could not be read. */
 function readReviews(gh, repo, pr, opts = {}) {
-  return gh.json(["pr", "view", String(pr), "-R", repo, "--json", "reviews"], repo, { ...opts, timeout: GH_TIMEOUT_MS });
+  const list = (what) => gh.json(["api", "--paginate", "--slurp", `repos/${repo}/pulls/${pr}/${what}?per_page=100`], repo, { ...opts, timeout: GH_TIMEOUT_MS })?.flat();
+  const reviews = list("reviews");
+  const comments = reviews && list("comments");
+  if (!comments) return null;
+  const findings = comments.filter((c) => !c.in_reply_to_id);
+  return {
+    reviews: reviews.map(({ id, body, submitted_at: submittedAt }) => ({
+      body, submittedAt, comments: findings.filter((c) => c.pull_request_review_id === id),
+    })),
+  };
 }
 
 /** What the latest published review asks of the developer: kinds that came back, and three reviews not passed. */
