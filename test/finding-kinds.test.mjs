@@ -47,6 +47,12 @@ test("bold severity headings count like ### ones, a list item does not", () => {
   assert.deepEqual(reviewRounds(pr)[0].findings, { blocker: 0, important: 1, suggestion: 0 });
 });
 
+test("a finding listed in the body and inline counts once, a second title counts again", () => {
+  const pr = { reviews: [{ ...unsigned("## Verdict", `Ready to merge · ${reviewed}`, "### [Important] A — `a:1` · kind: `x`"),
+    comments: [{ body: "**[Important] A**" }, { body: "### [Important] B — `b:2`" }] }] };
+  assert.equal(reviewRounds(pr)[0].findings.important, 2);
+});
+
 test("counts stay unknown until the inline comments are read", () => {
   const view = { number: 1, url: "https://github.com/o/r/pull/1",
     reviews: [{ state: "COMMENTED", body: `## Verdict\nReady to merge · ${reviewed}` }] };

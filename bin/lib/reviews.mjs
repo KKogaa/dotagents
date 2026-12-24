@@ -59,9 +59,15 @@ function isReviewerReview(review) {
   return Boolean(lineVerdict(line)) && REVIEWED_RE.test(line);
 }
 
-/** The finding headings of one review: those in its body and in its inline comments. */
+/** A finding's severity and title, the same in its body heading and its inline comment. */
+const headingKey = (line) => line.replace(/^(?:###\s*|\*\*)/, "").split(/ — | · kind:|\*\*\s*$/)[0].trim();
+
+/** The finding headings of one review, from its body and inline comments, once when listed in both. */
 function reviewHeadings(review) {
-  return [review, ...(review.comments || [])].flatMap(({ body }) => findingHeadings(unfencedLines(String(body || ""))));
+  const headingsOf = ({ body }) => findingHeadings(unfencedLines(String(body || "")));
+  const own = headingsOf(review);
+  const listed = new Set(own.map(headingKey));
+  return [...own, ...(review.comments || []).flatMap(headingsOf).filter((line) => !listed.has(headingKey(line)))];
 }
 
 /** The kinds labelled on the findings of a PR's reviewer reviews, each once. */
