@@ -25,7 +25,7 @@ function fleetWorkerJson(args, opts = {}) {
 }
 
 const listWorkers = (sel, opts) => fleetWorkerJson(["list", ...(sel ? [sel] : [])], opts);
-const callerAutonomy = () => fleetWorkerJson(["autonomy"]).autonomy;
+const callerAutonomy = (repo) => fleetWorkerJson(["autonomy"], { cwd: repo }).autonomy;
 
 const MERGE = { grace_seconds: 90, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, max_fix_attempts: 2, ...(CONFIG.merge || {}) };
 
@@ -100,7 +100,7 @@ export function merge(sel, opts) {
   if (pr.state === "MERGED") return console.log(`${key}: already merged`);
   if (pr.state !== "OPEN") die(`${key} is ${pr.state.toLowerCase()}`);
   if (pr.isDraft) die(`${key} is a draft`);
-  if (pr.mergeable === "CONFLICTING") die(`${key} has conflicts with ${pr.baseRefName}: rebase it first`);
+  if (pr.mergeable === "CONFLICTING") die(`${key} has conflicts with ${pr.baseRefName}: merge ${pr.baseRefName} into it first`);
   const prior = readState().merges?.[key];
   if (prior?.status === "armed" && prior.head === pr.headRefOid && watcherAlive(prior)) {
     return console.log(`${key}: already armed (${prior.mode}), log ${prior.log}`);
@@ -125,7 +125,7 @@ export function merge(sel, opts) {
   fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
   const log = path.join(handoffDir, `merge-${slug.replace("/", "-")}-${number}.log`);
   const token = `${Date.now()}-${process.pid}`;
-  const autonomy = worker?.autonomy === "codemaxxing" || callerAutonomy() === "codemaxxing" ? "codemaxxing" : "attended";
+  const autonomy = worker?.autonomy === "codemaxxing" || callerAutonomy(repo) === "codemaxxing" ? "codemaxxing" : "attended";
   updateMerge(key, { slug, pr: number, head: pr.headRefOid, repo, worker: worker ? targetOf(worker) : null, autonomy,
     mode, token, log, pid: null, status: "armed", note: null, armedAt: new Date().toISOString() });
   const how = mode === "auto" ? "auto-merge armed" : "watcher armed";

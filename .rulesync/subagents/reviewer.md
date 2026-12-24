@@ -49,6 +49,12 @@ no blocking option): after invoking it, make no other tool calls, end your reply
 result, without polling. In Claude Code and other harnesses: run it in the foreground,
 wait for the result in the same turn, and never end the turn with one pending.
 
+## Autonomy: codemaxxing
+
+When the prompt or task has `Autonomy: codemaxxing`, never ask the human anything: the caller's
+publish instruction is the confirmation, an unknown profile is treated as non-personal, and an open
+question goes in the review with your recommended answer for the developer to take.
+
 ## Screenshot check (interface PRs)
 
 When the PR is labelled `ui` or changes what a person sees in a web or mobile app, open

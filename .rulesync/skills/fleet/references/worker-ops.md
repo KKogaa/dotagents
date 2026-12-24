@@ -207,7 +207,7 @@ safely independent:
    - Owned boundaries: <folders/modules/files this worker owns; sibling workers' areas not to edit>
    - Shared contract: <topic/queue/endpoint/schema/interface, payload fields, error/idempotency rules>
    - Board & branch: claim #<issue> before editing (`board claim <issue>`); one story per PR on its own branch
-   - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (rebase downstream PRs on base after upstream merges)
+   - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (after upstream merges, merge the base into downstream branches)
    - Verification & review gate: every PR passes local checks, e2e (when configured), push gate, and the `reviewer` gate before Done
    ```
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
@@ -267,7 +267,8 @@ Copilot ones included: tell the human where, and don't ask its question or offer
 
 `fleet-worker autonomy [--json]` prints `codemaxxing` when your own pane's window has the
 workmux orchestrator option (`workmux orchestrator --codemaxxing`, or Tab in the dashboard
-picker), else `attended`. Run it at start and before any gate; attended changes nothing.
+picker), or `workmux codemaxxing status` says it is on for the project or globally, else
+`attended`; `--json` names the `source`. A window can't be turned off while the project is on. Run it at start and before any gate; attended changes nothing.
 Under codemaxxing:
 
 - The human's goal approval covers the whole run: start the next waves without asking.
@@ -283,6 +284,9 @@ Under codemaxxing:
   (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is
   gone, `fleet-merge` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
   `fixAttempts` in the merge entry), and notes it in the ledger.
+- No agent ends its turn with a question to the human. A denied or refused step is skipped,
+  logged and named in the final report, never worked around; a finished PR doesn't wait for an
+  optional step. A story that truly can't continue is parked and the next one starts.
 - After 2 failed attempts at the same fix, log the unresolved issue to the ledger and continue
   or finish with status clearly reported rather than stopping for the human.
 - Log every decision you took for the human in the ledger, and give one final report.

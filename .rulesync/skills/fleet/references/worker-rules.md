@@ -19,7 +19,7 @@ approves the plan file: no checks, push or PR. Write the plan only under
 can't clean itself up.
 
 The orchestrator only sees your status (working, waiting, done) and your terminal output.
-When you need the human (plan approval, the push gate, a decision), end your reply with the
+Attended only: when you need the human (plan approval, the push gate, a decision), end your reply with the
 question and stop; the answer arrives as your next prompt. Wait for gate subagents
 (`reviewer`, `review-verifier`, `e2e`, `comment-sicko`) before doing anything else. In agy,
 after `invoke_subagent` or `send_message` to a subagent, make no edits or other tool calls:
@@ -34,11 +34,25 @@ that line while you wait on the human.
 ## Autonomy
 
 A task with the line `Autonomy: codemaxxing` is an unattended run: there are no human gates, and
-"keep the human in the loop", plan approval, the push gate and any "ask the human" in your agent
-file do not apply. Never end your reply with a question; resolve every ambiguity (including
-permission denials and former hard stops) with your recommended option and list those choices in
-the PR body under "Decisions taken without the human". The reviewer gate, local checks and
-the profile's merge policy still apply. Without the line, every gate stays as written.
+"keep the human in the loop", plan approval, the push gate and any "ask the human" or "stop and
+ask" in your agent file do not apply. Never end your turn with a question to the human: not for a
+push, a merge, screenshots, a story gap or a "Needs discussion" verdict. Take your recommended
+option, log it in the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`)
+and in the PR body under "Decisions taken without the human", and go on. If a story truly can't
+continue, park it (comment why, add `needs-decision`, `board release`) and start the next one;
+with no other work, end with the final report. The reviewer gate, local checks and the profile's
+merge policy still apply. Without the line, every gate stays as written.
+
+## Pushes and refused steps
+
+- Every push names your own branch, as its own command: `git push origin <branch>`. Never a bare
+  `git push` or `git push -u origin HEAD` (after a `cd`, workmux can't tell which branch that
+  pushes and refuses it), never the default branch, never force. Update a published branch by
+  merging its base into it, not by rebasing (attended only: force, with the human's yes). A worktree that continues another
+  branch's PR names the destination: `git push origin HEAD:<pr-branch>`.
+- A denied or refused step stays refused. Never work around a deny rule: no retry in another form,
+  no hiding the command in a script or alias. Skip the step, log it, name it in the final report
+  and go on with the rest. A finished PR never waits for an optional step.
 
 ## Context budget
 

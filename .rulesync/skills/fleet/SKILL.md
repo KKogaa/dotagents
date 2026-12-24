@@ -145,7 +145,8 @@ parallel waves, the orchestrator ledger and permission dialogs. The credential a
 denied-call rules are in "Rules for every session and handoff" below.
 
 - **Autonomy:** run `fleet-worker autonomy` at start and before every gate. `codemaxxing` is
-  unattended (every gate, dialog, and question is auto-answered and logged); `attended` keeps every gate.
+  unattended (every gate, dialog, and question is auto-answered and logged, and no agent ends a turn
+  with a question to the human); `attended` keeps every gate.
 - **Merging:** the profile's "Merge policy" section says who merges and how; how the watcher
   behaves is in `references/merge.md`.
 - **Reviews:** `developer` runs the `reviewer` gate itself; spawn a reviewer worker only for
@@ -163,9 +164,9 @@ denied-call rules are in "Rules for every session and handoff" below.
   command arguments. Inspect config by key names, counts or `jq 'keys'`;
   `GH_TOKEN=$(gh auth token -u <login>) <cmd>` is fine because the value only reaches the
   child's environment. Don't revoke, rotate or edit tokens; tell the human what needs rotating.
-- **Denied calls:** in attended runs, a denied tool call stays denied: ask the human; never
-  retry it another way or loosen a permission to get around it. Under codemaxxing, a denied
-  permission is auto-resolved/proceeded and logged to the ledger.
+- **Denied calls:** a denied tool call stays denied: never retry it another way, hide it in a
+  script or loosen a permission to get around it. Attended: ask the human. Under codemaxxing:
+  skip the step, log it in the ledger, name it in the final report and go on.
 
 ## Choosing the model
 

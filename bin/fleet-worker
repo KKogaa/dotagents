@@ -60,7 +60,10 @@
 //   fleet-worker autonomy [--json]
 //       Prints "codemaxxing" when the caller's own pane's window has the workmux orchestrator's
 //       codemaxxing option (tmux @workmux_orchestrator_codemaxxing = 1; other windows are not
-//       consulted), else "attended". Exit 0. spawn and handoff then record autonomy
+//       consulted) or `workmux codemaxxing status` says it is on for this project or globally
+//       (spawn asks in --repo), else "attended". --json adds "source": "window", "project",
+//       "global" or null. A window can't be set off while the project is on: workmux only
+//       unsets the window option. Exit 0. spawn and handoff then record autonomy
 //       "codemaxxing" on the worker, pass --codemaxxing to `workmux add` and add the line
 //       "Autonomy: codemaxxing" to its task; --codemaxxing on either forces it.
 //   fleet-worker handoff <worker> [--agent developer] [--from-model <model>] [--why quota|stuck|wrong-model|other] [--spawn] [--codemaxxing] [--json]

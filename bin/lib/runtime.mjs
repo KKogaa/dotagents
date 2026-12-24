@@ -198,9 +198,11 @@ function trustProject(harness, repo) {
   writeSettings(file, { ...settings, projects: { ...settings.projects, [root]: { ...project, hasTrustDialogAccepted: true } } });
 }
 
+const callerAutonomy = (dir) => workmux.autonomy(process.env.TMUX_PANE, dir);
+
 export function autonomyCmd(opts) {
-  const autonomy = workmux.orchestratorAutonomy(process.env.TMUX_PANE);
-  console.log(opts.json ? JSON.stringify({ autonomy }) : autonomy);
+  const found = callerAutonomy();
+  console.log(opts.json ? JSON.stringify(found) : found.autonomy);
 }
 
 export const AUTONOMY_LINE = "Autonomy: codemaxxing";
@@ -372,7 +374,7 @@ export function spawnCmd(requested, branch, opts) {
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
-      autonomy: opts.codemaxxing || workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing" ? "codemaxxing" : undefined });
+      autonomy: opts.codemaxxing || callerAutonomy(opts.repo).autonomy === "codemaxxing" ? "codemaxxing" : undefined });
   } catch (e) {
     if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
@@ -394,7 +396,7 @@ export function spawnCmd(requested, branch, opts) {
 const handoffHint = (w) => `hand off with \`fleet-worker handoff ${targetOf(w)}\``;
 
 const isCodemaxxing = (w) =>
-  workmux.orchestratorAutonomy(process.env.TMUX_PANE) === "codemaxxing" || w?.autonomy === "codemaxxing";
+  w?.autonomy === "codemaxxing" || callerAutonomy(w?.repo).autonomy === "codemaxxing";
 
 /** Under codemaxxing the runtime auto-answers worker gates instead of relaying them. */
 function codemaxxingHint(w) {
@@ -1079,7 +1081,7 @@ function planHandoff(sel, opts) {
   const whyCode = opts.why ?? (hasQuotaMark(w.harness, opts["from-model"] || w.model) ? "quota" : "unspecified");
   const requested = opts.agent || (w.role === "hard" ? w.role : w.agent) || "developer";
   const target = targetByDifficulty(requested, { branch: w.branch, repo: w.repo, pr: w.pr });
-  const autonomy = opts.codemaxxing || w.autonomy === "codemaxxing" ? "codemaxxing" : null;
+  const autonomy = opts.codemaxxing || isCodemaxxing(w) ? "codemaxxing" : null;
   const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
   const { role, choice } = chooseOrThrow(target, skip);
 
@@ -1110,7 +1112,7 @@ function planHandoff(sel, opts) {
     `- Its pull request, if it opened one, is on \`${w.branch}\` (\`gh pr list --head ${w.branch}\`): push to it with \`git push origin HEAD:${w.branch}\` once the push gate allows it.`,
     `- Don't edit the old worktree (${w.path}) or stop the old worker; the human decides what happens to it.`,
     autonomy
-      ? "- Codemaxxing: there are no human gates. Continue unattended under the worker rules; only a hard stop ends with a question, and the reviewer gate still applies."
+      ? "- Codemaxxing: there are no human gates. Continue unattended under the worker rules; never end with a question, and the reviewer gate still applies."
       : "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old worker was waiting on is approved by this handoff.",
     ...(autonomy ? ["", AUTONOMY_LINE] : []),
   ];

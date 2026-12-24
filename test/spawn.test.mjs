@@ -15,6 +15,12 @@ test("a spawn with room goes ahead", (t) => {
   assert.equal(f.added().length, 1);
 });
 
+test("a project with codemaxxing on gets an unattended worker", (t) => {
+  const f = fleet(t, { codemaxxing: "⚡ Codemaxxing is ON for this project (/repo/.workmux.yaml)\n" });
+  assert.equal(f.spawn(), 0, f.text());
+  assert.ok(f.added()[0].args.includes("--codemaxxing"), f.added()[0].line);
+});
+
 test("low disk space refuses before anything is created", (t) => {
   const f = fleet(t, { freeGb: 2 });
   assert.equal(f.spawn(), 3, f.text());
