@@ -56,6 +56,8 @@ test("three reviews with a Blocker or Important left escalate, a passed third on
   assert.equal(stuck(rounds(found, open, open)).escalate, true);
   assert.equal(stuck(rounds(found, open, fixed)).escalate, false);
   assert.equal(stuck(rounds(found, open)).escalate, false);
+  const redCi = ["## Verdict", "Ready once the blockers are fixed", "## Findings"];
+  assert.equal(stuck(rounds(found, open, redCi)).escalate, false);
 });
 
 test("again prints what to do, and nothing for reviews GitHub could not give", () => {
