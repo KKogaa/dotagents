@@ -207,7 +207,7 @@ safely independent:
    - Owned boundaries: <folders/modules/files this worker owns; sibling workers' areas not to edit>
    - Shared contract: <topic/queue/endpoint/schema/interface, payload fields, error/idempotency rules>
    - Board & branch: claim #<issue> before editing (`board claim <issue>`); one story per PR on its own branch
-   - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (rebase downstream PRs on base after upstream merges)
+   - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (after upstream merges, merge the base into downstream branches)
    - Verification & review gate: every PR passes local checks, e2e (when configured), push gate, and the `reviewer` gate before Done
    ```
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
