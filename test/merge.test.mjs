@@ -1,0 +1,110 @@
+// fleet-merge never merges with failing or missing checks or a changed head commit, and never shows the token.
+import { fake, folder } from "./fakes.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { merge, mergeWatch } from "../bin/lib/merge.mjs";
+import { readState, writeState } from "../bin/lib/state.mjs";
+
+const SLUG = "KKogaa/proj";
+const KEY = `${SLUG}#5`;
+const HEAD = "a".repeat(40);
+const TOKEN = "ghp_FAKEsecretTHATmustNEVERprint";
+const GREEN = [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }];
+const RED = [{ name: "test", status: "COMPLETED", conclusion: "FAILURE" }];
+const RUNNING = [{ name: "test", status: "IN_PROGRESS" }];
+const view = (over) => ({ number: 5, state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat", baseRefName: "main",
+  mergeable: "MERGEABLE", autoMergeRequest: null, statusCheckRollup: GREEN, ...over });
+
+function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true } = {}) {
+  const dir = folder(t);
+  const f = fake(t, (name, args) => {
+    if (name === "git" && args.includes("--show-toplevel")) return dir;
+    if (name === "git" && args.includes("--git-common-dir")) return `${dir}/.git`;
+    if (name === "git" && args.includes("get-url")) return `https://github.com/${slug}.git`;
+    if (name === "worker-cli") return args[0] === "list" ? "[]" : JSON.stringify({ autonomy: "attended" });
+    if (name !== "gh") return;
+    if (args[0] === "auth") return TOKEN;
+    if (args[1] === "view") return JSON.stringify(view(typeof pr === "function" ? pr() : pr));
+    if (args[1].endsWith("/actions/permissions")) return JSON.stringify({ enabled: actions });
+    if (args[1].includes("/branches/")) return JSON.stringify({ protection: { required_status_checks: { contexts: required } } });
+    if (args[1] === `repos/${slug}`) return JSON.stringify(repo);
+  });
+  return { ...f, dir, merges: () => f.ran(/^gh pr merge(?!.*--disable-auto)/) };
+}
+
+function armed(dir, over = {}, now = Date.now()) {
+  writeState({ merges: { [KEY]: { slug: SLUG, pr: 5, head: HEAD, repo: dir, worker: null, autonomy: "attended", mode: "watch",
+    token: "t1", log: "log", pid: null, status: "armed", armedAt: new Date(now).toISOString(), ...over } } });
+}
+
+function watch(f, over) {
+  armed(f.dir, over, f.now());
+  f.exit(() => mergeWatch(KEY, "t1"));
+  return readState().merges[KEY];
+}
+
+for (const [what, options] of [
+  ["red checks", { pr: { statusCheckRollup: RED } }],
+  ["a draft", { pr: { isDraft: true } }],
+  ["a conflict", { pr: { mergeable: "CONFLICTING" } }],
+  ["a closed PR", { pr: { state: "CLOSED" } }],
+  ["someone else's repo", { slug: "acme/proj" }],
+]) {
+  test(`merge refuses ${what} and arms nothing`, (t) => {
+    const f = github(t, options);
+    assert.equal(f.exit(() => merge("5", { repo: f.dir })), 1, f.text());
+    assert.deepEqual(f.merges(), []);
+    assert.deepEqual(f.ran(/run-shell/), []);
+  });
+}
+
+test("auto-merge is pinned to the reviewed head and needs required checks", (t) => {
+  const f = github(t, { repo: { allow_auto_merge: true }, required: ["test"] });
+  assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());
+  assert.match(f.merges()[0].line, new RegExp(`--auto .*--match-head-commit ${HEAD}`));
+  assert.equal(readState().merges[KEY].mode, "auto");
+});
+
+test("without required checks nothing is handed to GitHub's auto-merge: a watcher is armed", (t) => {
+  const f = github(t, { repo: { allow_auto_merge: true }, pr: { statusCheckRollup: RUNNING } });
+  assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());
+  assert.deepEqual(f.merges(), []);
+  assert.equal(f.ran(/^tmux run-shell/).length, 1);
+  assert.equal(readState().merges[KEY].mode, "watch");
+});
+
+test("the watcher merges green checks, pinned to the head it was armed for", (t) => {
+  const f = github(t);
+  assert.equal(watch(f).status, "merged", f.text());
+  assert.match(f.merges()[0].line, new RegExp(`--squash .*--match-head-commit ${HEAD}`));
+  assert.doesNotMatch(f.merges()[0].line, /--admin/);
+});
+
+for (const [what, options, why] of [
+  ["red checks", { pr: { statusCheckRollup: RED } }, /CI is red/],
+  ["no checks at all", { pr: { statusCheckRollup: [] } }, /no check runs appeared/],
+  ["checks that never finish", { pr: { statusCheckRollup: RUNNING } }, /timed out/],
+  ["a required check that never shows up", { required: ["deploy"] }, /still waiting for deploy/],
+  ["Actions disabled", { pr: { statusCheckRollup: [] }, actions: false }, /Actions is disabled/],
+  ["a commit pushed after arming", { pr: { headRefOid: "b".repeat(40) } }, /commit was pushed/],
+  ["a PR closed after arming", { pr: { state: "CLOSED" } }, /closed/],
+]) {
+  test(`the watcher never merges with ${what}`, (t) => {
+    const f = github(t, options);
+    const m = watch(f);
+    assert.equal(m.status, "failed");
+    assert.match(m.note, why);
+    assert.deepEqual(f.merges(), []);
+  });
+}
+
+test("the token travels in GH_TOKEN only, never in arguments, output or state", (t) => {
+  const f = github(t);
+  f.exit(() => merge("5", { repo: f.dir }));
+  watch(f);
+  const ghCalls = f.ran(/^gh (pr|api)/);
+  assert.ok(ghCalls.length && ghCalls.every((c) => c.opts.env.GH_TOKEN === TOKEN));
+  assert.ok(!f.calls.some((c) => c.line.includes(TOKEN)));
+  assert.ok(!f.text().includes(TOKEN));
+  assert.ok(!JSON.stringify(readState()).includes(TOKEN));
+});

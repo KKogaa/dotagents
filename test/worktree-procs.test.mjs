@@ -1,43 +1,57 @@
-// node --test test/worktree-procs.test.mjs
-import "./isolate.mjs";
+// Only processes whose working directory is inside a removed worktree are ever stopped.
+import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { listProcesses, stopProcesses } from "../bin/lib/worktree-procs.mjs";
 
-const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "lib", "worktree-procs.mjs");
-
-async function sleeper(t, cwd) {
-  const child = spawn("sleep", ["30"], { cwd, detached: true, stdio: "ignore" });
-  t.after(() => child.kill("SIGKILL"));
-  await once(child, "spawn");
-  return child;
+/** A fake /proc: { pid: { cwd, comm, tty } }. */
+function procs(t, table) {
+  const real = { readdirSync: fs.readdirSync, readFileSync: fs.readFileSync, readlinkSync: fs.readlinkSync, existsSync: fs.existsSync };
+  const stat = (p) => `${p.pid} (${p.comm}) S 1 1 1 ${p.tty ?? 0} ${"0 ".repeat(14)}900 0`;
+  const entry = (file) => {
+    const [, pid, leaf] = /^\/proc\/(\d+)\/(\w+)$/.exec(String(file)) ?? [];
+    return pid ? { p: table[pid] && { pid, comm: "node", ...table[pid] }, leaf } : null;
+  };
+  const gone = () => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); };
+  t.mock.method(fs, "existsSync", (p) => p === "/proc" || real.existsSync(p));
+  t.mock.method(fs, "readdirSync", (p, ...a) => (p === "/proc" ? Object.keys(table) : real.readdirSync(p, ...a)));
+  t.mock.method(fs, "readlinkSync", (p, ...a) => {
+    const e = entry(p);
+    return e ? e.p?.cwd ?? gone() : real.readlinkSync(p, ...a);
+  });
+  t.mock.method(fs, "readFileSync", (p, ...a) => {
+    const e = entry(p);
+    if (!e) return real.readFileSync(p, ...a);
+    if (!e.p) return gone();
+    return e.leaf === "comm" ? e.p.comm : stat(e.p);
+  });
 }
 
-test("stops what runs inside the worktree, and nothing in the main checkout", { skip: !fs.existsSync("/proc") }, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wtp-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const main = path.join(root, "repo");
-  const worktree = path.join(root, "repo__worktrees", "w");
-  for (const dir of [main, path.join(worktree, "sub")]) fs.mkdirSync(dir, { recursive: true });
-  const inside = await sleeper(t, path.join(worktree, "sub"));
-  const outside = await sleeper(t, main);
-  assert.deepEqual(listProcesses(worktree, main, ["slee"]), [], "a spared name, such as a shared server, stays");
+test("lists only what runs inside the worktree, without the spared names", (t) => {
+  fake(t);
+  const main = folder(t, "repo-");
+  const wt = folder(t);
+  procs(t, {
+    101: { cwd: wt }, 102: { cwd: path.join(wt, "sub") }, 103: { cwd: `${wt}-other` }, 104: { cwd: main },
+    105: { cwd: wt, comm: "shared-db" }, 106: { cwd: path.dirname(wt) },
+  });
+  assert.deepEqual(listProcesses(wt, main, ["shared-"]), ["101:900", "102:900"]);
+});
 
-  assert.deepEqual(listProcesses(main, main), [], "the main checkout is never swept");
-  assert.deepEqual(listProcesses(root, main), [], "nor a folder that holds it");
-  const listed = spawnSync(process.execPath, [SCRIPT, "list", worktree, main], { cwd: worktree, encoding: "utf8" });
-  const ids = listed.stdout.trim().split(" ");
-  assert.deepEqual(ids.map((id) => Number(id.split(":")[0])), [inside.pid], "not the caller, though its cwd is inside");
+test("a worktree that holds the main checkout is never swept", (t) => {
+  fake(t);
+  const wt = folder(t);
+  procs(t, { 101: { cwd: wt } });
+  assert.deepEqual(listProcesses(wt, wt), []);
+});
 
-  const gone = once(inside, "exit");
-  fs.rmSync(worktree, { recursive: true });
-  stopProcesses(ids);
-  assert.equal((await gone)[1], "SIGTERM");
-  assert.equal(outside.exitCode ?? outside.signalCode, null);
+test("stops the listed processes, never a reused pid or one with a terminal", (t) => {
+  fake(t);
+  procs(t, { 101: { cwd: "/x" }, 102: { cwd: "/x" }, 103: { cwd: "/x", tty: 5 } });
+  const signals = [];
+  t.mock.method(process, "kill", (pid, name) => signals.push(`${pid} ${name}`));
+  stopProcesses(["101:900", "102:111", "103:900"]);
+  assert.deepEqual(signals, ["101 SIGTERM", "101 SIGKILL"]);
 });

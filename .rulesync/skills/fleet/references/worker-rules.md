@@ -78,6 +78,7 @@ required CI checks stay mandatory.
 Projects have unit tests only. Don't write integration tests: test logic through functions, with
 fakes for the database, terminal and network. Reviewers don't ask for them. The only exception
 is when the human asks for one in that project. Existing tests are not deleted for this.
+Tests are independent (own data, any order, nothing shared); a test file covers one module.
 
 ## Shared computer
 

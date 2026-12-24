@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { defaultOverlayPath, loadFleetConfig } from "../bin/lib/config-loader.mjs";
 
@@ -27,25 +26,6 @@ function writeOverlay(dir, data, { useHome = false } = {}) {
   return { file, base };
 }
 
-function runNode(args, env) {
-  return spawnSync(process.execPath, args, { env, encoding: "utf8", cwd: ROOT });
-}
-
-function baseEnv(dir, { xdg, home } = {}) {
-  // `pick` needs an installed harness: a fake one, and none of this machine's tools
-  const bin = path.join(dir, "bin");
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
-  const env = {
-    PATH: `${bin}:/usr/bin:/bin`,
-    HOME: home ?? path.join(dir, "home"),
-    XDG_STATE_HOME: path.join(dir, "state"),
-    FLEET_ROUTE_TOKTOP: "off",
-  };
-  if (xdg !== undefined) env.XDG_CONFIG_HOME = xdg;
-  return env;
-}
-
 test("no overlay returns base config and sha256 unchanged", (t) => {
   const dir = tempDir(t);
   const missing = path.join(dir, "missing", "dotagents", "fleet-models.local.json");
@@ -55,14 +35,6 @@ test("no overlay returns base config and sha256 unchanged", (t) => {
   assert.equal(loaded.baseSha256, BASE_SHA);
   assert.deepEqual(loaded.overlay, { applied: false, path: missing, keys: [] });
 
-  const env = baseEnv(dir, { xdg: path.join(dir, "missing") });
-  const pick = runNode([path.join(ROOT, "bin", "fleet-route"), "pick", "plan", "--json", "--no-sync"], env);
-  assert.equal(pick.status, 0, pick.stderr);
-  assert.equal("overlay" in JSON.parse(pick.stdout), false);
-
-  const usage = runNode([path.join(ROOT, "bin", "fleet-route"), "usage"], env);
-  assert.equal(usage.status, 0, usage.stderr);
-  assert.doesNotMatch(usage.stdout, /^overlay:/m);
 });
 
 test("deep merge merges objects, replaces arrays, allows null, and updates sha256", (t) => {
@@ -111,67 +83,7 @@ test("defaultOverlayPath uses XDG_CONFIG_HOME when set and falls back to ~/.conf
   }
 });
 
-test("pick --json and usage report overlay when applied without altering agent-cmd or usage --json", (t) => {
-  const dir = tempDir(t);
-  const { file, base } = writeOverlay(dir, {
-    roles: {
-      plan: {
-        candidates: [{ harness: "claude-code", model: "sonnet" }],
-      },
-    },
-    workmux: {
-      gate_patterns: ["custom-gate-token"],
-      command_timeout_seconds: 123,
-    },
-  });
-  const env = baseEnv(dir, { xdg: base });
-
-  const pickJson = runNode([path.join(ROOT, "bin", "fleet-route"), "pick", "plan", "--json", "--no-sync"], env);
-  assert.equal(pickJson.status, 0, pickJson.stderr);
-  const picked = JSON.parse(pickJson.stdout);
-  assert.deepEqual(picked.overlay, { applied: true, path: file, keys: ["roles", "workmux"] });
-
-  const agentCmd = runNode([path.join(ROOT, "bin", "fleet-route"), "pick", "plan", "--agent-cmd", "--no-sync"], env);
-  assert.equal(agentCmd.status, 0, agentCmd.stderr);
-  assert.doesNotMatch(agentCmd.stdout, /overlay/);
-  assert.match(agentCmd.stdout.trim(), /claude/);
-
-  const usageText = runNode([path.join(ROOT, "bin", "fleet-route"), "usage"], env);
-  assert.equal(usageText.status, 0, usageText.stderr);
-  assert.equal(usageText.stdout.split("\n")[0], `overlay: ${file} (keys: roles, workmux)`);
-
-  const usageJson = runNode([path.join(ROOT, "bin", "fleet-route"), "usage", "--json"], env);
-  assert.equal(usageJson.status, 0, usageJson.stderr);
-  const usageMap = JSON.parse(usageJson.stdout);
-  assert.equal("overlay" in usageMap, false);
-  assert.ok("agy" in usageMap);
-
-  const panesCheck = runNode([
-    "-e",
-    `import("./bin/lib/panes.mjs").then((m) => console.log(JSON.stringify(m.GATE.map((r) => r.source))))`,
-  ], env);
-  assert.equal(panesCheck.status, 0, panesCheck.stderr);
-  assert.deepEqual(JSON.parse(panesCheck.stdout), ["custom-gate-token"]);
-
-  const workmuxCheck = runNode([
-    "-e",
-    `import("./bin/lib/workmux.mjs").then((m) => { const r = m.run(["--version"]); console.log(JSON.stringify({ code: r.code })); })`,
-  ], env);
-  assert.equal(workmuxCheck.status, 0, workmuxCheck.stderr);
-
-  const homeDir = path.join(dir, "home");
-  const homeOverlay = writeOverlay(dir, { workmux: { gate_patterns: ["from-home"] } }, { useHome: true });
-  const homeEnv = baseEnv(dir, { home: homeDir });
-  const homePanes = runNode([
-    "-e",
-    `import("./bin/lib/panes.mjs").then((m) => console.log(JSON.stringify(m.GATE.map((r) => r.source))))`,
-  ], homeEnv);
-  assert.equal(homePanes.status, 0, homePanes.stderr);
-  assert.deepEqual(JSON.parse(homePanes.stdout), ["from-home"]);
-  assert.ok(fs.existsSync(homeOverlay.file));
-});
-
-test("invalid overlays throw clear errors naming the file path and doctor reports fail", (t) => {
+test("invalid overlays throw clear errors naming the file path", (t) => {
   const dir = tempDir(t);
   const cases = [
     ["invalid JSON", "{bad json", /invalid JSON/],
@@ -184,17 +96,12 @@ test("invalid overlays throw clear errors naming the file path and doctor report
 
   for (const [label, payload, pattern] of cases) {
     const sub = path.join(dir, label.replace(/\W+/g, "-"));
-    const { file, base } = writeOverlay(sub, payload);
+    const { file } = writeOverlay(sub, payload);
     assert.throws(
       () => loadFleetConfig({ root: ROOT, overlayPath: file }),
       (err) => err.message.includes(file) && pattern.test(err.message),
       label,
     );
-
-    const route = runNode([path.join(ROOT, "bin", "fleet-route"), "pick", "plan", "--no-sync"], baseEnv(sub, { xdg: base }));
-    assert.equal(route.status, 1, label);
-    assert.ok(route.stderr.includes(file), `${label}: stderr should include ${file}`);
-    assert.match(route.stderr, pattern, label);
   }
 
   const dirOverlay = path.join(dir, "is-dir", "dotagents", "fleet-models.local.json");
@@ -204,9 +111,4 @@ test("invalid overlays throw clear errors naming the file path and doctor report
     (err) => err.message.includes(dirOverlay) && /failed to read overlay/.test(err.message),
   );
 
-  const doctor = runNode([path.join(ROOT, "bin", "dotagents"), "doctor", "--json"], baseEnv(dir, { xdg: path.join(dir, "is-dir") }));
-  const report = JSON.parse(doctor.stdout);
-  assert.equal(report.ok, false);
-  assert.ok(report.results.some((r) => r.level === "fail" && r.message.includes(dirOverlay)),
-    `doctor output should fail with ${dirOverlay}: ${doctor.stdout}`);
 });

@@ -1,8 +1,8 @@
+import "./isolate.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin");
@@ -35,8 +35,7 @@ const AGENTS = ".rulesync/subagents";
 test("the local agents say nothing about the worker runtime", () => {
   const externalFile = path.join(ROOT, "external-agents.json");
   const external = fs.existsSync(externalFile) ? fs.readFileSync(externalFile, "utf8") : "";
-  const agents = execFileSync("git", ["ls-files", "-co", "--exclude-standard", AGENTS], { cwd: ROOT, encoding: "utf8" })
-    .split("\n")
+  const agents = fs.readdirSync(path.join(ROOT, AGENTS)).map((f) => `${AGENTS}/${f}`)
     .filter((f) => f.endsWith(".md") && !external.includes(`"${path.basename(f, ".md")}"`));
   assert.ok(agents.includes(`${AGENTS}/developer.md`));
   for (const f of agents) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), "utf8"), /workmux|cleanup --self|fleet-route spawn/i, f);
