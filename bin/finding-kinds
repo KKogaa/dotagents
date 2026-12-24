@@ -5,13 +5,16 @@
 //       Per repo, the kinds found in 2+ different PRs with no check yet (1 PR for leaked
 //       personal data, money or lost work). The list of kinds and existing checks is
 //       .rulesync/skills/fleet/references/finding-kinds.md.
+//   finding-kinds again <owner/repo> <pr>
+//       After a review: the Blocker or Important kinds the latest review found again, and
+//       whether 3 reviews still leave some. Advice only: nothing waits on it.
 //   finding-kinds record <owner/repo> <pr> [kind...]
 //       Save a PR's kinds (from its reviews when none are given). fleet-merge does this after
 //       a merge. Saving twice counts once.
 import path from "node:path";
 import { die, parseArgs, printHelp, setProgram } from "./lib/cli.mjs";
 import { ROOT } from "./lib/config.mjs";
-import { recordFromReviews, recordKinds, report } from "./lib/finding-kinds.mjs";
+import { againFromReviews, recordFromReviews, recordKinds, report } from "./lib/finding-kinds.mjs";
 import { makeGhHelper } from "./lib/git.mjs";
 
 setProgram("finding-kinds");
@@ -26,6 +29,15 @@ function record() {
   console.log(`${repo}#${pr}: ${saved.length ? saved.join(", ") : "nothing new"}`);
 }
 
+function again() {
+  const pr = Number(number);
+  if (!repo || !Number.isInteger(pr)) die("again needs <owner/repo> <pr>");
+  const lines = againFromReviews(makeGhHelper(), repo, pr);
+  if (!lines) die(`could not read the reviews of ${repo}#${pr}`);
+  console.log(lines.join("\n"));
+}
+
 if (command === "repeated" && !opts.help) report();
+else if (command === "again" && !opts.help) again();
 else if (command === "record" && !opts.help) record();
 else printHelp(path.join(ROOT, "bin", "finding-kinds"));

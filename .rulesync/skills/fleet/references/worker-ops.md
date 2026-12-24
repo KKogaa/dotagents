@@ -301,6 +301,9 @@ Between stories run `~/.aiglobal/bin/finding-kinds repeated`. For a listed kind,
 - Only `fleet-merge` merges are saved by themselves. For any other merge run
   `~/.aiglobal/bin/finding-kinds record <owner/repo> <pr>`.
 
+A worker that ends with "Needs a stronger model" (3 reviews not passed) is continued with
+`fleet-worker handoff <worker> --agent hard --why stuck`; keep its window until then.
+
 ## Worker cleanup
 
 A worker whose status is done, that asks nothing and whose last message has a line starting
