@@ -193,7 +193,9 @@ start the next one. The rest of this file applies with these changes:
   findings are left after them, follow **Stuck?** (section 5) rather than stopping for the human. After
   a split, record what is left in each PR body and the ledger.
 - A **Needs discussion** verdict: answer its open question with your recommendation, fix, and
-  have it reviewed again within those rounds. Never merge a PR that didn't pass the reviewer.
+  have it reviewed again within those rounds. A PR that didn't pass the reviewer isn't merged.
+- Add the line `Autonomy: codemaxxing` to every subagent prompt (reviewer, designer, e2e and the
+  others), or they keep their attended gates.
 - A refused step (a push, a card move, `gh auth refresh`, a reviewer request) is skipped and
   named in the final report, never worked around ("Pushes and refused steps" in the worker rules).
 
@@ -312,7 +314,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   and offer to split standalone scaffolding (such as a new `AGENTS.md` or unrelated
   refactors) into its own PR so review stays fast and focused.
 - **Every push** names your branch, as its own command: `git push origin <branch>`. Never a bare
-  `git push` (the deny rules can't tell what it pushes), never the default branch, never force.
+  `git push` (the deny rules can't tell what it pushes), never the default branch, never force. Update a published branch
+  by merging its base into it, not by rebasing.
 - **Push gate.** Pushing writes to GitHub and may deploy, so ask first (skipped under `Autonomy: codemaxxing`, see above). Show the
   human the branch, `git diff --stat <base>...HEAD`, the check results, each
   acceptance criterion's status, what the push deploys (from `.claude/fleet.md`, e.g.
@@ -429,7 +432,7 @@ changes small, root-cause focused, and backed by behavioral tests.
      comments arrive.
   3. Hand off to the human with the verdict, the PR link, the findings fixed and
      threads resolved, and any disputed or deferred items.
-  If blockers remain after one fix round (two under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not merge it or move it to Done: attended, stop and escalate to the human; under codemaxxing, park it (see "Autonomy: codemaxxing").
+  If blockers remain after one fix round (two under `Autonomy: codemaxxing`) or the verdict is **Needs discussion**, do not merge it or move it to Done: attended, stop and escalate to the human; under codemaxxing, follow **Stuck?** first and park it only if that can't finish it.
 - **After the reviewer gate**, follow the profile's merge policy (none: never merge).
   All other gates (verification, push confirmation, reviewer) remain mandatory.
 - **Follow the PR** when the human asks you to (or comes back after reviews): read

@@ -34,7 +34,7 @@ Stop and tell the user if:
 If the branch has no upstream or is ahead of it:
 
 ```bash
-git push -u origin HEAD
+git push -u origin <branch>
 ```
 
 ## 3. Write the title and body

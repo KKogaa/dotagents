@@ -86,7 +86,8 @@ outward-facing; never run them without that yes.
 stage 5, after CI exists.
 
 If the repo is new and empty, clone it, make a first commit on the default branch with
-just the README stub, `.gitignore` and `LICENSE` (if any), and push it. Everything
+just the README stub, `.gitignore` and `LICENSE` (if any), and push it (the one push allowed to a
+default branch; if it is refused, log it and stop this project's setup). Everything
 else goes through the skeleton PR.
 
 ## 3. Walking skeleton
@@ -202,4 +203,4 @@ dependency or architecture change, or when CI or the deploy needs rework.
 
 ## Autonomy: codemaxxing
 
-With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question; designer picks the design direction itself. Without the line, every gate stays.
+With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question; designer picks the design direction itself. Add that line to every subagent prompt. Without the line, every gate stays.

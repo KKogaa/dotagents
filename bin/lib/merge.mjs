@@ -100,7 +100,7 @@ export function merge(sel, opts) {
   if (pr.state === "MERGED") return console.log(`${key}: already merged`);
   if (pr.state !== "OPEN") die(`${key} is ${pr.state.toLowerCase()}`);
   if (pr.isDraft) die(`${key} is a draft`);
-  if (pr.mergeable === "CONFLICTING") die(`${key} has conflicts with ${pr.baseRefName}: rebase it first`);
+  if (pr.mergeable === "CONFLICTING") die(`${key} has conflicts with ${pr.baseRefName}: merge ${pr.baseRefName} into it first`);
   const prior = readState().merges?.[key];
   if (prior?.status === "armed" && prior.head === pr.headRefOid && watcherAlive(prior)) {
     return console.log(`${key}: already armed (${prior.mode}), log ${prior.log}`);

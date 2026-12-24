@@ -2,7 +2,7 @@
 import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerCmd, waitFor } from "../bin/lib/runtime.mjs";
+import { answerCmd, handoff, waitFor } from "../bin/lib/runtime.mjs";
 import { claudeDialog } from "../bin/lib/claude-dialog.mjs";
 import { writeState } from "../bin/lib/state.mjs";
 
@@ -11,7 +11,7 @@ const rule = "─".repeat(80);
 const RISKY = [rule, " Bash command", " Remove the build folder", "╌".repeat(80), "   rm -rf /home/someone/build", "╌".repeat(80),
   " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " esc to cancel"].join("\n");
 
-function session(t, { codemaxxing = false, closes = true } = {}) {
+function session(t, { codemaxxing = false, closes = true, project } = {}) {
   const worktree = folder(t);
   let open = true;
   const f = fake(t, (name, args) => {
@@ -20,7 +20,9 @@ function session(t, { codemaxxing = false, closes = true } = {}) {
         workdir: worktree, updated_ts: Math.ceil(f.now() / 1000) + 1 }] });
     }
     if (name === "workmux" && args[0] === "capture") return open ? RISKY : "Finished.";
+    if (name === "workmux" && args.join(" ") === "codemaxxing status") return project;
     if (name === "tmux" && args[0] === "send-keys") open = !closes;
+    if (name === "git" && args.includes("status")) return "";
     if (name === "gh" || name === "git") return { status: 1 };
   });
   writeState({ workers: { "proj:w": { name: "w", project: "proj", repo: worktree, path: worktree, branch: "feat",
@@ -69,4 +71,18 @@ test("a wrong human id is refused under codemaxxing too", (t) => {
   const s = session(t, { codemaxxing: true });
   assert.equal(s.exit(() => answerCmd("approve", "w", { ...WAIT, human: "not-this-one" })), 2);
   assert.deepEqual(s.keys(), []);
+});
+
+const PROJECT_ON = "Codemaxxing is ON for this project (/repo/.workmux.yaml)\n";
+
+test("a project with codemaxxing on answers an attended worker's dialog", (t) => {
+  const s = session(t, { project: PROJECT_ON });
+  s.exit(() => waitFor("w", WAIT));
+  assert.equal(s.keys().length, 1, s.text());
+});
+
+test("a project with codemaxxing on hands an attended worker off unattended", (t) => {
+  const s = session(t, { project: PROJECT_ON });
+  s.exit(() => handoff("w", { json: true }));
+  assert.match(s.text(), /"autonomy": "codemaxxing"/);
 });

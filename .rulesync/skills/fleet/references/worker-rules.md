@@ -47,7 +47,8 @@ merge policy still apply. Without the line, every gate stays as written.
 
 - Every push names your own branch, as its own command: `git push origin <branch>`. Never a bare
   `git push` or `git push -u origin HEAD` (after a `cd`, workmux can't tell which branch that
-  pushes and refuses it), never the default branch, never force. A worktree that continues another
+  pushes and refuses it), never the default branch, never force. Update a published branch by
+  merging its base into it, not by rebasing (attended only: force, with the human's yes). A worktree that continues another
   branch's PR names the destination: `git push origin HEAD:<pr-branch>`.
 - A denied or refused step stays refused. Never work around a deny rule: no retry in another form,
   no hiding the command in a script or alias. Skip the step, log it, name it in the final report
