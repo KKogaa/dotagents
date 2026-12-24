@@ -64,7 +64,7 @@ Then the **profile** and the **project config**:
 - **Project config**: `.claude/fleet.md` in the repo and in each parent folder up to
   your home directory (a worker's worktree sits next to its repo, so this reaches the
   workspace folder). Read every one found, outermost first. It is fleet's
-  own project config (not `AGENTS.md`) and sets verification commands (full and fast),
+  own project config (not `AGENTS.md`) and sets verification commands (fast, local and CI-only),
   safety limits, the review checklist, what a push deploys, and the `## E2E` section.
 - **Precedence**:
   - **Workflow and project facts**: `.claude/fleet.md` and `AGENTS.md` (commands,
@@ -271,11 +271,9 @@ changes small, root-cause focused, and backed by behavioral tests.
 
 ## 4. Integrate and verify
 
-- **Checks without duplication:** while iterating, run only the affected tests (the
-  project's `.claude/fleet.md` fast checks when present). Run the local checks **once** right
-  before the push gate, and again only after a rebase or a later file change. What they are,
-  where the full suite and build run, how to share databases and what to stop when you finish
-  is in the installed fleet skill's `references/worker-rules.md`, "Shared computer". If another PR merges into the base branch while
+- **Checks without duplication:** which tests and checks to run and when, and the cycle-time
+  targets, are in the installed fleet skill's `references/worker-rules.md`, "Speed"; how to
+  share databases and what to stop when you finish, in its "Shared computer". If another PR merges into the base branch while
   this one is open, update onto it and re-verify before final review/merge. Don't
   re-download tools with `npx -y`: use the repo's installed or lockfile-pinned one
   (`node_modules/.bin`, uv, cargo), else install the pinned version once into the session
@@ -391,7 +389,7 @@ changes small, root-cause focused, and backed by behavioral tests.
     update it if it already exists.
   - **Fix round & second review (re-review)**: fix every confirmed
     **[Blocker]** and **[Important]** (or reply on
-    its PR thread explaining why if you disagree), push, and ask the same review
+    its PR thread explaining why if you disagree) in one push ("Speed"), and ask the same review
     agent to re-review once (again without waiting for CI) and publish its re-review (replying on each
     previous finding thread with **Fixed**, **Answered** or **Open**). If a fix requires squashing/force-pushing (for
     example to scrub leaked PII from commit history), do that **before** invoking the

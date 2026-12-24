@@ -132,6 +132,7 @@ moved: review without them and say so under Assumptions.
    about 400, say so kindly in the summary and offer to split. Past about 3000 added
    lines in total, give the lowest-risk files a light pass (their hunks only) and say
    which. High-risk files never get a light pass.
+4. **Match the effort** to the change (`worker-rules.md`, "Speed"): read a small one once.
 
 ### 4. Review
 
@@ -265,7 +266,8 @@ Compare the promise with the diff:
   other flows use (a client, mapper, base class, filter or config used beyond this
   task) that the task doesn't need is an **[Important]** finding: say what else it
   affects and suggest moving it to its own PR.
-- **Tests**: each new behaviour and error path, and its test, or "no test".
+- **Tests**: each new behaviour and error path, and its unit test, or "no test". Never ask for
+  an integration test (`worker-rules.md`, "Unit tests only").
 - **CI**: the checks' state from `gh pr checks` (read once, never `--watch`).
   Failing checks are named in the summary; a red PR is never "Ready to merge".
   Pending or queued checks are not failures: write `CI: pending` and judge the code.

@@ -162,20 +162,18 @@ public void handle(OrderEvent event) {
 }
 ```
 
-## Real verification
+## Unit tests
 
-Use `@QuarkusTest` with Dev Services and `Awaitility` for async checks instead of mocking the entire persistence/messaging stack.
+Test services without booting Quarkus, with a fake behind each port. `@QuarkusTest` only when
+the human asks for an integration test.
 
 ```java
-@QuarkusTest
-class BookResourceTest {
+class BookServiceTest {
     @Test
     void createsAndFetchesBook() {
-        given()
-            .contentType(ContentType.JSON)
-            .body("""{"title":"Dune","author":"Frank Herbert"}""")
-        .when().post("/books")
-        .then().statusCode(201);
+        var service = new BookService(new InMemoryBookRepository());
+        var id = service.create("Dune", "Frank Herbert");
+        assertEquals("Dune", service.get(id).title());
     }
 }
 ```

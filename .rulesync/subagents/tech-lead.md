@@ -98,13 +98,15 @@ stack works, from UI through API to database where the product has them:
 - the stack installed and pinned (lockfile committed, runtime version files such as
   `.nvmrc`, `.tool-versions`, `.java-version`)
 - **lint, format and type-check**, configured and passing
-- a **test runner with one real test** per area, passing
+- a **test runner with one real unit test** per area, passing (unit tests only:
+  `references/worker-rules.md`, "Unit tests only"); no E2E section in `.claude/fleet.md` unless
+  the human asks for one
 - **design system** (products with screens): without `docs/design-system.md`, run the
   **designer** subagent first (on `NEEDS DIRECTION`, ask the human and run it again). The
   skeleton implements its tokens, core components and navigation, plus one finished example
   screen that later screens copy
 - **shared computer**: follow the installed fleet skill's `references/worker-rules.md`,
-  "Shared computer": local and test config name each worktree's own space on the shared service,
+  "Shared computer": local config names each worktree's own space on the shared service,
   the removal hook shown there drops it, and `.claude/fleet.md` separates local from CI checks
 - **hello world**: a page that calls an endpoint that reads from the real datastore
   (or the equivalent for the product)

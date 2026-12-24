@@ -25,7 +25,7 @@ Apply type-system discipline and boundary discipline first. Match the project's 
 | No speculative dependencies | Prefer the JDK standard library and explicit code. Never add Lombok or new runtime dependencies unless the project already uses them. |
 | BOM alignment | Align multi-artifact versions (JUnit, Testcontainers, framework BOMs) via `dependencyManagement` or Gradle platforms instead of scattering versions. |
 | Structured logging & secrets | Use parameterized SLF4J (`log.error("...", id, ex)`), never `System.out`. Override `toString()` on records/DTOs carrying tokens, secrets, or signed URLs, and always pass the exception as the final argument. |
-| Real tests | Prefer JUnit 5 + Testcontainers for persistence and integration boundaries. Don't mock what you can run locally. Verify with `./mvnw -B verify` or `./gradlew build`. |
+| Unit tests | JUnit 5 unit tests only, with fakes for the database and network; integration tests (Testcontainers) only when the human asks. Verify with `./mvnw -B test` or `./gradlew test`. |
 
 Examples: `references/patterns.md`.
 <!-- Distilled from github/awesome-copilot (skills/java-development, MIT). See THIRD_PARTY_LICENSES.md. -->

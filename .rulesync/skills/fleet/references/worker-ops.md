@@ -195,6 +195,8 @@ safely independent:
    - Verification & review gate: every PR passes local checks, e2e (when configured), push gate, and the `reviewer` gate before Done
    ```
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
+5. **Don't wait on CI:** start the next independent story as soon as a PR is open and waiting
+   for CI. A worker waiting for CI doesn't hold a slot.
 
 ## Reading `wait`
 

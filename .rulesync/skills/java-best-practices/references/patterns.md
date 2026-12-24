@@ -165,16 +165,15 @@ record SignedDownload(String documentId, String sasUrl, String bearerToken) {
 log.error("Upload failed for documentId={}", docId, ex);
 ```
 
-## Real tests
+## Unit tests
 
-Run real persistence/containers when available and assert observable outcomes rather than mock call counts.
+Test logic with a fake behind the port and assert observable outcomes rather than mock call counts.
 
 ```java
-// Don't. Mock-heavy test that passes even if the SQL query is broken.
-when(repo.findActive()).thenReturn(List.of(order));
-assertEquals(1, service.activeCount());
+// Don't. Asserts the call, not the result.
+verify(repo).findActive();
 
-// Do. Real database via Testcontainers or in-memory test DB.
+// Do. In-memory fake of the repository port.
 repo.save(Order.active("o-1"));
 repo.save(Order.cancelled("o-2"));
 assertEquals(1, service.activeCount());

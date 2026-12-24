@@ -65,8 +65,8 @@ but name them in a handoff when the work depends on them:
   repo's `origin` remote (`git remote get-url origin`), never by folder path, so the
   choice is the same in any clone, worktree or machine. No `origin`: ask which
   profile applies.
-- **Project config** `.claude/fleet.md` in a repo or a workspace folder: how the repos relate, verification commands (full and
-  fast), safety limits, review checklist, what a push deploys, and the E2E section.
+- **Project config** `.claude/fleet.md` in a repo or a workspace folder: how the repos relate, verification commands (fast, local
+  and CI-only), safety limits, review checklist, what a push deploys, and the E2E section.
   Template:
 
   ```markdown
@@ -77,7 +77,9 @@ but name them in a handoff when the work depends on them:
   <who calls whom (HTTP, queues, events), shared libraries, shared tables>
   ## Verification
   <fast checks (affected tests), local checks before a push, and what only CI runs (full suite,
-  build, smoke), per stack. Rules: references/worker-rules.md, "Shared computer">
+  build, smoke), per stack. Rules: references/worker-rules.md, "Speed">
+  ## Speed targets
+  <merge: small change 10 min, normal 15; local checks under 2 min; CI under 5 min>
   ## Shared services
   <the one server per service, how each worktree's space is named, and the .workmux.yaml
   pre_remove line that drops it>
