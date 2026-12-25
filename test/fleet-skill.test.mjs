@@ -40,7 +40,7 @@ test("codemaxxing is documented where the orchestrator and every gated agent rea
   for (const needle of ["fleet-worker autonomy", "fleet-worker handoff <worker> --spawn", "--retry-rate-limit", "max_fix_attempts", "no hard stops under codemaxxing"]) {
     assert.ok(ops.includes(needle), `worker-ops.md mentions ${needle}`);
   }
-  assert.match(ops.replace(/\s+/g, " "), /The project setting alone doesn't make a run unattended/);
+  assert.match(ops.replace(/\s+/g, " "), /Any one of three settings makes a run codemaxxing/);
   assert.doesNotMatch(read("skills", "fleet", "references", "worker-rules.md"), /Hard stops still end/);
   for (const f of [["skills", "fleet", "references", "worker-rules.md"], ["subagents", "developer.md"], ["subagents", "planner.md"],
     ["subagents", "product-owner.md"], ["subagents", "tech-lead.md"], ["subagents", "designer.md"]]) {

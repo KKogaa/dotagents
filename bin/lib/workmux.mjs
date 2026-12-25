@@ -158,14 +158,12 @@ export function hooksInstalled() {
   };
 }
 
-function tmuxLine(args) {
-  const r = spawnSync("tmux", args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+function windowOption(pane, name) {
+  if (!pane) return "";
+  const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, name],
+    { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
   return r.status === 0 ? r.stdout.trim() : "";
 }
-
-const windowOption = (pane, name) => (pane ? tmuxLine(["show-options", "-wqv", "-t", pane, name]) : "");
-
-export const orchestratorOn = (pane) => windowOption(pane, "@workmux_orchestrator_codemaxxing") === "1";
 
 /** Outside a repo `workmux codemaxxing status` prints the global line and then exits non-zero, so ignore its exit code. */
 function folderCodemaxxing(dir) {
@@ -175,22 +173,28 @@ function folderCodemaxxing(dir) {
   return on[1] === "globally" ? "global" : "project";
 }
 
-function switchOffWarning(pane, project) {
-  const name = tmuxLine(["display-message", "-p", "-t", pane, "#{window_name}"]);
-  const where = project === "global" ? "for every project" : "for this project";
-  return `codemaxxing is on ${where} but this orchestrator's own switch is off, so gates still ask the human. ` +
-    "To run unattended, the human presses C on this orchestrator's row in `workmux dashboard` or runs " +
-    `\`workmux codemaxxing on --orchestrator ${shq(name)}\``;
+const REASONS = {
+  window: "orchestrator switch is on",
+  project: "project setting is on",
+  global: "global setting is on",
+  none: "orchestrator switch, project setting and global setting are off",
+};
+
+/** An orchestrator's own switch reads off while a project or global setting keeps its run unattended. */
+function switchOffWarning(pane, source) {
+  if (source !== "project" && source !== "global") return null;
+  if (!windowOption(pane, "@workmux_orchestrator")) return null;
+  return `this orchestrator's own switch is off, but the run is codemaxxing because the ${REASONS[source]}: ` +
+    "no gate asks the human";
 }
 
+/** workmux has no per-window off: turning a window off only unsets its option. */
 export function autonomy(pane, dir = process.cwd()) {
-  const on = orchestratorOn(pane);
-  const orchestrator = on || windowOption(pane, "@workmux_orchestrator") !== "";
-  const project = folderCodemaxxing(dir);
+  const source = windowOption(pane, "@workmux_orchestrator_codemaxxing") === "1" ? "window" : folderCodemaxxing(dir);
   return {
-    autonomy: on ? "codemaxxing" : "attended",
-    source: orchestrator ? "window" : null,
-    project,
-    warning: orchestrator && !on && project ? switchOffWarning(pane, project) : null,
+    autonomy: source ? "codemaxxing" : "attended",
+    source,
+    reason: REASONS[source ?? "none"],
+    warning: switchOffWarning(pane, source),
   };
 }

@@ -198,17 +198,12 @@ function trustProject(harness, repo) {
   writeSettings(file, { ...settings, projects: { ...settings.projects, [root]: { ...project, hasTrustDialogAccepted: true } } });
 }
 
-const callerUnattended = () => workmux.orchestratorOn(process.env.TMUX_PANE);
-
-function autonomyReason({ autonomy, source }) {
-  if (!source) return "not an orchestrator window";
-  return `orchestrator switch is ${autonomy === "codemaxxing" ? "on" : "off"}`;
-}
+const callerAutonomy = (dir) => workmux.autonomy(process.env.TMUX_PANE, dir);
 
 export function autonomyCmd(opts) {
-  const found = workmux.autonomy(process.env.TMUX_PANE);
+  const found = callerAutonomy();
   if (opts.json) return console.log(JSON.stringify(found));
-  console.log(`${found.autonomy} (${autonomyReason(found)})`);
+  console.log(`${found.autonomy} (${found.reason})`);
   if (found.warning) console.error(`warning: ${found.warning}`);
 }
 
@@ -381,7 +376,7 @@ export function spawnCmd(requested, branch, opts) {
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
-      autonomy: opts.codemaxxing || callerUnattended() ? "codemaxxing" : undefined });
+      autonomy: opts.codemaxxing || callerAutonomy(opts.repo).autonomy === "codemaxxing" ? "codemaxxing" : undefined });
   } catch (e) {
     if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
@@ -402,7 +397,8 @@ export function spawnCmd(requested, branch, opts) {
 
 const handoffHint = (w) => `hand off with \`fleet-worker handoff ${targetOf(w)}\``;
 
-const isCodemaxxing = (w) => w?.autonomy === "codemaxxing" || callerUnattended();
+const isCodemaxxing = (w) =>
+  w?.autonomy === "codemaxxing" || callerAutonomy(w?.repo).autonomy === "codemaxxing";
 
 /** Under codemaxxing the runtime auto-answers worker gates instead of relaying them. */
 function codemaxxingHint(w) {

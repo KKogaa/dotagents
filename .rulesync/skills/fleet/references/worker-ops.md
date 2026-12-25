@@ -265,18 +265,17 @@ Copilot ones included: tell the human where, and don't ask its question or offer
 
 ## Codemaxxing (unattended runs)
 
-Only the orchestrator's own switch makes a run unattended: `workmux orchestrator --codemaxxing`,
-`C` on its dashboard row, or `workmux codemaxxing on --orchestrator <name>`. The project setting
-alone doesn't make a run unattended, and neither does the global one: they only make agents skip
-permission prompts, so an attended run in such a project can still see few prompts. The human's
-own session, outside an orchestrator window, is always attended.
+Any one of three settings makes a run codemaxxing: your orchestrator's own switch (the
+workmux window option, `workmux orchestrator --codemaxxing`, or Tab in the dashboard picker),
+the project's codemaxxing setting, or the global one (`workmux codemaxxing status`).
 
-`fleet-worker autonomy [--json]` reads that switch from your own pane's window and prints
-`codemaxxing` or `attended`, then which switch decided. When the project or global setting is on
-but the orchestrator's switch is off, it also warns on stderr (`warning` in `--json`): tell the
-human once, keep every gate, and never turn the switch on yourself. A worker follows the
-`Autonomy:` line in its task, not this command. Run it at start and before any gate; attended
-changes nothing. Under codemaxxing:
+`fleet-worker autonomy [--json]` prints `codemaxxing` or `attended`, then which setting
+decided; `--json` names the `source` and the `reason`. When your orchestrator's own switch is
+off but the project or global setting is on, the run is still unattended and it warns
+(`warning` in `--json`): tell the human once which setting is why, and never change a setting
+yourself. A window can't be turned off while the project is on. Run it at start and before any
+gate; attended changes nothing.
+Under codemaxxing:
 
 - The human's goal approval covers the whole run: start the next waves without asking.
 - `spawn`/`handoff` record `autonomy: codemaxxing` on the worker, pass `--codemaxxing` to

@@ -3,13 +3,9 @@ import { fake, folder } from "./fakes.mjs";
 import fs from "node:fs";
 import { spawnCmd } from "../bin/lib/runtime.mjs";
 
-export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing, orchestratorOn = false } = {}) {
+export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing } = {}) {
   const repo = folder(t, "repo-");
   const names = Array.from({ length: live }, (_, i) => `w${i}`);
-  if (orchestratorOn) {
-    process.env.TMUX_PANE = "%9";
-    t.after(() => delete process.env.TMUX_PANE);
-  }
   const f = fake(t, (name, args) => {
     const line = args.join(" ");
     if (name === "sh") return { status: args.at(-1) === "claude" ? 0 : 1 };
@@ -21,7 +17,6 @@ export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing, orchestr
     if (name === "workmux" && args[0] === "path") return folder(t);
     if (name === "git" && line.includes("--show-toplevel")) return repo;
     if (name === "git" && line.includes("symbolic-ref")) return "origin/main";
-    if (name === "tmux" && orchestratorOn && args.at(-1) === "@workmux_orchestrator_codemaxxing") return "1\n";
     if (name === "gh" || name === "tmux") return { status: 1 };
   });
   t.mock.method(fs, "statfsSync", () => ({ bavail: freeGb, bsize: 1e9 }));

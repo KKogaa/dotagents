@@ -146,8 +146,8 @@ denied-call rules are in "Rules for every session and handoff" below.
 
 - **Autonomy:** run `fleet-worker autonomy` at start and before every gate. `codemaxxing` is
   unattended (every gate, dialog, and question is auto-answered and logged, and no agent ends a turn
-  with a question to the human); `attended` keeps every gate. Only the orchestrator's own switch
-  counts, never the project's codemaxxing setting.
+  with a question to the human); `attended` keeps every gate. The orchestrator's own switch, the
+  project's codemaxxing setting or the global one each make it `codemaxxing`.
 - **Merging:** the profile's "Merge policy" section says who merges and how; how the watcher
   behaves is in `references/merge.md`.
 - **Reviews:** `developer` runs the `reviewer` gate itself; spawn a reviewer worker only for

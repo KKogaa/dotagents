@@ -11,11 +11,7 @@ const rule = "─".repeat(80);
 const RISKY = [rule, " Bash command", " Remove the build folder", "╌".repeat(80), "   rm -rf /home/someone/build", "╌".repeat(80),
   " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " esc to cancel"].join("\n");
 
-function session(t, { codemaxxing = false, closes = true, project, orchestratorOn = false } = {}) {
-  if (orchestratorOn) {
-    process.env.TMUX_PANE = "%9";
-    t.after(() => delete process.env.TMUX_PANE);
-  }
+function session(t, { codemaxxing = false, closes = true, project } = {}) {
   const worktree = folder(t);
   let open = true;
   const f = fake(t, (name, args) => {
@@ -26,7 +22,6 @@ function session(t, { codemaxxing = false, closes = true, project, orchestratorO
     if (name === "workmux" && args[0] === "capture") return open ? RISKY : "Finished.";
     if (name === "workmux" && args.join(" ") === "codemaxxing status") return project;
     if (name === "tmux" && args[0] === "send-keys") open = !closes;
-    if (name === "tmux" && orchestratorOn && args.at(-1) === "@workmux_orchestrator_codemaxxing") return "1\n";
     if (name === "git" && args.includes("status")) return "";
     if (name === "gh" || name === "git") return { status: 1 };
   });
@@ -80,26 +75,14 @@ test("a wrong human id is refused under codemaxxing too", (t) => {
 
 const PROJECT_ON = "Codemaxxing is ON for this project (/repo/.workmux.yaml)\n";
 
-test("a project with codemaxxing on leaves an attended worker's dialog to the human", (t) => {
+test("a project with codemaxxing on answers an attended worker's dialog", (t) => {
   const s = session(t, { project: PROJECT_ON });
-  assert.equal(s.exit(() => waitFor("w", WAIT)), 2, s.text());
-  assert.deepEqual(s.keys(), []);
-});
-
-test("a project with codemaxxing on hands an attended worker off attended", (t) => {
-  const s = session(t, { project: PROJECT_ON });
-  assert.equal(s.exit(() => handoff("w", { json: true })), 0, s.text());
-  assert.doesNotMatch(s.text(), /codemaxxing/i);
-});
-
-test("an orchestrator whose switch is on answers an attended worker's dialog", (t) => {
-  const s = session(t, { orchestratorOn: true });
   s.exit(() => waitFor("w", WAIT));
   assert.equal(s.keys().length, 1, s.text());
 });
 
-test("an orchestrator whose switch is on hands an attended worker off unattended", (t) => {
-  const s = session(t, { orchestratorOn: true });
+test("a project with codemaxxing on hands an attended worker off unattended", (t) => {
+  const s = session(t, { project: PROJECT_ON });
   s.exit(() => handoff("w", { json: true }));
   assert.match(s.text(), /"autonomy": "codemaxxing"/);
 });
