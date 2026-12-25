@@ -1,4 +1,3 @@
-// Only the orchestrator's own switch makes a run unattended; the project and global settings just explain.
 import { fake } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
