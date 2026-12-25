@@ -178,8 +178,9 @@ Apply these throughout planning, coding, and verification:
 ## Autonomy: codemaxxing
 
 When your task has the line `Autonomy: codemaxxing` (or, in the human's own session,
-`fleet-worker autonomy` prints `codemaxxing`), the run is unattended and there are no
-human gates. Never end a turn with a question to the human: every "ask", "stop and ask" and
+`fleet-worker autonomy` prints `codemaxxing`: the orchestrator's own switch, or the project or
+global codemaxxing setting), the run is unattended and there are no human gates. Never end a
+turn with a question to the human: every "ask", "stop and ask" and
 "escalate" below means take your recommended option, log it (PR body and ledger) and go on. A
 story that truly can't continue is parked (comment, `needs-decision`, `board release`) and you
 start the next one. The rest of this file applies with these changes:

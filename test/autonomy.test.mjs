@@ -2,6 +2,7 @@
 import { fake } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { autonomyCmd } from "../bin/lib/runtime.mjs";
 import { autonomy } from "../bin/lib/workmux.mjs";
 
 const PROJECT_OFF = "Codemaxxing is OFF for this project (not set)\n";
@@ -39,4 +40,47 @@ test("both off is attended", (t) => {
 test("a workmux too old to answer is attended", (t) => {
   const status = { status: 2, stderr: "error: unrecognized subcommand 'codemaxxing'" };
   assert.deepEqual(answer(ask(t, { status })), { autonomy: "attended", source: null });
+});
+
+const GLOBAL_ON = `⚡ Codemaxxing is ON globally (applies to this project)\n${PROJECT_OFF}`;
+
+function command(t, { orchestrator = "", on = "", status = PROJECT_OFF } = {}, opts = {}) {
+  const tmux = { "@workmux_orchestrator": orchestrator, "@workmux_orchestrator_codemaxxing": on };
+  fake(t, (name, args) => {
+    if (name === "tmux") return tmux[args.at(-1)];
+    if (name === "workmux" && args.join(" ") === "codemaxxing status") return status;
+  });
+  const streams = { out: [], err: [] };
+  t.mock.method(console, "log", (line) => streams.out.push(line));
+  t.mock.method(console, "error", (line) => streams.err.push(line));
+  process.env.TMUX_PANE = "%1";
+  t.after(() => delete process.env.TMUX_PANE);
+  autonomyCmd(opts);
+  return streams;
+}
+
+const OFF = { orchestrator: "id-1\n" };
+
+test("the command says which setting decided after the word callers parse", (t) => {
+  const lines = [
+    [{ ...OFF, on: "1\n" }, "codemaxxing (orchestrator switch is on)"],
+    [{ status: PROJECT_ON }, "codemaxxing (project setting is on)"],
+    [{ status: GLOBAL_ON }, "codemaxxing (global setting is on)"],
+    [OFF, "attended (orchestrator switch, project setting and global setting are off)"],
+  ];
+  for (const [setup, line] of lines) assert.deepEqual(command(t, setup), { out: [line], err: [] });
+});
+
+test("an orchestrator whose switch is off is warned that the project setting makes it codemaxxing", (t) => {
+  const { out, err } = command(t, { ...OFF, status: PROJECT_ON });
+  assert.deepEqual(out, ["codemaxxing (project setting is on)"]);
+  assert.match(err.join("\n"), /own switch is off, but the run is codemaxxing because the project setting is on/);
+});
+
+test("--json carries the reason and the warning, and prints nothing on stderr", (t) => {
+  const { out, err } = command(t, { ...OFF, status: GLOBAL_ON }, { json: true });
+  const got = JSON.parse(out.join("\n"));
+  assert.deepEqual([got.autonomy, got.source, got.reason], ["codemaxxing", "global", "global setting is on"]);
+  assert.match(got.warning, /because the global setting is on/);
+  assert.deepEqual(err, []);
 });

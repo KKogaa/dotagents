@@ -158,11 +158,11 @@ export function hooksInstalled() {
   };
 }
 
-function windowCodemaxxing(pane) {
-  if (!pane) return false;
-  const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, "@workmux_orchestrator_codemaxxing"],
+function windowOption(pane, name) {
+  if (!pane) return "";
+  const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, name],
     { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
-  return r.status === 0 && r.stdout.trim() === "1";
+  return r.status === 0 ? r.stdout.trim() : "";
 }
 
 /** Outside a repo `workmux codemaxxing status` prints the global line and then exits non-zero, so ignore its exit code. */
@@ -173,8 +173,28 @@ function folderCodemaxxing(dir) {
   return on[1] === "globally" ? "global" : "project";
 }
 
+const REASONS = {
+  window: "orchestrator switch is on",
+  project: "project setting is on",
+  global: "global setting is on",
+  none: "orchestrator switch, project setting and global setting are off",
+};
+
+/** An orchestrator's own switch reads off while a project or global setting keeps its run unattended. */
+function switchOffWarning(pane, source) {
+  if (source !== "project" && source !== "global") return null;
+  if (!windowOption(pane, "@workmux_orchestrator")) return null;
+  return `this orchestrator's own switch is off, but the run is codemaxxing because the ${REASONS[source]}: ` +
+    "no gate asks the human";
+}
+
 /** workmux has no per-window off: turning a window off only unsets its option. */
 export function autonomy(pane, dir = process.cwd()) {
-  const source = windowCodemaxxing(pane) ? "window" : folderCodemaxxing(dir);
-  return source ? { autonomy: "codemaxxing", source } : { autonomy: "attended", source: null };
+  const source = windowOption(pane, "@workmux_orchestrator_codemaxxing") === "1" ? "window" : folderCodemaxxing(dir);
+  return {
+    autonomy: source ? "codemaxxing" : "attended",
+    source,
+    reason: REASONS[source ?? "none"],
+    warning: switchOffWarning(pane, source),
+  };
 }

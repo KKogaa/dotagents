@@ -202,7 +202,9 @@ const callerAutonomy = (dir) => workmux.autonomy(process.env.TMUX_PANE, dir);
 
 export function autonomyCmd(opts) {
   const found = callerAutonomy();
-  console.log(opts.json ? JSON.stringify(found) : found.autonomy);
+  if (opts.json) return console.log(JSON.stringify(found));
+  console.log(`${found.autonomy} (${found.reason})`);
+  if (found.warning) console.error(`warning: ${found.warning}`);
 }
 
 export const AUTONOMY_LINE = "Autonomy: codemaxxing";
