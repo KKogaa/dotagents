@@ -320,6 +320,12 @@ A worker whose status is done, that asks nothing and whose last message has a li
 `Final report:` is removed by `wait`, `send` and the timer sweep, with no idle wait, under the
 same rules as **Self** below; its last output is saved in `handoffs/`.
 
+A Claude Code report taller than the pane pushes its `Final report:` line off the screen, which has
+no scrollback. When the screen shows no such line, it is read from the last assistant message of the
+session transcript (the session id comes from workmux's state files): a later prompt or reply without
+the line, or a question anywhere in that message, keeps the worker. With no readable transcript only
+the screen counts.
+
 Workers are pruned automatically in three layers, all with the safety checks below. Run
 `fleet-worker cleanup --kill` for whatever is left when a story is Done (personal: merged or
 armed by `fleet-merge`; non-personal: PR created, reviewer passed, clean) or abandoned.

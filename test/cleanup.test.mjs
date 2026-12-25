@@ -1,8 +1,9 @@
 // Cleanup never removes a worktree or branch holding uncommitted or unmerged work.
 import { fake, folder } from "./fakes.mjs";
+import { agentState, assistant, transcript, user } from "./transcripts.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanup, waitFor } from "../bin/lib/runtime.mjs";
+import { cleanup, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
 const HEAD = "a".repeat(40);
@@ -14,7 +15,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
   const f = fake(t, (name, args) => {
     const line = args.join(" ");
     if (name === "workmux" && args[0] === "status") {
-      return JSON.stringify({ agents: agents ? [{ worktree: "w", project: "proj", status: "done", pane_id: "%1",
+      return JSON.stringify({ context: { instance: "test" }, agents: agents ? [{ worktree: "w", project: "proj", status: "done", pane_id: "%1",
         workdir: worktree, updated_ts: fresh ? Math.ceil(f.now() / 1000) + 1 : 1 }] : [] });
     }
     if (name === "workmux" && args[0] === "capture") return screen;
@@ -129,3 +130,54 @@ test("wait keeps a never-started worker that has commits", (t) => {
   assert.match(w.text(), /it has commits or a PR/);
   assert.deepEqual(w.removals(), []);
 });
+
+const LONG_REPORT = "Final report:\n- PR is open and reviewed";
+const SCREEN = "- left for the human: nothing";
+
+function offScreen(t, rows, { session = "s1", screen = SCREEN, ...options } = {}) {
+  const w = finishedWorker(t, { screen, fresh: true, ...options });
+  agentState("%1", w.worktree, session);
+  if (rows) transcript(w.worktree, "s1", rows);
+  return w;
+}
+
+const sweep = (w) => {
+  w.exit(() => cleanup({ kill: true, json: true }));
+  return JSON.parse(w.output.find((o) => o.startsWith("{")));
+};
+
+const report = [user("do it"), assistant("m1", LONG_REPORT)];
+
+test("the sweep removes a worker whose final report starts above the screen", (t) => {
+  const w = offScreen(t, report);
+  assert.deepEqual(sweep(w).killed, ["proj:w"], w.text());
+});
+
+for (const [what, run] of [["wait", wait], ["send", (w) => w.exit(() => sendCmd("w", "go on", { json: true }))]]) {
+  test(`${what} removes a worker whose final report starts above the screen`, (t) => {
+    const w = offScreen(t, report);
+    run(w);
+    assert.equal(w.removals().length, 1, w.text());
+  });
+}
+
+for (const [what, rows, options] of [
+  ["a later prompt", [...report, user("one more thing")]],
+  ["a later reply without the report line", [...report, user("and?"), assistant("m2", "Looking.")]],
+  ["a question above the screen", [assistant("m1", "Final report:\n**Should I merge it?**\n- details")]],
+  ["a question on the screen", report, { screen: "Should I push the branch?" }],
+  ["a running turn", report, { screen: "✻ Working (esc to interrupt)" }],
+  ["a subagent wait", report, { screen: "Waiting for the reviewer subagent." }],
+  ["uncommitted changes", report, { status: " M src/a.js\0" }],
+  ["an open PR", report, { pr: { ...merged, state: "OPEN" } }],
+  ["unpushed commits", report, { ahead: 1 }],
+  ["no transcript", null],
+  ["a damaged transcript", [assistant("m1", LONG_REPORT), "{"]],
+  ["no session id", report, { session: null }],
+]) {
+  test(`the sweep keeps a worker with an off-screen report and ${what}`, (t) => {
+    const w = offScreen(t, rows, options);
+    assert.deepEqual(sweep(w).killed, [], w.text());
+    assert.deepEqual(w.removals(), []);
+  });
+}

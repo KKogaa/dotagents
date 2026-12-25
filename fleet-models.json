@@ -94,6 +94,7 @@
     "spawn_lock_timeout_seconds": 330,
     "spawn_lock_poll_ms": 50,
     "capture_lines": 80,
+    "transcript_tail_bytes": 1048576,
     "quota_lines": 12,
     "stated_reset_pattern": "resets?\\s+(?:at|by|on)?\\s*(\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)",
     "turn_prompt_pattern": "^\\s*[❯>]\\s+\\S",
