@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog,
+  GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, messageReportsFinished, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog, showsReportLine,
 } from "./panes.mjs";
+import { lastAssistantMessage } from "./claude-transcript.mjs";
 import * as workmux from "./workmux.mjs";
 import { createPacer, lastSeqs, openWaiter } from "./events.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
@@ -634,7 +635,14 @@ function prunedResult(w) {
   return { outcome: `done; it pruned itself, its last output is in ${pruned.log}`, code: 0 };
 }
 
-const reportsFinished = (w, agent, text) => agent?.status === "done" && finalReport(text) &&
+// Claude Code's screen has no scrollback, so a long report pushes its own first line off it.
+function reportOffScreen(w, agent, text) {
+  if (w.harness !== "claude-code" || !text || showsReportLine(text)) return false;
+  return messageReportsFinished(lastAssistantMessage(agent.workdir, workmux.sessionId(agent.pane_id, agent.workdir)));
+}
+
+const reportsFinished = (w, agent, text) => agent?.status === "done" &&
+  (finalReport(text) || reportOffScreen(w, agent, text)) &&
   !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && !asksHuman(text) && !awaitsSubagent(text) &&
   !agyBackgroundTask(text, w.harness);
 

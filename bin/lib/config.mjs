@@ -15,4 +15,4 @@ export const OVERLAY = loaded.overlay;
 export const OVERLAY_APPLIED = loaded.overlay.applied;
 export const CONFIG = loaded.config;
 export const CONFIG_SHA256 = loaded.sha256;
-export const TERMINAL = { capture_lines: 80, gate_lines: 12, ...(CONFIG.workmux || {}) };
+export const TERMINAL = { capture_lines: 80, transcript_tail_bytes: 1048576, gate_lines: 12, ...(CONFIG.workmux || {}) };

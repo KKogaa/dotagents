@@ -81,6 +81,21 @@ export function list({ cwd, all = false, name, timeoutMs } = {}) {
 
 const stateDir = () => path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "workmux");
 
+/** The harness session in a pane, which `workmux status` leaves out: read from workmux's own state files. */
+export function sessionId(paneId, workdir) {
+  const dir = path.join(stateDir(), "agents");
+  try {
+    for (const name of fs.readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      const state = parseLine(fs.readFileSync(path.join(dir, name), "utf8"));
+      if (state?.pane_key?.instance === muxInstance && state.pane_key.pane_id === paneId &&
+        state.workdir === workdir) return state.agent_session_id ?? null;
+    }
+  } catch (e) {
+    if (!e.code) throw e;
+  }
+  return null;
+}
+
 const BOARD_SCHEMA = 1;
 
 export const supportsBoard = () => json(run(["board", "schema"]))?.v === BOARD_SCHEMA;

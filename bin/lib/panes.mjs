@@ -123,8 +123,17 @@ export function agyBackgroundTask(text, harness) {
   return agyFooterLines(lines).some((l) => AGY_BG_FOOTER.test(l));
 }
 
+const screenLines = (text) => aboveInputBox(aboveAgyBox(String(text || "").split("\n").map((l) => l.trim())));
+
+export const showsReportLine = (text) => screenLines(text).some((l) => FINAL_REPORT.test(l));
+
+export function messageReportsFinished(message) {
+  const lines = String(message || "").split("\n").map((l) => l.trim().replace(/^#+\s*/, "").replace(/[*_]+$/, ""));
+  return lines.some((l) => FINAL_REPORT.test(l)) && !lines.some((l) => asksHuman(l));
+}
+
 export function finalReport(text) {
-  const lines = aboveInputBox(aboveAgyBox(String(text || "").split("\n").map((l) => l.trim())));
+  const lines = screenLines(text);
   const report = lines.findLastIndex((l) => FINAL_REPORT.test(l));
   return report >= 0 && !lines.slice(report + 1).some((l) => NEXT_TURN.test(l));
 }
