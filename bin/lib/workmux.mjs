@@ -158,12 +158,14 @@ export function hooksInstalled() {
   };
 }
 
-function windowCodemaxxing(pane) {
-  if (!pane) return false;
-  const r = spawnSync("tmux", ["show-options", "-wqv", "-t", pane, "@workmux_orchestrator_codemaxxing"],
-    { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
-  return r.status === 0 && r.stdout.trim() === "1";
+function tmuxLine(args) {
+  const r = spawnSync("tmux", args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  return r.status === 0 ? r.stdout.trim() : "";
 }
+
+const windowOption = (pane, name) => (pane ? tmuxLine(["show-options", "-wqv", "-t", pane, name]) : "");
+
+export const orchestratorOn = (pane) => windowOption(pane, "@workmux_orchestrator_codemaxxing") === "1";
 
 /** Outside a repo `workmux codemaxxing status` prints the global line and then exits non-zero, so ignore its exit code. */
 function folderCodemaxxing(dir) {
@@ -173,8 +175,22 @@ function folderCodemaxxing(dir) {
   return on[1] === "globally" ? "global" : "project";
 }
 
-/** workmux has no per-window off: turning a window off only unsets its option. */
+function switchOffWarning(pane, project) {
+  const name = tmuxLine(["display-message", "-p", "-t", pane, "#{window_name}"]);
+  const where = project === "global" ? "for every project" : "for this project";
+  return `codemaxxing is on ${where} but this orchestrator's own switch is off, so gates still ask the human. ` +
+    "To run unattended, the human presses C on this orchestrator's row in `workmux dashboard` or runs " +
+    `\`workmux codemaxxing on --orchestrator ${shq(name)}\``;
+}
+
 export function autonomy(pane, dir = process.cwd()) {
-  const source = windowCodemaxxing(pane) ? "window" : folderCodemaxxing(dir);
-  return source ? { autonomy: "codemaxxing", source } : { autonomy: "attended", source: null };
+  const on = orchestratorOn(pane);
+  const orchestrator = on || windowOption(pane, "@workmux_orchestrator") !== "";
+  const project = folderCodemaxxing(dir);
+  return {
+    autonomy: on ? "codemaxxing" : "attended",
+    source: orchestrator ? "window" : null,
+    project,
+    warning: orchestrator && !on && project ? switchOffWarning(pane, project) : null,
+  };
 }

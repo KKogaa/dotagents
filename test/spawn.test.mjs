@@ -15,8 +15,14 @@ test("a spawn with room goes ahead", (t) => {
   assert.equal(f.added().length, 1);
 });
 
-test("a project with codemaxxing on gets an unattended worker", (t) => {
+test("a project with codemaxxing on still gets an attended worker", (t) => {
   const f = fleet(t, { codemaxxing: "⚡ Codemaxxing is ON for this project (/repo/.workmux.yaml)\n" });
+  assert.equal(f.spawn(), 0, f.text());
+  assert.ok(!f.added()[0].args.includes("--codemaxxing"), f.added()[0].line);
+});
+
+test("an orchestrator whose switch is on gets an unattended worker", (t) => {
+  const f = fleet(t, { orchestratorOn: true });
   assert.equal(f.spawn(), 0, f.text());
   assert.ok(f.added()[0].args.includes("--codemaxxing"), f.added()[0].line);
 });

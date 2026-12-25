@@ -60,12 +60,14 @@
 //   fleet-worker autonomy [--json]
 //       Prints "codemaxxing" when the caller's own pane's window has the workmux orchestrator's
 //       codemaxxing option (tmux @workmux_orchestrator_codemaxxing = 1; other windows are not
-//       consulted) or `workmux codemaxxing status` says it is on for this project or globally
-//       (spawn asks in --repo), else "attended". --json adds "source": "window", "project",
-//       "global" or null. A window can't be set off while the project is on: workmux only
-//       unsets the window option. Exit 0. spawn and handoff then record autonomy
-//       "codemaxxing" on the worker, pass --codemaxxing to `workmux add` and add the line
-//       "Autonomy: codemaxxing" to its task; --codemaxxing on either forces it.
+//       consulted), else "attended", then which switch decided in parentheses. The project and
+//       global codemaxxing settings never make a run unattended; when one is on but this
+//       orchestrator's switch is off, a warning on stderr says so. --json prints "autonomy",
+//       "source" ("window" in an orchestrator's window, else null), "project" ("project",
+//       "global" or null: the setting that is on) and "warning" (text or null). Exit 0.
+//       Under codemaxxing, spawn and handoff record autonomy "codemaxxing" on the worker, pass
+//       --codemaxxing to `workmux add` and add the line "Autonomy: codemaxxing" to its task;
+//       --codemaxxing on either forces it.
 //   fleet-worker handoff <worker> [--agent developer] [--from-model <model>] [--why quota|stuck|wrong-model|other] [--spawn] [--codemaxxing] [--json]
 //       Move a stopped worker's work to a new worker on the next available harness or
 //       quota pool: saves its uncommitted changes as a patch, writes a handoff prompt and

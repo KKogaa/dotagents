@@ -265,11 +265,18 @@ Copilot ones included: tell the human where, and don't ask its question or offer
 
 ## Codemaxxing (unattended runs)
 
-`fleet-worker autonomy [--json]` prints `codemaxxing` when your own pane's window has the
-workmux orchestrator option (`workmux orchestrator --codemaxxing`, or Tab in the dashboard
-picker), or `workmux codemaxxing status` says it is on for the project or globally, else
-`attended`; `--json` names the `source`. A window can't be turned off while the project is on. Run it at start and before any gate; attended changes nothing.
-Under codemaxxing:
+Only the orchestrator's own switch makes a run unattended: `workmux orchestrator --codemaxxing`,
+`C` on its dashboard row, or `workmux codemaxxing on --orchestrator <name>`. The project setting
+alone doesn't make a run unattended, and neither does the global one: they only make agents skip
+permission prompts, so an attended run in such a project can still see few prompts. The human's
+own session, outside an orchestrator window, is always attended.
+
+`fleet-worker autonomy [--json]` reads that switch from your own pane's window and prints
+`codemaxxing` or `attended`, then which switch decided. When the project or global setting is on
+but the orchestrator's switch is off, it also warns on stderr (`warning` in `--json`): tell the
+human once, keep every gate, and never turn the switch on yourself. A worker follows the
+`Autonomy:` line in its task, not this command. Run it at start and before any gate; attended
+changes nothing. Under codemaxxing:
 
 - The human's goal approval covers the whole run: start the next waves without asking.
 - `spawn`/`handoff` record `autonomy: codemaxxing` on the worker, pass `--codemaxxing` to
