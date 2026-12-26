@@ -491,14 +491,17 @@ for (const [what, screen, step, sent] of [
   });
 }
 
-test("a finished reviewer whose PR's owner is locked by another command stays", (t) => {
+test("a finished reviewer whose PR's owner is locked by another command stays, and it costs no try", (t) => {
   const w = finishedReviewer(t, removable);
   const unlock = workerLock("proj:author");
-  const r = w.finish();
+  for (let i = 0; i <= CONFIG.finish.max_tries; i++) {
+    const r = w.finish();
+    assert.deepEqual([r.code, r.step, r.taken], [0, "finish-owner", false]);
+    assert.match(r.note, /^proj:author: none \(another fleet-worker command is on it\)/);
+  }
   unlock();
-  assert.deepEqual([r.code, r.step, r.taken], [1, "finish-owner", false]);
-  assert.match(r.note, /^proj:author: none \(another fleet-worker command is on it\)/);
   assert.deepEqual(w.ran(/^(workmux remove|fleet-merge)/), []);
+  assert.equal(w.finish().taken, true);
 });
 
 test("a question finish can't answer parks the worker", (t) => {

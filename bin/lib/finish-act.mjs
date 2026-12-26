@@ -77,7 +77,7 @@ function merge(w, { pr }) {
 function finishOwner(w, facts, { finishOther }) {
   const owner = finishOther(readWorkers()[facts.owner]);
   const did = `${facts.owner}: ${owner.step} (${owner.note ?? owner.why})`;
-  if (owner.failed || owner.state === "busy") return { ok: false, note: did };
+  if (owner.failed || owner.state === "busy") return { ok: false, busy: !owner.failed, note: did };
   const { ok, note } = cleanUp(w);
   return { ok, note: `${did}; ${note}` };
 }
@@ -144,6 +144,10 @@ export function takeStep(w, next, facts, ctx) {
   ledger(w, `${step}: ${why}; ${done.note}`);
   if (done.ok) return { ...next, taken: true, note: done.note };
   if (done.park) return park(w, { ...next, why: done.note }, ctx.head);
+  if (done.busy) {
+    saveFinish(target, ctx.head, (entry) => ({ ...entry, turnId: null, tries: { ...entry.tries, [step]: entry.tries[step] - 1 }, actions: entry.actions - 1 }));
+    return { ...next, taken: false, note: done.note };
+  }
   saveFinish(target, ctx.head, (entry) => ({ ...entry, turnId: null }));
   return { ...next, taken: false, failed: true, note: done.note };
 }
