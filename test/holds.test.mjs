@@ -80,7 +80,8 @@ test("approve --human still takes a dialog id", () => {
   assert.equal(parseArgs(["approve", "w", "--human", "abc"]).opts.human, "abc");
 });
 
-for (const task of ["Fix it. Do NOT run fleet-merge.", "Open the PR without merging", "Push; the orchestrator merges.", "don't merge it"]) {
+for (const task of ["Do NOT merge until the human approves.", "Don't merge yet.", "Never merge.", "do not merge before #12 is in",
+  "Fix it. Do NOT run fleet-merge.", "Open the PR without merging", "Push; the orchestrator merges.", "don't merge it"]) {
   test(`no-merge wording is found in: ${task}`, () => assert.ok(noMergeOrder(task)));
 }
 
@@ -141,4 +142,31 @@ test("spawn --hold holds the branch, and codemaxxing rejects no-merge wording", 
   assert.match(f.text(), /record a hold instead/);
   assert.equal(f.run("feat/13-x", { hold: "live job", until: "human" }), 0, f.text());
   assert.deepEqual(listHolds().map((h) => [h.branch, h.until]), [["feat/13-x", "human"]]);
+});
+
+test("a failed spawn puts back the hold it replaced", (t) => {
+  const f = fleet(t, { respond: (name, args) => {
+    if (name === "git" && args.includes("get-url")) return URL;
+    if (name === "workmux" && args[0] === "add" && !args.includes("--help")) return { status: 1 };
+  } });
+  held(f.repo);
+  assert.equal(f.exit(() => spawnCmd("developer", undefined,
+    { prompt: "do it", repo: f.repo, "no-sync": true, pr: "5", hold: "other", until: "human" })), 1);
+  assert.deepEqual(listHolds().map((h) => h.reason), ["real database"]);
+});
+
+test("the watcher retries while auto-merge can't be turned off", (t) => {
+  let tries = 0;
+  const dir = folder(t);
+  const f = fake(t, (name, args) => {
+    if (name !== "gh") return;
+    if (args.includes("--disable-auto")) return { status: tries++ ? 0 : 1 };
+    if (args[1] === "view") return JSON.stringify(view);
+  });
+  writeState({ merges: { [`${SLUG}#5`]: { slug: SLUG, pr: 5, head: HEAD, repo: dir, autonomy: "codemaxxing", mode: "auto",
+    token: "t1", status: "armed", armedAt: new Date(f.now()).toISOString() } } });
+  held(dir);
+  f.exit(() => mergeWatch(`${SLUG}#5`, "t1"));
+  assert.equal(tries, 2);
+  assert.equal(readState().merges[`${SLUG}#5`].status, "held");
 });

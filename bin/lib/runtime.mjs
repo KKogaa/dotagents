@@ -19,7 +19,7 @@ import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
-import { addHold, removeHolds, activeHolds, disableAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
+import { addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
 import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
@@ -76,11 +76,9 @@ export function holdCmd(sel, opts) {
     const until = parseHoldUntil(opts.until);
     const { repo, slug } = holdRepo(opts);
     const hold = addHold({ slug, repo, pr, reason: opts.reason, until });
-    const gh = makeGhHelper();
-    const view = gh.json(["pr", "view", String(pr), "-R", slug, "--json", "autoMergeRequest"], slug, { cwd: repo });
-    if (view?.autoMergeRequest) disableAutoMerge(gh, slug, pr, repo);
-    console.log(describeHold(hold));
-    if (!view) console.error(`${program}: could not read PR #${pr}: if auto-merge is on, turn it off with \`gh pr merge ${pr} --disable-auto\``);
+    console.log(describeHold(hold.hold));
+    const problem = stopAutoMerge(makeGhHelper(), slug, pr, repo);
+    if (problem) die(`the hold is recorded, but ${problem}`);
   } catch (e) {
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
@@ -115,7 +113,7 @@ export function releaseCmd(sel, opts) {
 /** Text in quotes or backticks is being talked about, not ordered. */
 const NO_MERGE_ORDERS = [
   /\b(?:do not|don['’]t|never)\s+(?:run\s+(?:\S*\/)?fleet-merge|merge\s+(?:it\b|this\b|the pr\b|the pull request\b|your pr\b|pr\s*#?\d|#\d))/i,
-  /\b(?:do not|don['’]t)\s+merge\s*(?:[.;!)]|$)/im,
+  /\b(?:do not|don['’]t|never)\s+merge\s*(?:[.;!)]|$|(?:yet|until|before|unless|the branch)\b)/im,
   /\bwithout merging(?!\s+(?:main|master|develop|the base))\b/i,
   /\b(?:the )?orchestrator (?:merges|will merge|does the merg)/i,
   /\bleave (?:it|the pr|the pull request) unmerged\b/i,
@@ -423,9 +421,12 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   let trustDir;
   let trusted;
   let addedAt;
-  // before the worker exists, so it can't merge ahead of its hold
-  const held = hold ? addHold({ ...hold, repo: mainRoot(repo), ...(pr ? { pr: Number(pr) } : { branch: localBranch }) }) : null;
+  let held = null;
   try {
+    // before the worker exists, so it can't merge ahead of its hold
+    if (hold) held = addHold({ ...hold, repo: mainRoot(repo), ...(pr ? { pr: Number(pr) } : { branch: localBranch }) });
+    const problem = held && pr ? stopAutoMerge(makeGhHelper(), hold.slug, Number(pr), repo) : null;
+    if (problem) console.error(`${program}: warning: ${problem}`);
     trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
     trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
     if (!foreign) trustProject(choice.harness, repo);
@@ -438,7 +439,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     }
   } catch (e) {
     removeWorkerTmp(tmpDir);
-    if (held) removeHolds([held], "the spawn failed");
+    if (held) undoHold(held);
     throw e;
   }
   removeReplacedWorkerTmp(project, name, repo);

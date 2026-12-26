@@ -104,8 +104,8 @@ export function merge(sel, opts) {
   const worker = target.worker || workerForPr(slug, number, pr.headRefName);
   const holds = activeHolds(gh, { slug, pr: number, branches: [pr.headRefName, worker?.branch] }, target.repo);
   if (holds.length) {
-    if (pr.autoMergeRequest) disableAutoMerge(gh, slug, number, target.repo);
-    die(`${key} is held, not merged: ${holds.map(describeHold).join("; ")}`);
+    const problem = pr.autoMergeRequest ? disableAutoMerge(gh, slug, number, target.repo) : null;
+    die(`${key} is held, not merged: ${holds.map(describeHold).join("; ")}${problem ? `; ${problem}` : ""}`);
   }
   if (pr.mergeable === "CONFLICTING") die(`${key} has conflicts with ${pr.baseRefName}: merge ${pr.baseRefName} into it first`);
   const prior = readState().merges?.[key];
@@ -159,12 +159,17 @@ function reportUnmerged(gh, m, why) {
   if (m.autonomy === "codemaxxing" && !alive && why !== "it was closed") spawnMergeFixer(gh, key, m, fix);
 }
 
-/** A hold placed after arming: stop without calling a fixer, since nothing is broken. */
-function stopForHold(gh, m, holds) {
-  if (m.mode === "auto") disableAutoMerge(gh, m.slug, m.pr, m.repo);
+/** A hold placed after arming: stop without calling a fixer, since nothing is broken. False to try again. */
+function stopForHold(gh, m, holds, expired) {
+  const problem = m.mode === "auto" ? disableAutoMerge(gh, m.slug, m.pr, m.repo) : null;
+  if (problem && !expired) {
+    console.log(`${problem}; retrying`);
+    return false;
+  }
   const why = holds.map(describeHold).join("; ");
-  updateMerge(mergeKey(m.slug, m.pr), { status: "held", note: why });
-  noteInLedger(m, `PR #${m.pr} (${m.slug}) was not merged: ${why}. Run fleet-merge ${m.pr} after the release.`);
+  updateMerge(mergeKey(m.slug, m.pr), { status: problem ? "failed" : "held", note: why });
+  noteInLedger(m, `PR #${m.pr} (${m.slug}) is held: ${why}. ${problem || `Run fleet-merge ${m.pr} after the release.`}`);
+  return true;
 }
 
 /** Codemaxxing: nobody is left to fix an unmerged PR, so start a codemaxxing developer on it (up to merge.max_fix_attempts). */
@@ -272,7 +277,7 @@ function watchFinished(gh, m, ctx) {
       : pr.mergeable === "CONFLICTING" ? `it has conflicts with ${pr.baseRefName}` : null;
   if (dead) return reportUnmerged(gh, m, dead), true;
   const holds = activeHolds(gh, { slug: m.slug, pr: m.pr, branches: [pr.headRefName] }, m.repo);
-  if (holds.length) return stopForHold(gh, m, holds), true;
+  if (holds.length) return stopForHold(gh, m, holds, expired);
   ctx.required ??= requiredChecks(gh, m.slug, pr.baseRefName, m.repo);
   const ci = ciState(gh, m, pr, ctx);
   if (ci.failed.length) return reportUnmerged(gh, m, `CI is red (${ci.failed.join(", ")})`), true;
