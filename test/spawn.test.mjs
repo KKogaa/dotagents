@@ -40,6 +40,28 @@ test("a spawn from an orchestrator's window records that window and its id", (t)
   assert.equal(parentOf(""), undefined);
 });
 
+test("--parent names the orchestrator of a worker spawned for someone else", (t) => {
+  const f = fleet(t);
+  assert.equal(f.spawn({ parent: "%9,id-1" }), 0, f.text());
+  assert.deepEqual(Object.values(readState().workers)[0].parent, { pane: "%9", orchestrator: "id-1" });
+  const bad = fleet(t);
+  assert.equal(bad.spawn({ parent: "id-1" }), 1);
+  assert.deepEqual(bad.added(), []);
+});
+
+test("a fork's open PR with our branch name does not block the spawn, our own does", (t) => {
+  const spawned = (isCrossRepository) => {
+    const f = fleet(t, { respond: (name, args) => {
+      if (name === "git" && args.includes("get-url")) return "https://github.com/KKogaa/proj.git";
+      if (name === "gh" && args[0] === "auth") return "token";
+      if (name === "gh" && args[1] === "list") return JSON.stringify([{ number: 9, headRefName: "feat/thing", isCrossRepository, url: "u" }]);
+    } });
+    f.spawn();
+    return f.added().length;
+  };
+  assert.deepEqual([spawned(true), spawned(false)], [1, 0]);
+});
+
 test("low disk space refuses before anything is created", (t) => {
   const f = fleet(t, { freeGb: 2 });
   assert.equal(f.spawn(), 3, f.text());

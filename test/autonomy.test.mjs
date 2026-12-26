@@ -87,6 +87,12 @@ test("--json carries the reason and the warning, and prints nothing on stderr", 
 
 const PARENT = { pane: "%1", orchestrator: "id-1" };
 
+test("--json names the orchestrator that called, or null outside one's window", (t) => {
+  const parentOf = (setup) => JSON.parse(command(t, setup, { json: true }).out.join("\n")).parent;
+  assert.deepEqual(parentOf(OFF), PARENT);
+  assert.equal(parentOf({}), null);
+});
+
 function workerNow(t, { orchestrator = "id-1\n", on = "", status = PROJECT_OFF, parent = PARENT, tmuxFails = false } = {}) {
   const tmux = { "@workmux_orchestrator": orchestrator, "@workmux_orchestrator_codemaxxing": on };
   fake(t, (name, args) => {

@@ -80,6 +80,27 @@ test("the worker told about a PR is the replacement that pushes to its branch, n
   assert.equal(readState().merges[KEY].worker, "proj:new");
 });
 
+const PARENT = { pane: "%9", orchestrator: "id-1" };
+
+test("the worker told about a PR is not its reviewer, nor ours with the same branch name as a fork's", (t) => {
+  const reviewer = { name: "r", project: "proj", role: "review", branch: "pr-5", pr: 5, path: "/gone/r" };
+  const own = { name: "own", project: "proj", role: "implement", branch: "feat", path: "/gone/own", parent: PARENT };
+  const armedFor = (pr) => {
+    const f = github(t, { pr, workers: [reviewer, own] });
+    assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());
+    return readState().merges[KEY];
+  };
+  assert.deepEqual([armedFor({}).worker, armedFor({}).parent], ["proj:own", PARENT]);
+  assert.equal(armedFor({ isCrossRepository: true }).worker, null);
+});
+
+test("a fixer belongs to the orchestrator the merge was armed under", (t) => {
+  const f = github(t, { pr: { statusCheckRollup: RED } });
+  watch(f, { autonomy: "codemaxxing", parent: PARENT });
+  const [{ args }] = f.ran(/^worker-cli spawn developer/);
+  assert.equal(args[args.indexOf("--parent") + 1], "%9,id-1");
+});
+
 test("a hold on the first worker's branch also holds a PR from its replacement's own branch", (t) => {
   const f = github(t, { pr: { headRefName: "feat-handoff-1" },
     workers: [{ name: "new", project: "proj", branch: "feat-handoff-1", pushTo: "feat", path: "/gone/new" }] });

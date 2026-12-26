@@ -2,7 +2,7 @@
 import "./isolate.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nextStep } from "../bin/lib/finish-step.mjs";
+import { nextStep, withLimits } from "../bin/lib/finish-step.mjs";
 
 const HEAD = "a".repeat(40);
 const LIMITS = { maxTries: 2, maxReviewRounds: 3 };
@@ -33,6 +33,7 @@ for (const [what, over, step, why] of [
   ["already pruned", { pruned: true }, "none", /cleaned up/],
   ["not a fleet worker", { recorded: false }, "none", /not a worker/],
   ["status unreadable", { turn: "unreadable" }, "none", /could not say/],
+  ["parked", { parked: { why: "asked 2 times" } }, "none", /asked 2 times; a new commit or finish --retry/],
   ["turn running", { turn: "working" }, "none", /turn is still running/],
   ["background task running", { turn: "background" }, "none", /background task/],
   ["subagent running", { turn: "subagent" }, "none", /subagent/],
@@ -74,6 +75,8 @@ for (const [what, over, step, why] of [
   ["findings, alive", BLOCKERS, "rework", /tell the worker/],
   ["ready with findings left", { review: { left: true } }, "rework", /left findings/],
   ["findings, gone", { ...BLOCKERS, ...gone }, "rework", /start a developer/],
+  ["findings, gone, another worker on it", { ...BLOCKERS, ...gone, onIt: "proj:next" }, "none", /proj:next is on #5/],
+  ["findings, alive, another worker on it", { ...BLOCKERS, onIt: "proj:next" }, "rework", /tell the worker/],
   ["findings after 3 rounds", STUCK, "handoff", /3 reviews/],
   ["findings after 3 rounds on hard", { ...STUCK, role: "hard" }, "park", /already on hard/],
   ["no verdict, reviewer live", { review: { ...NO_VERDICT.review, reviewerLive: true } }, "none", /a reviewer is on #5/],
@@ -106,4 +109,25 @@ for (const [what, over, step] of [
   ["a repo that isn't personal beats a hold", { personal: false, holds: ["held"] }, "stop"],
 ]) {
   test(what, () => assert.equal(nextStep(facts(over), LIMITS).step, step));
+}
+
+const CAPS = { maxTries: 2, maxActions: 12 };
+const saved = (over) => ({ turnId: 1, step: "ask", tries: {}, actions: 0, ...over });
+
+for (const [what, step, turnId, entry, expected] of [
+  ["a first step", "ask", 2, saved(), "ask"],
+  ["the same step on the same turn", "ask", 1, saved(), "none"],
+  ["another step on the same turn", "merge", 1, saved(), "merge"],
+  ["the same step after it failed", "ask", 1, saved({ turnId: null }), "ask"],
+  ["a gone agent, which has no turn", "review", null, saved({ turnId: null, step: "review" }), "review"],
+  ["a step tried twice on this commit", "rework", 2, saved({ tries: { rework: 2 } }), "park"],
+  ["another step tried twice", "rework", 2, saved({ tries: { ask: 2 } }), "rework"],
+  ["a second question after two answers", "answer", 2, saved({ tries: { answer: 2 } }), "answer"],
+  ["12 steps in all", "merge", 2, saved({ actions: 12 }), "park"],
+  ["12 steps in all and nothing to do", "none", 2, saved({ actions: 12 }), "none"],
+  ["12 steps in all and a push to report", "push", 2, saved({ actions: 12 }), "push"],
+]) {
+  test(`limits: ${what} gives ${expected}`, () => {
+    assert.equal(withLimits({ state: "s", step, why: "w" }, turnId, entry, CAPS).step, expected);
+  });
 }

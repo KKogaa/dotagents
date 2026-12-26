@@ -1,4 +1,4 @@
-// The finish dry run reads the worker, git and GitHub, says one next step and changes nothing.
+// finish reads the worker, git and GitHub and takes one next step; its dry run only says which.
 import { fake, folder, STATE_DIR } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import path from "node:path";
 import { finishCmd } from "../bin/lib/finish.mjs";
 import { addHold } from "../bin/lib/holds.mjs";
 import { blockedReason } from "../bin/lib/panes.mjs";
-import { readState, writeState } from "../bin/lib/state.mjs";
+import { readState, workerLock, writeState } from "../bin/lib/state.mjs";
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -23,12 +23,15 @@ const OFF = "Codemaxxing is OFF for this project (not set)\n";
 const DONE = { status: "done", updated_ts: 1 };
 
 function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: PR opened", pr = PR, record = {}, local = "feat",
-  remoteHead = HEAD, lsRemote, status = "", ghFails = false, others = {}, live = [], fetched = true, prBranch } = {}) {
+  remoteHead = HEAD, lsRemote, status = "", ghFails = false, others = {}, live = [], fetched = true, prBranch, respond = () => {} } = {}) {
   const repo = folder(t, "repo-");
   const worktree = folder(t);
   let asked = 0;
   const f = fake(t, (name, args) => {
+    const own = respond(name, args);
+    if (own !== undefined) return own;
     const line = args.join(" ");
+    if (name === "worker-cli") return JSON.stringify({ worker: "proj:new" });
     if (name === "workmux" && line === "codemaxxing status") return codemaxxing;
     if (name === "workmux" && args[0] === "status") {
       const agent = reads[Math.min(asked++, reads.length - 1)];
@@ -46,6 +49,7 @@ function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: P
       if (line.includes("--is-ancestor")) return { status: args.at(-1) === args.at(-2) ? 0 : 1 };
       if (line.includes("cat-file")) return fetched ? "" : { status: 1 };
       if (line.includes(" show ")) return { status: 1 };
+      if (line.includes(" diff ")) return "a.js";
     }
     if (name === "gh") {
       if (args[0] === "auth") return "token";
@@ -62,11 +66,18 @@ function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: P
     assert.equal(code, 0, f.text());
     return opts.json === false ? f.text() : JSON.parse(f.text());
   };
-  return { ...f, dryRun };
+  const finish = (opts = {}) => {
+    f.output.length = 0;
+    const code = f.exit(() => finishCmd("w", { json: true, ...opts }));
+    return { code, ...JSON.parse(f.text()) };
+  };
+  return { ...f, dryRun, finish, sends: () => f.ran(/^workmux send/), started: () => f.ran(/^worker-cli/), entry: () => readState().finishes?.["proj:w"] };
 }
 
 const stateFiles = () => Object.fromEntries(fs.readdirSync(STATE_DIR, { recursive: true })
   .map((name) => path.join(STATE_DIR, name)).filter((p) => fs.statSync(p).isFile()).map((p) => [p, fs.readFileSync(p, "utf8")]));
+
+const FINISH_LOG = path.join(STATE_DIR, "finish.jsonl");
 
 const READS = [
   /^workmux (status|capture|codemaxxing status)/,
@@ -83,15 +94,10 @@ test("a passed PR prints the state, one next step and the facts, and changes not
   assert.equal(text.match(/^step: /gm).length, 1);
   assert.match(text, new RegExp(`^why: run fleet-merge 7 --head ${HEAD}`, "m"));
   assert.match(text, /^ {2}review: .*"verdict":"ready"/m);
-  assert.deepEqual(stateFiles(), before);
+  const { [FINISH_LOG]: log, ...after } = stateFiles();
+  assert.deepEqual(after, before);
+  assert.equal(JSON.parse(log).step, "merge");
   assert.deepEqual(w.calls.map((c) => c.line).filter((line) => !READS.some((re) => re.test(line))), []);
-});
-
-test("without --dry-run it exits 1 and says why, before reading anything", (t) => {
-  const w = worker(t);
-  assert.equal(w.exit(() => finishCmd("w", {})), 1);
-  assert.match(w.text(), /can't act on a worker yet/);
-  assert.deepEqual(w.ran(/^gh /), []);
 });
 
 test("codemaxxing off now does nothing, whatever the worker's record says", (t) => {
@@ -238,3 +244,248 @@ test("a worker already handed off gets no next step", (t) => {
   assert.equal(r.step, "none");
   assert.match(JSON.stringify(r), /handed off to proj:w-handoff-1/);
 });
+
+const PUSH_IT = 'Both commits are done.\n\nJust tell me "push it" and I\'ll open the PR.';
+const unpushed = () => ({ screen: PUSH_IT, remoteHead: null, reads: [DONE], pr: { ...PR, state: "MERGED", headRefOid: OTHER } });
+const nextTurn = (options, at) => options.reads.push({ ...DONE, updated_ts: at });
+
+test("a worker that waits for \"push it\" is told once per turn, and after two turns the push is only reported", (t) => {
+  const options = unpushed();
+  const w = worker(t, options);
+  const first = w.finish();
+  assert.deepEqual([first.code, first.step, first.taken], [0, "ask", true], w.text());
+  assert.match(w.sends()[0].line, /push this branch to feat, open the PR, get the review/);
+  assert.equal(w.finish().step, "none");
+  assert.equal(w.sends().length, 1);
+  nextTurn(options, 2);
+  assert.equal(w.finish().step, "ask");
+  nextTurn(options, 3);
+  const third = w.finish();
+  assert.deepEqual([third.code, third.step, third.taken], [0, "push", false]);
+  assert.equal(w.sends().length, 2);
+  assert.deepEqual(w.ran(/^git .* (push|commit) /), []);
+});
+
+test("the text finish sends does not read as the worker's own report", (t) => {
+  const w = worker(t, unpushed());
+  w.finish();
+  const sent = w.sends()[0].args.at(-1);
+  for (const width of [40, 60, 80, 100]) {
+    const wrapped = sent.replace(new RegExp(`(.{1,${width}})( |$)`, "g"), "$1\n  ").trim();
+    assert.equal(blockedReason(`❯ ${wrapped}\n● On it.`), null, `${width}`);
+  }
+});
+
+test("a send that fails exits 1 and may be tried again on the same turn, twice in all", (t) => {
+  const w = worker(t, { ...unpushed(), respond: (name, args) => (name === "workmux" && args[0] === "send" ? { status: 1, stderr: "no pane" } : undefined) });
+  const first = w.finish();
+  assert.deepEqual([first.code, first.taken], [1, false]);
+  assert.match(first.note, /no pane/);
+  assert.equal(w.finish().code, 1);
+  assert.equal(w.finish().step, "push");
+});
+
+test("codemaxxing turned off while the facts were read takes no step", (t) => {
+  let gh = 0;
+  const w = worker(t, { ...unpushed(), respond: (name, args) => {
+    if (name === "gh") gh++;
+    if (gh && args.join(" ") === "codemaxxing status") return OFF;
+  } });
+  const r = w.finish();
+  assert.deepEqual([r.step, r.taken], ["none", false]);
+  assert.match(r.why, /turned off/);
+  assert.deepEqual(w.sends(), []);
+});
+
+test("a turn that changes while the facts were read takes no step", (t) => {
+  const w = worker(t, { ...unpushed(), reads: [DONE, DONE, DONE, { ...DONE, updated_ts: 2 }] });
+  assert.match(w.finish().why, /its turn changed/);
+  assert.deepEqual(w.sends(), []);
+});
+
+test("the default branch and a diverged branch are parked, never pushed", (t) => {
+  for (const options of [{ local: "main" }, { remoteHead: OTHER, pr: null }]) {
+    const w = worker(t, options);
+    const r = w.finish();
+    assert.deepEqual([r.step, r.taken], ["park", true]);
+    assert.deepEqual(w.ran(/^git .* push |^workmux send|^worker-cli|^fleet-merge/), []);
+  }
+});
+
+test("a worker another command has locked is left alone", (t) => {
+  const w = worker(t);
+  const unlock = workerLock("proj:w");
+  const r = w.finish();
+  unlock();
+  assert.deepEqual([r.code, r.state, r.step], [0, "busy", "none"]);
+  assert.deepEqual(w.ran(/^(gh|fleet-merge) /), []);
+  assert.equal(w.finish().step, "merge");
+});
+
+const red = { ...PR, statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "FAILURE" }] };
+const withEntry = (w, entry) => writeState({ ...readState(), finishes: { "proj:w": { head: HEAD, turnId: null, step: null, tries: {}, actions: 0, parked: null, ...entry } } });
+
+test("a step tried too often parks the worker until --retry", (t) => {
+  const w = worker(t, { pr: red });
+  withEntry(w, { tries: { rework: 2 }, actions: 2 });
+  assert.match(w.finish().why, /rework was tried 2 times/);
+  assert.equal(w.entry().parked.head, HEAD);
+  assert.deepEqual([w.finish().state, w.finish().step], ["parked", "none"]);
+  assert.deepEqual(w.sends(), []);
+  const again = w.finish({ retry: true });
+  assert.deepEqual([again.step, again.taken], ["rework", true]);
+  assert.deepEqual([w.entry().parked, w.entry().tries], [null, { rework: 1 }]);
+});
+
+test("a new commit gives new tries but not new steps in all", (t) => {
+  const w = worker(t, { pr: red });
+  withEntry(w, { head: OTHER, tries: { rework: 2 }, actions: 3, parked: { why: "tried", head: OTHER } });
+  assert.equal(w.finish().step, "rework");
+  withEntry(w, { head: OTHER, actions: 12 });
+  assert.match(w.finish().why, /finish took 12 steps/);
+  assert.equal(w.sends().length, 1);
+});
+
+test("a dry run saves no try, and --retry with it changes nothing", (t) => {
+  const w = worker(t, { pr: red });
+  withEntry(w, { tries: { rework: 2 }, parked: { why: "tried", head: HEAD } });
+  const before = w.entry();
+  assert.equal(w.dryRun({ retry: true }).step, "rework");
+  assert.deepEqual(w.entry(), before);
+});
+
+const removable = (name, args) => {
+  if (name === "fleet-merge") {
+    writeState({ ...readState(), merges: { [`${SLUG}#7`]: { status: "armed", head: HEAD, slug: SLUG, pr: 7, mode: "watch", updatedAt: new Date(Date.now()).toISOString() } } });
+    return "armed #7\n";
+  }
+  if (name === "workmux" && args[0] === "list") return "[]";
+};
+
+test("a passed PR is handed to fleet-merge at its reviewed head and the worker is removed", (t) => {
+  const w = worker(t, { respond: removable });
+  const r = w.finish();
+  assert.deepEqual([r.step, r.taken], ["merge", true], JSON.stringify(r));
+  assert.deepEqual(w.ran(/^fleet-merge/)[0].args, ["7", "--head", HEAD]);
+  assert.equal(w.ran(/^workmux remove/).length, 1, r.note);
+  assert.match(w.ran(/^workmux remove/)[0].line, /--keep-branch/);
+});
+
+test("a fleet-merge that refuses keeps the worker and says why", (t) => {
+  const w = worker(t, { respond: (name) => (name === "fleet-merge" ? { status: 1, stderr: "#7 is held\nmore" } : undefined) });
+  const r = w.finish();
+  assert.deepEqual([r.code, r.taken], [1, false]);
+  assert.match(r.note, /#7 is held$/);
+  assert.deepEqual(w.ran(/^workmux remove/), []);
+});
+
+const inRepo = (slug) => (name, args) => (name === "git" && args.includes("get-url") ? `https://github.com/${slug}.git` : removable(name, args));
+
+test("a passed PR in someone else's repo is left for a person and never reaches fleet-merge", (t) => {
+  const w = worker(t, { respond: inRepo("acme/proj") });
+  const r = w.finish();
+  assert.deepEqual([r.step, r.taken], ["stop", true], JSON.stringify(r));
+  assert.deepEqual(w.ran(/^fleet-merge/), []);
+  assert.equal(w.ran(/^workmux remove/).length, 1, r.note);
+});
+
+const PARENT = { pane: "%9", orchestrator: "id-1" };
+const orchestrated = (name, args) => {
+  if (name === "tmux" && args.at(-1) === "@workmux_orchestrator") return "id-1\n";
+};
+
+for (const [what, pr, agent, prompt] of [
+  ["no review", { ...PR, reviews: [] }, "reviewer", /^Review PR #7 /],
+  ["red CI", red, "developer", /red CI/],
+]) {
+  test(`a gone worker whose PR has ${what} gets a ${agent} under the same orchestrator`, (t) => {
+    const w = worker(t, { reads: [null], pr, record: { parent: PARENT }, respond: orchestrated });
+    const r = w.finish();
+    assert.equal(r.taken, true, JSON.stringify(r));
+    const [{ args, opts }] = w.started();
+    assert.deepEqual(args.slice(0, 4), ["spawn", agent, "--pr", "7"]);
+    assert.equal(opts.env.GH_TOKEN, "token");
+    assert.equal(args[args.indexOf("--parent") + 1], "%9,id-1");
+    assert.match(args[args.indexOf("--prompt") + 1], prompt);
+  });
+}
+
+test("a PR stuck after 3 reviews is handed off, with the worker unlocked for it", (t) => {
+  const reviews = [1, 2, 3].map((n) => ({ ...PR.reviews[0], body: REPORT.replace("verdict=ready", "verdict=blockers"), submittedAt: `2026-01-0${n}T00:00:00Z` }));
+  let free;
+  const w = worker(t, { pr: { ...PR, reviews }, respond: (name) => {
+    if (name !== "worker-cli") return;
+    const unlock = workerLock("proj:w");
+    free = Boolean(unlock);
+    unlock?.();
+    return "{}";
+  } });
+  const r = w.finish();
+  assert.deepEqual([r.step, r.taken, free], ["handoff", true, true], JSON.stringify(r));
+  assert.deepEqual(w.started()[0].args.slice(0, 4), ["handoff", "proj:w", "--agent", "hard"]);
+  assert.equal(w.started()[0].opts.env.GH_TOKEN, "token");
+});
+
+function finishedReviewer(t, respond) {
+  const others = { "proj:author": { ...author, autonomy: "codemaxxing", harness: "claude-code" } };
+  const w = worker(t, { record: REVIEWER, others, respond });
+  writeState({ ...readState(), workers: { ...readState().workers, "proj:author": { ...readState().workers["proj:author"], path: readState().workers["proj:w"].path } } });
+  return w;
+}
+
+test("a finished reviewer whose PR's owner could not take its step stays, and says why", (t) => {
+  const w = finishedReviewer(t, (name, args) => (name === "fleet-merge" ? { status: 1, stderr: "#7 is held" } : removable(name, args)));
+  const r = w.finish();
+  assert.deepEqual([r.code, r.step, r.taken], [1, "finish-owner", false]);
+  assert.match(r.note, /^proj:author: merge .*#7 is held/);
+  assert.deepEqual(w.ran(/^workmux remove/), []);
+});
+
+test("a finished reviewer takes the next step of its PR's owner, then is removed", (t) => {
+  const w = finishedReviewer(t, removable);
+  const r = w.finish();
+  assert.equal(r.step, "finish-owner");
+  assert.match(r.note, /^proj:author: merge /, JSON.stringify(r));
+  assert.equal(w.ran(/^fleet-merge/).length, 1);
+  assert.ok(w.ran(/^workmux remove w/).length, r.note);
+});
+
+test("a gone worker whose PR another worker is on is left alone", (t) => {
+  const others = { "proj:next": { name: "next", project: "proj", role: "implement", branch: "pr-7", pr: 7 } };
+  const w = worker(t, { reads: [null], pr: red, others, live: [{ worktree: "next", project: "proj", status: "working" }] });
+  const r = w.finish();
+  assert.deepEqual([r.state, r.step], ["replaced", "none"]);
+  assert.deepEqual(w.started(), []);
+});
+
+test("a fork's PR from a branch named like ours is not the worker's", (t) => {
+  const r = worker(t, { pr: { ...PR, isCrossRepository: true } }).dryRun();
+  assert.deepEqual([r.state, r.facts.pr], ["no open PR", null]);
+});
+
+test("agy's open quota menu is a usage limit even while the status says working", (t) => {
+  const rule = "─".repeat(60);
+  const screen = ["● Working on demo-task", rule, "Quota limit reached", "Resets tomorrow at 12:50 AM.", "", "> Upgrade to Acme Pro", "  Not now", "",
+    "Keyboard: ↑/↓ Navigate · Enter Select · Esc Cancel", rule, "? for shortcuts            auto · Some Model · high"].join("\n");
+  const r = worker(t, { record: { harness: "agy" }, screen, reads: [{ ...DONE, status: "working" }] }).dryRun();
+  assert.deepEqual([r.facts.turn, r.step], ["limit", "none"]);
+});
+
+test("a worker that has not reported a turn yet is not finished", (t) => {
+  assert.equal(worker(t, { reads: [{ ...DONE, status: null }], screen: "" }).dryRun().facts.turn, "working");
+});
+
+for (const [what, screen, step, sent] of [
+  ["a question", "Which one should I use, A or B?", "answer", /Proceed with your recommended option/],
+  ["a transient rate limit", "HTTP 429 too many requests", "continue", /Continue where you left off/],
+  ["a subagent whose result never came", "Opened PR #7. Waiting for the reviewer subagent.", "none", /Collect the pending subagent result/],
+]) {
+  test(`a worker stopped at ${what} is told to go on, once per turn`, (t) => {
+    const w = worker(t, { screen });
+    const r = w.finish();
+    assert.deepEqual([r.code, r.step, r.taken], [0, step, true], JSON.stringify(r));
+    assert.equal(w.finish().taken, false);
+    assert.equal(w.sends().length, 1);
+    assert.match(w.sends()[0].line, sent);
+  });
+}

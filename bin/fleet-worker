@@ -3,7 +3,8 @@
 //
 //   fleet-worker spawn <role|agent> [<branch>] (--prompt-file f | --prompt text) [--repo dir]
 //                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker [--why reason]]
-//                     [--difficulty hard|standard|light] [--codemaxxing] [--hold reason --until pr|human] [--json]
+//                     [--difficulty hard|standard|light] [--codemaxxing] [--hold reason --until pr|human]
+//                     [--parent pane,orchestrator-id] [--json]
 //       Start a worker: picks the harness, writes the prompt (worker rules + task) and runs
 //       `workmux add <branch> -b -a <cmd> -P <prompt>` in the repo (default: the current one).
 //       The base defaults to origin/develop when it exists, else origin's default branch;
@@ -23,6 +24,8 @@
 //       in flight or an open PR, and names it; --pr and --from are not checked. Under
 //       codemaxxing it also rejects task text telling the worker not to merge: --hold records
 //       a hold on the PR the worker will open (on the branch until it has a number).
+//       The worker belongs to the orchestrator whose window ran spawn; finish and fleet-merge
+//       pass --parent to name the one of the worker they continue.
 //   fleet-worker hold <pr> --reason <text> --until <pr|human> [--repo dir]
 //       fleet-merge refuses the PR and names the reason. `--until <n>` is released once PR n is
 //       merged; `--until human` only by `release --human`. Turns auto-merge off if it is on.
@@ -74,7 +77,8 @@
 //       consulted) or `workmux codemaxxing status` says it is on for this project or globally
 //       (spawn asks in --repo), else "attended". Any one of the three is enough. The plain line
 //       adds in parentheses which one decided. --json prints "autonomy", "source" ("window",
-//       "project", "global" or null), "reason" (the same in words) and "warning": text when an
+//       "project", "global" or null), "reason" (the same in words), "parent" (the calling
+//       orchestrator's pane and id, or null) and "warning": text when an
 //       orchestrator's own switch is off but a project or global setting makes the run
 //       codemaxxing (also printed on stderr without --json), else null. A window can't be set
 //       off while the project is on: workmux only unsets the window option. Exit 0. spawn and
@@ -93,14 +97,23 @@
 //       when it did nothing, and one other candidate is tried (handoff.max_tries); then the old
 //       worker stays. A worker gets one replacement: a second handoff names it, and one that
 //       was interrupted goes on where it stopped. After handoff.max_rotations in a row it stops.
-//   fleet-worker finish <worker> --dry-run [--json]
-//       Print the one next step that takes the worker's work to a merged PR (reviewed, in someone
-//       else's repo), the state it is in and the facts read from its window, git and GitHub.
-//       Changes nothing. The step is "none" while its turn, a subagent or a background task runs,
-//       at a usage limit, or when codemaxxing is off now, whatever its prompt or record says: that
-//       is read from the switch of the orchestrator that spawned it, the project and the global
-//       setting. Reads a stopped worker twice, finish.settle_seconds apart. Without --dry-run it
-//       exits 1: taking the step is not built yet.
+//   fleet-worker finish <worker> [--dry-run] [--retry] [--json]
+//       Take the one next step that brings the worker's work to a merged PR (reviewed, in someone
+//       else's repo), and print it with the state and the facts read from its window, git and
+//       GitHub: tell the worker to go on, answer it, start a reviewer or a developer on its PR, hand
+//       it off to hard, run fleet-merge, or remove it. --dry-run only prints the step. When the agent
+//       is gone or was asked finish.max_tries times, committing, pushing and opening the PR are
+//       only printed too: taking those is not built yet.
+//       The step is "none" while its turn, a subagent or a background task runs, at a usage
+//       limit, when another fleet-worker command is on the worker, or when codemaxxing is off now,
+//       whatever its prompt or record says: that is read from the switch of the orchestrator that
+//       spawned it, the project and the global setting. Reads a stopped worker twice,
+//       finish.settle_seconds apart, and its status once more right before the step.
+//       One step is taken once per turn, finish.max_tries times per commit, and a worker gets
+//       finish.max_actions steps in all; after that, or when only a person can go on, it is
+//       parked: a new commit or --retry (which clears the counts) lets it go on. Every run adds a
+//       line to ~/.local/state/dotagents/finish.jsonl and every step one to the orchestrator
+//       ledger. Exit 1 when the step failed.
 //   fleet-worker cleanup [--repo dir] [--kill] [--kill-dirty] [--idle 24h] [--json]
 //   fleet-worker cleanup --self [--json]
 //       List finished workers: with no idle wait a merged/closed PR, an armed merge or a

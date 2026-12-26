@@ -13,10 +13,10 @@ import { recordFromReviews } from "./finding-kinds.mjs";
 import { activeHolds, describeHold, disableAutoMerge } from "./holds.mjs";
 
 const WORKER_CLI = path.join(ROOT, "bin", "lib", "worker-cli.mjs");
-const MERGE_CLI = path.join(ROOT, "bin", "fleet-merge");
+export const MERGE_CLI = path.join(ROOT, "bin", "fleet-merge");
 
 /** The only way to a worker from here: fleet-worker, as a subprocess. */
-const fleetWorker = (args, opts = {}) => spawnSync(process.execPath, [WORKER_CLI, ...args], { encoding: "utf8", ...opts });
+export const fleetWorker = (args, opts = {}) => spawnSync(process.execPath, [WORKER_CLI, ...args], { encoding: "utf8", ...opts });
 
 function fleetWorkerJson(args, opts = {}) {
   const r = fleetWorker([...args, "--json"], opts);
@@ -26,7 +26,9 @@ function fleetWorkerJson(args, opts = {}) {
 }
 
 const listWorkers = (sel, opts) => fleetWorkerJson(["list", ...(sel ? [sel] : [])], opts);
-const callerAutonomy = (repo) => fleetWorkerJson(["autonomy"], { cwd: repo }).autonomy;
+
+/** Names the orchestrator a new worker belongs to: the one that spawned `parent`'s worker, not the caller's window. */
+export const parentArgs = (parent) => (parent ? ["--parent", `${parent.pane},${parent.orchestrator}`] : []);
 
 const MERGE = { grace_seconds: 90, timeout_minutes: 60, poll_seconds: 30, max_poll_seconds: 300, max_fix_attempts: 2, ...(CONFIG.merge || {}) };
 
@@ -76,11 +78,11 @@ function mergeTarget(gh, sel, opts) {
 }
 
 /** The worker to tell about this PR: spawned on it, or working on its branch. */
-function workerForPr(slug, number, branch) {
-  const mine = listWorkers().filter((w) => w.role !== "reviewer" && !w.pruned && !handedOffTo(targetOf(w)) &&
+function workerForPr(slug, { number, headRefName, isCrossRepository }) {
+  const mine = listWorkers().filter((w) => w.role !== "review" && !w.pruned && !handedOffTo(targetOf(w)) &&
     parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"])) === slug);
   return mine.find((w) => String(w.pr) === String(number)) ||
-    mine.find((w) => branchesOf(w, inspectWorktree(w.path, "main").branch || w.branch).includes(branch)) || null;
+    (!isCrossRepository && mine.find((w) => branchesOf(w, inspectWorktree(w.path, "main").branch || w.branch).includes(headRefName))) || null;
 }
 
 function startWatcher(key, token, log, repo) {
@@ -102,7 +104,7 @@ export function merge(sel, opts) {
   if (pr.state === "MERGED") return console.log(`${key}: already merged`);
   if (pr.state !== "OPEN") die(`${key} is ${pr.state.toLowerCase()}`);
   if (pr.isDraft) die(`${key} is a draft`);
-  const worker = target.worker || workerForPr(slug, number, pr.headRefName);
+  const worker = target.worker || workerForPr(slug, pr);
   const holds = activeHolds(gh, { slug, pr: number, branches: [pr.headRefName, ...(worker ? branchesOf(worker) : [])] }, target.repo);
   if (holds.length) {
     const problem = pr.autoMergeRequest ? disableAutoMerge(gh, slug, number, target.repo) : null;
@@ -132,9 +134,11 @@ export function merge(sel, opts) {
   fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
   const log = path.join(handoffDir, `merge-${slug.replace("/", "-")}-${number}.log`);
   const token = `${Date.now()}-${process.pid}`;
-  const autonomy = worker?.autonomy === "codemaxxing" || callerAutonomy(repo) === "codemaxxing" ? "codemaxxing" : "attended";
+  const caller = fleetWorkerJson(["autonomy"], { cwd: repo });
+  const autonomy = [worker?.autonomy, caller.autonomy].includes("codemaxxing") ? "codemaxxing" : "attended";
+  const parent = worker?.parent ?? caller.parent ?? null;
   updateMerge(key, { slug, pr: number, head: pr.headRefOid, repo, worker: worker ? targetOf(worker) : null, autonomy,
-    mode, token, log, pid: null, status: "armed", note: null, armedAt: new Date().toISOString() });
+    mode, token, log, pid: null, status: "armed", note: null, parent, armedAt: new Date().toISOString() });
   const how = mode === "auto" ? "auto-merge armed" : "watcher armed";
   if (!startWatcher(key, token, log, repo)) {
     updateMerge(key, { status: mode === "auto" ? "armed" : "failed", note: "tmux run-shell failed" });
@@ -180,7 +184,7 @@ function spawnMergeFixer(gh, key, m, fix) {
     return noteInLedger(m, `PR #${m.pr} (${m.slug}): ${used} fixer attempt(s) failed: escalate to the human.`);
   }
   const r = fleetWorker(["spawn", "developer", "--pr", String(m.pr), "--repo", m.repo, "--name", `pr-${m.pr}-fix${used + 1}`,
-    "--codemaxxing", "--no-sync", "--json",
+    "--codemaxxing", "--no-sync", "--json", ...parentArgs(m.parent),
     "--prompt", `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`],
     { cwd: m.repo, env: gh.envFor(m.slug) });
   if (r.status !== 0) {

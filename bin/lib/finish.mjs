@@ -1,23 +1,25 @@
 import fs from "node:fs";
-import { die } from "./cli.mjs";
 import { CONFIG } from "./config.mjs";
-import { nextStep, outOfScope, turnIsOver } from "./finish-step.mjs";
+import { takeStep } from "./finish-act.mjs";
+import { nextStep, outOfScope, turnIsOver, withLimits } from "./finish-step.mjs";
 import {
-  DEFAULT_BASE_BRANCHES, checkResults, gitTry, inspectWorktree, isPersonalSlug, makeGhHelper, resolvePrForWorker, uncommittedPaths,
+  DEFAULT_BASE_BRANCHES, checkResults, gitTry, inspectWorktree, isInPr, isPersonalSlug, makeGhHelper, resolvePrForWorker, uncommittedPaths,
 } from "./git.mjs";
 import { describeHold, holdsOn } from "./holds.mjs";
 import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, originSlug, originalBase, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, headOf, originSlug, originalBase, quotaMenuOpen, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
-import { branchesOf, handedOffTo, mergeArmed, readWorkers, sleep, targetOf } from "./state.mjs";
+import {
+  appendFinishLog, branchesOf, handedOffTo, mergeArmed, readFinish, readWorkers, saveFinish, sleep, targetOf, workerLock,
+} from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
 const SETTLE_MS = CONFIG.finish.settle_seconds * 1000;
-const LIMITS = { maxTries: CONFIG.finish.max_tries, maxReviewRounds: CONFIG.finish.max_review_rounds };
+const LIMITS = { maxTries: CONFIG.finish.max_tries, maxActions: CONFIG.finish.max_actions, maxReviewRounds: CONFIG.finish.max_review_rounds };
 
-const isBusy = (w, agent, text) => !openHumanPrompt(text, w.harness) && (agent.status === "working" || isRunningFooter(text));
+const isBusy = (w, agent, text) => !openHumanPrompt(text, w.harness) && !quotaMenuOpen(w, text) && (agent.status === "working" || isRunningFooter(text));
 
 function turnOf(w, agent, text) {
   const settled = readTurn(w, agent, text);
@@ -77,8 +79,6 @@ function readWorktree(w) {
   }
 }
 
-const isInPr = (pr, oid) => pr?.headRefOid === oid || (pr?.commits ?? []).some((c) => c.oid === oid);
-
 function readRemote(w, { branch, head, ahead }, pr) {
   const isItsPr = Boolean(w.pr) && w.pr === pr?.number;
   const pushTo = isItsPr ? pr.headRefName : w.pushTo ?? branch;
@@ -108,13 +108,19 @@ function checksOf(pr) {
 
 const isReviewer = (w) => w.role === "review";
 
+const isCurrent = (w) => !w.pruned && !handedOffTo(targetOf(w));
+
+/** A reviewer that just started has no status yet. */
 function reviewerIsLive(w, pr, agents) {
-  return Object.values(readWorkers()).some((other) => isReviewer(other) && other.repo === w.repo && other.pr === pr.number &&
-    ["working", "waiting"].includes(agentFor(other, agents)?.status));
+  return Object.values(readWorkers()).some((other) => {
+    const agent = agentFor(other, agents);
+    return isReviewer(other) && isCurrent(other) && other.repo === w.repo && other.pr === pr.number && agent && !["done", "check"].includes(agent.status);
+  });
 }
 
-const ownerOf = (w, pr) => Object.values(readWorkers()).findLast((other) => !isReviewer(other) && other.repo === w.repo && !other.pruned && !handedOffTo(targetOf(other)) &&
-  (branchesOf(other).includes(pr.headRefName) || other.pr === pr.number));
+/** The workers that write to this PR. A fork's branch can have the same name as ours. */
+const writersOf = (w, pr) => Object.values(readWorkers()).filter((other) => !isReviewer(other) && isCurrent(other) && other.repo === w.repo &&
+  (other.pr === pr.number || (!pr.isCrossRepository && branchesOf(other).includes(pr.headRefName))));
 
 function readPr(w, slug, branch) {
   const gh = makeGhHelper();
@@ -125,14 +131,16 @@ function readPr(w, slug, branch) {
 function readReviewerFacts(w, slug) {
   const { unreadable, pr } = readPr(w, slug, null);
   if (unreadable) return { unreadable };
-  const owner = pr && ownerOf(w, pr);
+  const owner = pr && writersOf(w, pr).at(-1);
   return { owner: owner ? targetOf(owner) : null };
 }
 
 function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
   const { number, state, isDraft, headRefOid, headRefName, mergeable } = pr;
   const { active } = holdsOn(gh, { slug, pr: number, branches: [headRefName, ...branchesOf(w)] }, w.repo);
+  const onIt = writersOf(w, pr).find((other) => targetOf(other) !== targetOf(w) && agentFor(other, agents));
   return {
+    onIt: onIt ? targetOf(onIt) : null,
     pr: {
       number, state, isDraft, head: headRefOid, mergeable, checks: checksOf(pr),
       hasHead: isInPr(pr, head) || (state === "MERGED" && squashMatchesBase(w.path, baseRef, pr.mergeCommit?.oid)),
@@ -156,13 +164,13 @@ function readWorkFacts(w, slug) {
   return { git: { ...git, ...remote }, ...(pr ? readPrFacts(w, slug, gh, pr, { head: git.head, baseRef, agents }) : { pr: null }) };
 }
 
-export function readFacts(w) {
+export function readFacts(w, { tries = {}, parked = null } = {}) {
   const known = {
     autonomy: workerAutonomy(w), recorded: Boolean(readWorkers()[targetOf(w)]), pruned: Boolean(w.pruned),
     handedOffTo: handedOffTo(targetOf(w)),
-    worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries: {},
+    worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries, parked,
   };
-  if (outOfScope(known)) return known;
+  if (outOfScope(known) || parked) return known;
   const facts = { ...known, ...readTurnFacts(w) };
   if (!turnIsOver(facts) || facts.blocked) return facts;
   const slug = originSlug(w.repo);
@@ -170,20 +178,43 @@ export function readFacts(w) {
   return { ...facts, personal: isPersonalSlug(slug), ...(isReviewer(w) ? readReviewerFacts(w, slug) : readWorkFacts(w, slug)) };
 }
 
-export function finishWorker(w, { dryRun = false } = {}) {
-  if (!dryRun) die("finish can't act on a worker yet: pass --dry-run to see the next step");
-  const facts = readFacts(w);
-  return { worker: targetOf(w), ...nextStep(facts, LIMITS), facts };
+function runFinish(w, { dryRun, retry, unlock }) {
+  const target = targetOf(w);
+  const head = headOf(w);
+  if (retry && !dryRun) saveFinish(target, head, () => null);
+  const saved = readFinish(target, head, retry ? {} : undefined);
+  const facts = readFacts(w, saved);
+  const next = withLimits(nextStep(facts, LIMITS), facts.turnId, saved, LIMITS);
+  if (dryRun) return { ...next, taken: false, facts };
+  return { ...takeStep(w, next, facts, { head, unlock, finishOther: finishWorker }), facts };
+}
+
+const BUSY = { state: "busy", step: "none", why: "another fleet-worker command is on it", taken: false };
+
+export function finishWorker(w, { dryRun = false, retry = false } = {}) {
+  const worker = targetOf(w);
+  const unlock = dryRun ? null : workerLock(worker);
+  try {
+    const result = { worker, dryRun, ...(dryRun || unlock ? runFinish(w, { dryRun, retry, unlock }) : BUSY) };
+    appendFinishLog(result);
+    return result;
+  } finally {
+    unlock?.();
+  }
 }
 
 const shown = (value) => (typeof value === "string" ? value : JSON.stringify(value));
 
 export function finishCmd(sel, opts) {
-  const result = finishWorker(resolveWorker(sel), { dryRun: Boolean(opts["dry-run"]) });
-  if (opts.json) return console.log(JSON.stringify(result, null, 2));
-  const { worker, state, step, why, facts } = result;
-  console.log([
-    worker, `state: ${state}`, `step: ${step} (dry run, not taken)`, `why: ${why}`, "facts:",
+  const result = finishWorker(resolveWorker(sel), { dryRun: Boolean(opts["dry-run"]), retry: Boolean(opts.retry) });
+  console.log(opts.json ? JSON.stringify(result, null, 2) : asText(result));
+  if (result.failed) process.exit(1);
+}
+
+function asText({ worker, dryRun, state, step, why, taken, note, facts = {} }) {
+  const outcome = dryRun ? "dry run, not taken" : taken ? "taken" : "not taken";
+  return [
+    worker, `state: ${state}`, `step: ${step} (${outcome})`, `why: ${why}`, ...(note ? [`note: ${note}`] : []), "facts:",
     ...Object.entries(facts).filter(([, value]) => value !== undefined).map(([name, value]) => `  ${name}: ${shown(value)}`),
-  ].join("\n"));
+  ].join("\n");
 }
