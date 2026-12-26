@@ -17,8 +17,9 @@ import { reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
-  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
+  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
 } from "./state.mjs";
+import { addHold, removeHolds, activeHolds, disableAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
 import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
@@ -40,7 +41,126 @@ export function listCmd(sel) {
   const workers = sel ? [resolveWorker(sel)] : Object.values(readWorkers());
   const agents = workmux.status();
   const alive = (w) => Boolean(!w.pruned && w.path && fs.existsSync(w.path) && agentFor(w, agents));
-  console.log(JSON.stringify(workers.map((w) => ({ ...w, target: targetOf(w), alive: alive(w) })), null, 2));
+  const holds = listHolds();
+  const holdsOf = (w) => {
+    if (!holds.length || !w.repo) return [];
+    const target = { slug: originSlug(w.repo), pr: w.pr, branches: [w.branch] };
+    return holds.filter((h) => holdMatches(h, target));
+  };
+  const rows = workers.map((w) => {
+    const held = holdsOf(w);
+    return { ...w, target: targetOf(w), alive: alive(w), ...(held.length ? { holds: held } : {}) };
+  });
+  console.log(JSON.stringify(rows, null, 2));
+  // on stderr so the JSON array stays parseable; a hold can outlive its worker
+  for (const h of sel ? [] : holds) console.error(describeHold(h));
+}
+
+const originSlug = (repo) => parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
+
+function holdRepo(opts) {
+  const top = gitTry(opts.repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
+  if (!top) throw new FleetError(`${opts.repo || process.cwd()} is not a git repo`);
+  const repo = mainRoot(top);
+  const slug = originSlug(repo);
+  if (!slug) throw new FleetError(`${repo} has no GitHub origin`);
+  return { repo, slug };
+}
+
+const prNumber = (sel) => Number(String(sel).match(/^#?(\d+)$/)?.[1]) || null;
+
+export function holdCmd(sel, opts) {
+  try {
+    const pr = prNumber(sel);
+    if (!pr) throw new FleetError(`hold needs a PR number (got "${sel}"); for a PR that doesn't exist yet use spawn --hold`);
+    const until = parseHoldUntil(opts.until);
+    const { repo, slug } = holdRepo(opts);
+    const hold = addHold({ slug, repo, pr, reason: opts.reason, until });
+    const gh = makeGhHelper();
+    const view = gh.json(["pr", "view", String(pr), "-R", slug, "--json", "autoMergeRequest"], slug, { cwd: repo });
+    if (view?.autoMergeRequest) disableAutoMerge(gh, slug, pr, repo);
+    console.log(describeHold(hold));
+    if (!view) console.error(`${program}: could not read PR #${pr}: if auto-merge is on, turn it off with \`gh pr merge ${pr} --disable-auto\``);
+  } catch (e) {
+    if (e instanceof FleetError) die(e.message, e.code);
+    throw e;
+  }
+}
+
+export function releaseCmd(sel, opts) {
+  try {
+    const { repo, slug } = holdRepo(opts);
+    const pr = prNumber(sel);
+    const here = listHolds().filter((h) => h.slug === slug);
+    const head = pr && here.some((h) => h.branch)
+      ? makeGhHelper().json(["pr", "view", String(pr), "-R", slug, "--json", "headRefName"], slug, { cwd: repo })?.headRefName
+      : null;
+    const target = { slug, pr, branches: [pr ? head : sel] };
+    const mine = here.filter((h) => holdMatches(h, target));
+    if (!mine.length) throw new FleetError(`no hold on ${slug} ${pr ? `#${pr}` : `branch ${sel}`}`);
+    const free = mine.filter((h) => opts.human || h.until !== "human");
+    removeHolds(free, opts.human ? "by the human" : "release");
+    for (const h of free) console.log(`released: ${describeHold(h)}`);
+    const kept = mine.filter((h) => !free.includes(h));
+    if (kept.length) {
+      throw new FleetError(`${kept.map(describeHold).join("; ")}. Ask the human; only after their yes run \`fleet-worker release ${sel} --human\``);
+    }
+    if (pr) console.log(`merge it with \`fleet-merge ${pr}\``);
+  } catch (e) {
+    if (e instanceof FleetError) die(e.message, e.code);
+    throw e;
+  }
+}
+
+/** Text in quotes or backticks is being talked about, not ordered. */
+const NO_MERGE_ORDERS = [
+  /\b(?:do not|don['’]t|never)\s+(?:run\s+(?:\S*\/)?fleet-merge|merge\s+(?:it\b|this\b|the pr\b|the pull request\b|your pr\b|pr\s*#?\d|#\d))/i,
+  /\b(?:do not|don['’]t)\s+merge\s*(?:[.;!)]|$)/im,
+  /\bwithout merging(?!\s+(?:main|master|develop|the base))\b/i,
+  /\b(?:the )?orchestrator (?:merges|will merge|does the merg)/i,
+  /\bleave (?:it|the pr|the pull request) unmerged\b/i,
+];
+
+export function noMergeOrder(task) {
+  const unquoted = String(task).replace(/`[^`\n]*`|"[^"\n]*"|“[^”\n]*”/g, " … ");
+  for (const re of NO_MERGE_ORDERS) {
+    const found = unquoted.match(re);
+    if (found) return found[0].trim();
+  }
+  return null;
+}
+
+/** The open PR that already carries this story: same branch, same issue number in its branch, or closing it. */
+function openStoryPr(repo, branch, issue) {
+  const slug = originSlug(repo);
+  if (!slug) return { pr: null };
+  const prs = makeGhHelper().json(["pr", "list", "-R", slug, "--state", "open", "--limit", "200",
+    "--json", "number,headRefName,url,closingIssuesReferences"], slug, { cwd: repo });
+  if (!Array.isArray(prs)) return { pr: null, unread: slug };
+  const pr = prs.find((p) => p.headRefName === branch || (issue && (branchHasIssue(p.headRefName, issue) ||
+    p.closingIssuesReferences?.some((i) => i.number === issue))));
+  return { pr: pr || null };
+}
+
+const sameStory = (other, story) => other.branch === story.branch ||
+  Boolean(story.issue && branchIssue(other.branch) === story.issue);
+
+const finishedPlanner = (w, agent) => w.agent === "planner" && agent.status === "done";
+
+/** Run under the spawn lock: a recorded live worker, or a spawn still in flight, already has this story. */
+function refuseDuplicate(story) {
+  const state = readState();
+  const agents = workmux.status();
+  const live = Object.values(state.workers || {}).find((w) => {
+    const agent = agentFor(w, agents);
+    return !w.pruned && w.role !== "reviewer" && agent && sameStory(w, story) && w.path && fs.existsSync(w.path) &&
+      !finishedPlanner(w, agent) && mainRoot(w.repo) === story.repo;
+  });
+  const what = story.issue ? `issue #${story.issue}` : `branch ${story.branch}`;
+  if (live) throw new FleetError(`${what} already has a live worker: ${targetOf(live)} (branch ${live.branch})`);
+  const pending = readSpawnReservations(state, agents, Date.now()).find((r) => r.story &&
+    r.story.repo === story.repo && sameStory(r.story, story) && !(r.target && state.workers?.[targetOf(r.target)]));
+  if (pending) throw new FleetError(`${what} is being spawned right now (branch ${pending.story.branch})`);
 }
 
 export function notifyCmd(sel, text) {
@@ -56,15 +176,16 @@ const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
 const toWholeSeconds = (ms) => Math.floor(ms / 1000) * 1000;
 
-function reserveChoice(target, skip) {
+function reserveChoice(target, skip, story) {
   const releaseLock = acquireSpawnLock();
   try {
+    if (story) refuseDuplicate(story);
     const { role, choice, tried } = choose(target, skip, SOURCE);
     if (!choice) {
       const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
       throw new FleetError(`no harness available for ${role}\n${why}`, 3);
     }
-    return { role, choice, reservation: createSpawnReservation(choice) };
+    return { role, choice, reservation: createSpawnReservation(choice, story) };
   } finally {
     releaseLock();
   }
@@ -264,7 +385,7 @@ const mayStillBeRunning = (w, agent) => Boolean(agent) || (fs.existsSync(w.repo)
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
  */
-function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, reservation, autonomy }) {
+function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, reservation, autonomy, hold }) {
   const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
   const localBranch = branch || (pr ? `pr-${pr}` : null);
@@ -302,6 +423,8 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   let trustDir;
   let trusted;
   let addedAt;
+  // before the worker exists, so it can't merge ahead of its hold
+  const held = hold ? addHold({ ...hold, repo: mainRoot(repo), ...(pr ? { pr: Number(pr) } : { branch: localBranch }) }) : null;
   try {
     trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
     trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
@@ -315,6 +438,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     }
   } catch (e) {
     removeWorkerTmp(tmpDir);
+    if (held) removeHolds([held], "the spawn failed");
     throw e;
   }
   removeReplacedWorkerTmp(project, name, repo);
@@ -370,27 +494,59 @@ export function spawnCmd(requested, branch, opts) {
   if (shortage) die(shortage, 3);
   const target = targetByDifficulty(requested, { branch, repo: opts.repo, pr: opts.pr, difficulty: opts.difficulty });
   if (!opts["no-sync"]) sync({ quiet: true }, SOURCE);
+  const autonomy = opts.codemaxxing || callerAutonomy(opts.repo).autonomy === "codemaxxing" ? "codemaxxing" : undefined;
+  const order = autonomy && noMergeOrder(taskText);
+  if (order) {
+    die(`the task tells a codemaxxing worker not to merge ("${order}"). Drop that line and record a hold instead: ` +
+      "spawn --hold <reason> --until <pr|human>, or `fleet-worker hold <pr>` for an open PR");
+  }
+  let hold = null;
+  let story = null;
+  const warnings = warning ? [warning] : [];
+  try {
+    if (opts.hold !== undefined || opts.until !== undefined) {
+      hold = { slug: holdRepo(opts).slug, reason: opts.hold, until: parseHoldUntil(opts.until) };
+      if (!String(hold.reason || "").trim()) throw new FleetError("--until goes with --hold <reason>");
+    }
+    const top = gitTry(opts.repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
+    if (top && branch && !opts.pr && !opts.from) {
+      story = { repo: mainRoot(top), branch, issue: branchIssue(branch) };
+      const open = openStoryPr(story.repo, branch, story.issue);
+      if (open.pr) {
+        throw new FleetError(`${story.issue ? `issue #${story.issue}` : `branch ${branch}`} already has an open PR: ` +
+          `#${open.pr.number} (branch ${open.pr.headRefName}) ${open.pr.url}; continue it with spawn --pr ${open.pr.number}`);
+      }
+      if (open.unread) {
+        warnings.push(`could not list open PRs of ${open.unread}: duplicate PR check skipped`);
+        if (!opts.json) console.error(`${program}: warning: ${warnings.at(-1)}`);
+      }
+    }
+  } catch (e) {
+    if (e instanceof FleetError) die(e.message, e.code);
+    throw e;
+  }
   let w;
   let reservation;
   try {
-    const selected = reserveChoice(target, new Set(splitList(opts.skip)));
+    const selected = reserveChoice(target, new Set(splitList(opts.skip)), story);
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
-      autonomy: opts.codemaxxing || callerAutonomy(opts.repo).autonomy === "codemaxxing" ? "codemaxxing" : undefined });
+      autonomy, hold });
   } catch (e) {
     if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
   if (opts.json) {
-    console.log(JSON.stringify({ worker: targetOf(w), ...w, warnings: warning ? [warning] : [] }, null, 2));
+    console.log(JSON.stringify({ worker: targetOf(w), ...w, warnings }, null, 2));
     return;
   }
   console.log(`${targetOf(w)}: ${w.agent} on ${w.harness} ${w.model}${w.effort ? ` (effort ${w.effort})` : ""}, ` +
     `branch ${w.branch} ${w.pr ? `(PR #${w.pr})` : `from ${w.base}`}`);
   printBalanced(w.balanced);
   console.log(`  worktree: ${w.path}`);
+  if (hold) console.log(`  its PR is held: ${hold.reason}`);
   console.log(`  check it started: fleet-worker wait ${targetOf(w)} --first-turn`);
 }
 

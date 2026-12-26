@@ -128,13 +128,13 @@ export function readSpawnReservations(state, agents, now) {
   return reservations;
 }
 
-export function createSpawnReservation(choice) {
+export function createSpawnReservation(choice, story) {
   fs.mkdirSync(SPAWN_RESERVATIONS, { recursive: true, mode: 0o700 });
   const reservationPath = path.join(SPAWN_RESERVATIONS, `${randomUUID()}.json`);
   const temporary = `${reservationPath}.${randomUUID()}`;
   const expires_at = Date.now() + TERMINAL.add_timeout_seconds * 1000;
   fs.writeFileSync(temporary, JSON.stringify({
-    harness: choice.harness, model: choice.model, target: null, expires_at,
+    harness: choice.harness, model: choice.model, target: null, expires_at, ...(story ? { story } : {}),
   }), { mode: 0o600, flag: "wx" });
   fs.renameSync(temporary, reservationPath);
   return { path: reservationPath, created: false };

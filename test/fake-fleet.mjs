@@ -3,10 +3,13 @@ import { fake, folder } from "./fakes.mjs";
 import fs from "node:fs";
 import { spawnCmd } from "../bin/lib/runtime.mjs";
 
-export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing } = {}) {
+// respond(name, args) answers first; what it returns nothing for gets the usual answer
+export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing, respond = () => {} } = {}) {
   const repo = folder(t, "repo-");
   const names = Array.from({ length: live }, (_, i) => `w${i}`);
   const f = fake(t, (name, args) => {
+    const own = respond(name, args);
+    if (own !== undefined) return own;
     const line = args.join(" ");
     if (name === "sh") return { status: args.at(-1) === "claude" ? 0 : 1 };
     if (name === "toktop") return toktop?.(f.now());

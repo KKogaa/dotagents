@@ -3,7 +3,7 @@ import { die, parseArgs, printHelp, setProgram } from "./cli.mjs";
 import { syncRecentBoards } from "./board-sync.mjs";
 import { ROOT } from "./config.mjs";
 import {
-  answerCmd, autonomyCmd, cleanup, handoff, listCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
+  answerCmd, autonomyCmd, cleanup, handoff, holdCmd, listCmd, releaseCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
 } from "./runtime.mjs";
 
 setProgram("fleet-worker");
@@ -23,6 +23,8 @@ const commands = {
   },
   notify: () => notifyCmd(pos[0] || die("notify needs a worker name"), pos[1] || die("notify needs a text")),
   list: () => listCmd(pos[0]),
+  hold: () => holdCmd(pos[0] || die("hold needs a PR number"), opts),
+  release: () => releaseCmd(pos[0] || die("release needs a PR number or a branch"), opts),
 };
 if (!commands[cmd] || opts.help) {
   printHelp(path.join(ROOT, "bin", "fleet-worker"));

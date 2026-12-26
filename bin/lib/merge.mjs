@@ -10,6 +10,7 @@ import {
   gitTry, PERSONAL_OWNER, isPersonalSlug, parseRepoSlug, makeGhHelper, inspectWorktree, checkResults, ghCall, resolvePrForWorker,
 } from "./git.mjs";
 import { recordFromReviews } from "./finding-kinds.mjs";
+import { activeHolds, describeHold, disableAutoMerge } from "./holds.mjs";
 
 const WORKER_CLI = path.join(ROOT, "bin", "lib", "worker-cli.mjs");
 const MERGE_CLI = path.join(ROOT, "bin", "fleet-merge");
@@ -100,6 +101,12 @@ export function merge(sel, opts) {
   if (pr.state === "MERGED") return console.log(`${key}: already merged`);
   if (pr.state !== "OPEN") die(`${key} is ${pr.state.toLowerCase()}`);
   if (pr.isDraft) die(`${key} is a draft`);
+  const worker = target.worker || workerForPr(slug, number, pr.headRefName);
+  const holds = activeHolds(gh, { slug, pr: number, branches: [pr.headRefName, worker?.branch] }, target.repo);
+  if (holds.length) {
+    if (pr.autoMergeRequest) disableAutoMerge(gh, slug, number, target.repo);
+    die(`${key} is held, not merged: ${holds.map(describeHold).join("; ")}`);
+  }
   if (pr.mergeable === "CONFLICTING") die(`${key} has conflicts with ${pr.baseRefName}: merge ${pr.baseRefName} into it first`);
   const prior = readState().merges?.[key];
   if (prior?.status === "armed" && prior.head === pr.headRefOid && watcherAlive(prior)) {
@@ -108,7 +115,6 @@ export function merge(sel, opts) {
   const { failed } = checkResults(pr.statusCheckRollup);
   if (failed.length) die(`${key}: CI is red (${failed.join(", ")}): fix it, push and get the review again`);
 
-  const worker = target.worker || workerForPr(slug, number, pr.headRefName);
   const repo = worker?.repo ? (mainRepoRoot(worker.repo) || path.resolve(worker.repo)) : target.repo;
   // an auto-merge armed for an earlier commit would otherwise stay on
   if (pr.autoMergeRequest) ghCall(gh, ["pr", "merge", String(number), "-R", slug, "--disable-auto"], slug, { cwd: repo });
@@ -151,6 +157,14 @@ function reportUnmerged(gh, m, why) {
   updateMerge(key, { status: "failed", note: why });
   noteInLedger(m, `${fix} ${next}`);
   if (m.autonomy === "codemaxxing" && !alive && why !== "it was closed") spawnMergeFixer(gh, key, m, fix);
+}
+
+/** A hold placed after arming: stop without calling a fixer, since nothing is broken. */
+function stopForHold(gh, m, holds) {
+  if (m.mode === "auto") disableAutoMerge(gh, m.slug, m.pr, m.repo);
+  const why = holds.map(describeHold).join("; ");
+  updateMerge(mergeKey(m.slug, m.pr), { status: "held", note: why });
+  noteInLedger(m, `PR #${m.pr} (${m.slug}) was not merged: ${why}. Run fleet-merge ${m.pr} after the release.`);
 }
 
 /** Codemaxxing: nobody is left to fix an unmerged PR, so start a codemaxxing developer on it (up to merge.max_fix_attempts). */
@@ -257,6 +271,8 @@ function watchFinished(gh, m, ctx) {
     : pr.headRefOid !== m.head ? "a commit was pushed after the merge was armed"
       : pr.mergeable === "CONFLICTING" ? `it has conflicts with ${pr.baseRefName}` : null;
   if (dead) return reportUnmerged(gh, m, dead), true;
+  const holds = activeHolds(gh, { slug: m.slug, pr: m.pr, branches: [pr.headRefName] }, m.repo);
+  if (holds.length) return stopForHold(gh, m, holds), true;
   ctx.required ??= requiredChecks(gh, m.slug, pr.baseRefName, m.repo);
   const ci = ciState(gh, m, pr, ctx);
   if (ci.failed.length) return reportUnmerged(gh, m, `CI is red (${ci.failed.join(", ")})`), true;

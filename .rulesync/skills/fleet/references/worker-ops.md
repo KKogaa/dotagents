@@ -40,6 +40,16 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   touches the human's own workmux worktrees. For a one-off by hand,
   `workmux add <branch> -b -a "$(fleet-route pick developer --agent-cmd)" -P <prompt>` works
   too, but isn't recorded.
+- **One worker per story:** `spawn` refuses a branch or issue number that has a live worker, a
+  spawn in flight or an open PR, and names it (continue a PR with `spawn --pr`). `--pr`,
+  `--from` handoffs and merge fixers are not checked; a finished planner doesn't block.
+- **Holds, not "don't merge":** when a PR must not merge yet, record it; never write it into a
+  prompt (under codemaxxing `spawn` rejects that wording).
+  `fleet-worker spawn ... --hold "<reason>" --until <pr|human>` holds the PR the worker will open;
+  `fleet-worker hold <pr> --reason "<reason>" --until <pr|human>` holds an open one.
+  `--until <n>` is released once PR n is merged (merge order). `--until human` is for what only the
+  human can clear (passwords, real databases, starting live jobs): `fleet-worker release <pr> --human`
+  runs only after their yes. `list` and the ledger show holds.
 - **Disk space:** nothing starts while `/tmp`, or the disk of `workers.tmp_dir`, has less than
   `workers.min_free_gb` free (default 10, decimal GB; 0: off). `spawn` and `handoff --spawn`
   exit 3 naming the disk and what is free, and the foreman answers `idle` with that reason and
@@ -210,6 +220,8 @@ safely independent:
    - Merge order: 1. <repo/PR or story> -> 2. <repo/PR or story> (after upstream merges, merge the base into downstream branches)
    - Verification & review gate: every PR passes local checks, e2e (when configured), push gate, and the `reviewer` gate before Done
    ```
+   Where the order must hold at merge time, spawn the later worker with
+   `--hold "merge order" --until <earlier pr>`.
    Never skip verification, push confirmation, or reviewer gates for parallel speed.
 5. **Don't wait on CI:** start the next independent story as soon as a PR is open and waiting
    for CI. A worker waiting for CI doesn't hold a slot.
@@ -284,7 +296,8 @@ Under codemaxxing:
 - Every gate, permission dialog, question form, interrupted turn, and former hard stop is
   auto-answered with the recommended option (no hard stops under codemaxxing) and logged to
   the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`).
-- Merge as each repo's profile merge policy says.
+- Merge as each repo's profile merge policy says. To keep a PR unmerged, record a hold
+  ([Running workers](#running-workers)); the worker still runs `fleet-merge`, which refuses it.
 - Fix errors yourself: exit 4 or 6 → `fleet-worker handoff <worker> --spawn`; 7 → `wait
   --retry-rate-limit`; 5 → nudge (`send`); red CI or conflicts → the worker, or a fixer
   (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is
