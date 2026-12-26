@@ -21,9 +21,10 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   `spawn` adds the worker's exact worktree path to `trustedWorkspaces` in
   `~/.gemini/antigravity-cli/settings.json` first (agy doesn't trust subfolders of a trusted
   folder), and `cleanup` removes it with the worker. For Claude Code, see "Permission dialogs".
-  A `spawn --pr` worker checks out someone else's code, so nothing is trusted for it: tell the
-  human to accept the dialog in its window (`workmux dashboard`) after reading what the PR
-  changes, or `wait --first-turn` exits 6 there.
+  A `spawn --pr` worker checks out someone else's code, so nothing is trusted for it (nor for
+  its handoffs). Instead a harness that would ask is skipped with `would ask to trust the
+  folder`: agy unless the exact worktree path is already listed, Claude Code unless the repo's
+  main checkout is already trusted. With no other harness left, `spawn` fails with that reason.
 - **Spawn:** `spawn` picks the harness and model (SKILL.md, "Choosing the model"), writes the
   prompt (`worker-rules.md`, which makes the worker act **directly** as the agent, followed by
   your handoff) and runs `workmux add` in the repo:

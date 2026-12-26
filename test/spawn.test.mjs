@@ -2,7 +2,13 @@
 import { fleet } from "./fake-fleet.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeState } from "../bin/lib/state.mjs";
+import { readState, writeState } from "../bin/lib/state.mjs";
+import { handoff, spawnCmd } from "../bin/lib/runtime.mjs";
+import { CONFIG } from "../bin/lib/config.mjs";
+import { folder } from "./fakes.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 process.env.FLEET_ROUTE_TOKTOP = "off";
 
@@ -42,4 +48,63 @@ test("a harness marked exhausted gets no worker", (t) => {
   assert.equal(f.spawn(), 3, f.text());
   assert.match(f.text(), /marked exhausted/);
   assert.deepEqual(f.added(), []);
+});
+
+const AGY_LIST = path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
+const WORKTREE = "/work/proj__worktrees/pr-5";
+
+/** agy and Claude Code installed; agy trusts the listed folders. */
+function foreignFleet(t, { agyTrusts = [], claudeTrusts = true } = {}) {
+  fs.mkdirSync(path.dirname(AGY_LIST), { recursive: true });
+  fs.writeFileSync(AGY_LIST, JSON.stringify({ trustedWorkspaces: agyTrusts }));
+  const f = fleet(t, { trusted: claudeTrusts, respond: (name, args) => {
+    if (name === "sh") return { status: ["agy", "claude"].includes(args.at(-1)) ? 0 : 1 };
+    if (name === "workmux" && args.includes("--dry-run")) return `Worktree: ${WORKTREE}\n`;
+  } });
+  return {
+    ...f,
+    spawnPr: (opts = {}) => f.exit(() => spawnCmd("developer", undefined,
+      { prompt: "do it", repo: f.repo, "no-sync": true, json: true, pr: "5", ...opts })),
+    command: () => f.added()[0].args[f.added()[0].args.indexOf("-a") + 1],
+    agyList: () => JSON.parse(fs.readFileSync(AGY_LIST, "utf8")).trustedWorkspaces,
+  };
+}
+
+test("a --pr worker skips a harness that would ask to trust the folder", (t) => {
+  const f = foreignFleet(t);
+  assert.equal(f.spawnPr(), 0, f.text());
+  assert.match(f.command(), /\bclaude\b.*sonnet/);
+  assert.deepEqual(f.agyList(), []);
+});
+
+test("a --pr worker keeps a harness that already trusts its exact worktree", (t) => {
+  const f = foreignFleet(t, { agyTrusts: [WORKTREE] });
+  assert.equal(f.spawnPr(), 0, f.text());
+  assert.match(f.command(), /\bagy\b/);
+  assert.deepEqual(f.agyList(), [WORKTREE]);
+});
+
+test("a --pr spawn fails with the reason when every harness left would ask", (t) => {
+  const f = foreignFleet(t, { claudeTrusts: false });
+  assert.equal(f.spawnPr(), 3, f.text());
+  assert.match(f.text(), /agy \S+: would ask to trust the folder/);
+  assert.match(f.text(), /claude-code sonnet: would ask to trust the folder/);
+  assert.deepEqual(f.added(), []);
+});
+
+test("a handoff of a --pr worker picks no such harness and edits no trust list", (t) => {
+  const f = foreignFleet(t);
+  writeState({ workers: { "proj:old": { name: "old", project: "proj", repo: f.repo, path: folder(t), branch: "pr-5",
+    harness: "copilot", model: "auto", agent: "developer", pr: 5, foreign: true } } });
+  assert.equal(f.exit(() => handoff("proj:old", { spawn: true, json: true })), 0, f.text());
+  assert.match(f.command(), /\bclaude\b/);
+  assert.equal(readState().handoffs["proj:old"].harness, "claude-code");
+  assert.deepEqual(f.agyList(), []);
+});
+
+test("every role lists a harness without a folder-trust dialog", () => {
+  for (const [role, { candidates }] of Object.entries(CONFIG.roles)) {
+    assert.ok(candidates.some(({ harness }) =>
+      !CONFIG.harnesses[harness].trust_file && !CONFIG.harnesses[harness].project_trust_file), role);
+  }
 });

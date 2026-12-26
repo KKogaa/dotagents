@@ -174,15 +174,11 @@ const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
 const toWholeSeconds = (ms) => Math.floor(ms / 1000) * 1000;
 
-function reserveChoice(target, skip, story) {
+function reserveChoice(target, skip, story, refuse) {
   const releaseLock = acquireSpawnLock();
   try {
     if (story) refuseDuplicate(story);
-    const { role, choice, tried } = choose(target, skip, SOURCE);
-    if (!choice) {
-      const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
-      throw new FleetError(`no harness available for ${role}\n${why}`, 3);
-    }
+    const { role, choice } = chooseOrThrow(target, skip, refuse);
     return { role, choice, reservation: createSpawnReservation(choice, story) };
   } finally {
     releaseLock();
@@ -372,6 +368,44 @@ function plannedWorktree(args, repo) {
   return line.slice("Worktree:".length).trim();
 }
 
+const WOULD_ASK_TRUST = "would ask to trust the folder";
+
+/**
+ * For a worker on someone else's code, which gets no trust entry: why a harness would stop at
+ * its folder-trust dialog in the planned worktree, or null. agy (`trust_file`) needs the exact
+ * worktree path listed, Claude Code (`project_trust_file`) the main checkout trusted. Only reads
+ * the lists; one that can't be read counts as not trusted.
+ */
+function trustRefusal({ repo, branch, name, pr, base }) {
+  const top = gitTry(repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
+  if (!top) return undefined;
+  const args = [branch, "--name", name, ...(pr ? ["--pr", String(pr)] : ["--base", base])];
+  let worktree = null;
+  if (Object.values(CONFIG.harnesses).some((h) => h.trust_file)) {
+    try {
+      worktree = plannedWorktree(args, top);
+    } catch (e) {
+      if (!(e instanceof FleetError)) throw e;
+      console.error(`${program}: warning: ${e.message}`);
+    }
+  }
+  const root = mainRoot(top);
+  return (harness) => {
+    const { trust_file: list, project_trust_file: projects } = CONFIG.harnesses[harness] || {};
+    if (!list && !projects) return null;
+    try {
+      const settings = readSettings(homeFile(list || projects), "can't read the trust list");
+      const trusted = list
+        ? Array.isArray(settings.trustedWorkspaces) && settings.trustedWorkspaces.includes(worktree)
+        : settings.projects?.[root]?.hasTrustDialogAccepted === true;
+      return trusted ? null : WOULD_ASK_TRUST;
+    } catch (e) {
+      if (!(e instanceof FleetError)) throw e;
+      return `${WOULD_ASK_TRUST} (${e.message})`;
+    }
+  };
+}
+
 const removeReplacedWorkerTmp = (project, name, repo) => {
   const old = readWorkers()[`${project}:${name}`];
   if (old && mainRoot(old.repo) === mainRoot(repo)) removeWorkerTmp(old.tmpDir);
@@ -427,7 +461,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     if (hold) held = addHold({ ...hold, repo: mainRoot(repo), ...(pr ? { pr: Number(pr) } : { branch: localBranch }) });
     const problem = held && pr ? stopAutoMerge(makeGhHelper(), hold.slug, Number(pr), repo) : null;
     if (problem) console.error(`${program}: warning: ${problem}`);
-    trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
+    trustDir = !foreign && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
     trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
     if (!foreign) trustProject(choice.harness, repo);
     addedAt = Math.floor(Date.now() / 1000);
@@ -471,8 +505,8 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   return worker;
 }
 
-function chooseOrThrow(target, skip) {
-  const { role, choice, tried } = choose(target, skip, SOURCE);
+function chooseOrThrow(target, skip, refuse) {
+  const { role, choice, tried } = choose(target, skip, SOURCE, { refuse });
   if (choice) return { role, choice };
   const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
   throw new FleetError(`no harness available for ${role}\n${why}`, 3);
@@ -529,7 +563,16 @@ export function spawnCmd(requested, branch, opts) {
   let w;
   let reservation;
   try {
-    const selected = reserveChoice(target, new Set(splitList(opts.skip)), story);
+    const source = opts.from ? readWorkers()[opts.from] : null;
+    let refuse;
+    if (opts.pr || source?.pr || source?.foreign) {
+      const local = branch || (opts.pr ? `pr-${opts.pr}` : null);
+      if (local) {
+        refuse = trustRefusal({ repo: opts.repo, branch: local, name: opts.name || local.replace(/[/\\]/g, "-"),
+          pr: opts.pr, base: opts.pr ? null : opts.base || defaultBase(opts.repo || process.cwd()) });
+      }
+    }
+    const selected = reserveChoice(target, new Set(splitList(opts.skip)), story, refuse);
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
@@ -1250,16 +1293,17 @@ function planHandoff(sel, opts) {
   const target = targetByDifficulty(requested, { branch: w.branch, repo: w.repo, pr: w.pr });
   const autonomy = opts.codemaxxing || isCodemaxxing(w) ? "codemaxxing" : null;
   const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
-  const { role, choice } = chooseOrThrow(target, skip);
+  const suffix = Date.now().toString(36).slice(-5);
+  const branch = `${w.branch}-handoff-${suffix}`;
+  const name = `${w.name}-handoff-${suffix}`;
+  const refuse = w.pr || w.foreign ? trustRefusal({ repo: w.repo, branch, name, base: w.branch }) : undefined;
+  const { role, choice } = chooseOrThrow(target, skip, refuse);
 
   const dir = path.join(path.dirname(STATE), "handoffs");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stamp = stampNow();
   const changes = w.path && fs.existsSync(path.join(w.path, ".git"))
     ? exportChanges(w.path, path.join(dir, `${w.project}-${w.name}-${stamp}.patch`)) : null;
-  const suffix = Date.now().toString(36).slice(-5);
-  const branch = `${w.branch}-handoff-${suffix}`;
-  const name = `${w.name}-handoff-${suffix}`;
   const why = finding?.kind === "quota"
     ? `${w.harness} hit its quota (resets by ${finding.until})`
     : finding?.kind === "suspected" ? `${w.harness} showed a quota-like error with no reset time`
@@ -1293,7 +1337,7 @@ function planHandoff(sel, opts) {
     why: whyCode, reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
     ...(autonomy ? { autonomy } : {}),
-    role, choice, target, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
+    role, choice, target, refuse, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
     spawn: ["fleet-worker", "spawn", ...spawnArgs].map(shq).join(" "),
   };
 }
@@ -1306,7 +1350,7 @@ export function handoff(sel, opts) {
     if (shortage) throw new FleetError(shortage, 3);
     plan = planHandoff(sel, opts);
     if (opts.spawn) {
-      const selected = reserveChoice(plan.target, new Set(plan.skip));
+      const selected = reserveChoice(plan.target, new Set(plan.skip), null, plan.refuse);
       reservation = selected.reservation;
       plan.role = selected.role;
       plan.choice = selected.choice;
@@ -1337,7 +1381,7 @@ export function handoff(sel, opts) {
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
-  const { choice, role, target, skip, fromRunId, ...shown } = plan;
+  const { choice, role, target, refuse, skip, fromRunId, ...shown } = plan;
   if (opts.json) {
     console.log(JSON.stringify(shown, null, 2));
     return;

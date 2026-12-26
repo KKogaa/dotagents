@@ -111,9 +111,9 @@ Everything runs inside WSL; Windows only hosts it. Work through this list in ord
    (`doctor` checks both). `fleet-worker spawn` trusts each agy worker's worktree for you
    (it adds the exact path to `trustedWorkspaces` in
    `~/.gemini/antigravity-cli/settings.json`, since agy doesn't trust subfolders), except
-   a `--pr` worker, whose dialog you accept yourself. For
+   for `--pr` workers. For
    Claude Code it marks the repo's main checkout as trusted in `~/.claude.json` (not for
-   `--pr` workers).
+   `--pr` workers). A `--pr` worker never goes to a harness that would ask to trust its folder.
 9. **No per-repo registration.** Workers are plain git worktrees next to each repo, so
    there is nothing to register on a new machine.
 10. **Other skills** that other installers put in `~/.agents/skills` or

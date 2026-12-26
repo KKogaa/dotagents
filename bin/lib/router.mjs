@@ -696,13 +696,13 @@ export function agentCommand(c, extraEnv = {}) {
 }
 
 /** Why a candidate can't be picked now, or null when it can. */
-function skipReason(c, status, skip) {
+function skipReason(c, status, skip, refuse) {
   if (markKeys(c.harness, c.model).some((k) => skip.has(k))) return "skipped";
   const s = status[c.harness];
   if (!s?.available) return s ? s.reasons.join("; ") : "unknown harness";
   const pool = poolOf(c.harness, c.model);
   if (pool && s.pools?.[pool] && !s.pools[pool].available) return `${pool} pool ${s.pools[pool].reasons.join("; ")}`;
-  return null;
+  return refuse?.(c.harness) ?? null;
 }
 
 function resetTimeMs(q) {
@@ -808,12 +808,12 @@ function balance(allowed, status) {
   return { pick: winner.c, balanced };
 }
 
-export function choose(target, skip, source, { withUsage = true } = {}) {
+export function choose(target, skip, source, { withUsage = true, refuse } = {}) {
   const bad = disallowed();
   if (bad.length) die(`fleet-models.json uses models outside "allowed": ${bad.join(", ")}`);
   const [role, def] = roleFor(target);
   const status = harnessStatus(source, { withUsage });
-  const checked = def.candidates.map((c) => ({ c, skipped: skipReason(c, status, skip) }));
+  const checked = def.candidates.map((c) => ({ c, skipped: skipReason(c, status, skip, refuse) }));
   const allowed = checked.filter((x) => !x.skipped).map((x) => x.c);
   const { pick: c, balanced } = allowed.length ? balance(allowed, status) : {};
   const ahead = c ? checked.slice(0, def.candidates.indexOf(c)) : checked;
