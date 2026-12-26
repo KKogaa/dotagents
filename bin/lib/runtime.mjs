@@ -13,7 +13,7 @@ import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
 import { MAX_ROW_BYTES, countFailedReviews, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
 import { withInlineComments } from "./finding-kinds.mjs";
-import { reviewRounds } from "./reviews.mjs";
+import { reviewOnHead, reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
@@ -1358,10 +1358,6 @@ const IN_PROGRESS_STATUSES = new Set(["in progress", "doing", "in-progress"]);
 const CLEANUP_IDLE_HOURS = Number(CONFIG.cleanup?.idle_hours ?? 24);
 const SPARED_PROCESSES = CONFIG.cleanup?.spare_processes ?? [];
 
-const REVIEW_PASS_RE = /\b(listo para (fusionar|merge)|ready to merge)\b/i;
-
-const REVIEW_FAIL_RE = /\b(requiere (cambios|discusi[oó]n)|needs (changes|discussion)|cambios requeridos|listo tras corregir los bloqueantes|ready once the blockers are fixed)\b/i;
-
 function allCommitsOnRemote(worktree, baseRef) {
   if (!worktree || !baseRef) return false;
   const rawCommits = gitTry(worktree, ["rev-list", `${baseRef}..HEAD`]);
@@ -1410,28 +1406,6 @@ function squashMatchesBase(worktree, baseRef, mergeCommitOid) {
 
 function prCiNotRed(pr) {
   return Array.isArray(pr?.statusCheckRollup) && !checkResults(pr.statusCheckRollup).failed.length;
-}
-
-function prReviewerPassed(pr) {
-  if (String(pr?.reviewDecision || "").toUpperCase() === "APPROVED") return true;
-  const entries = [
-    ...(Array.isArray(pr?.reviews) ? pr.reviews : []),
-    ...(Array.isArray(pr?.comments) ? pr.comments : []),
-  ].map((item, idx) => ({
-    state: String(item?.state || "").toUpperCase(),
-    body: String(item?.body || ""),
-    at: Date.parse(item?.submittedAt || item?.createdAt || "") || 0,
-    idx,
-  })).sort((a, b) => (a.at - b.at) || (a.idx - b.idx));
-
-  let verdict = null;
-  for (const e of entries) {
-    if (e.state === "APPROVED") verdict = "pass";
-    else if (e.state === "CHANGES_REQUESTED") verdict = "fail";
-    else if (REVIEW_FAIL_RE.test(e.body)) verdict = "fail";
-    else if (REVIEW_PASS_RE.test(e.body)) verdict = "pass";
-  }
-  return verdict === "pass";
 }
 
 function extractIssueNumber(w, branch) {
@@ -1880,7 +1854,7 @@ function runCleanup(opts, only = null) {
     } else if (pr && pr.state === "OPEN") {
       if (prOwnedByOtherBranch && idlePastThreshold && !stoppedForCheck) {
         reason = "pr-superseded";
-      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && prReviewerPassed(pr) && prCiNotRed(pr)) {
+      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && reviewOnHead(pr).verdict === "ready" && prCiNotRed(pr)) {
         reason = "pr-ready-for-merge";
         resumeCommand = `fleet-worker spawn developer --pr ${pr.number} --repo ${shq(w.repo)} --prompt "<follow-up>"`;
       } else if (!prOwnedByOtherBranch && !stoppedForCheck && !nonPersonal && mergeArmed(slug, pr)) {

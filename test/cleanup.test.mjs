@@ -9,7 +9,7 @@ import { readState, writeState } from "../bin/lib/state.mjs";
 const HEAD = "a".repeat(40);
 
 function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr = null, ghFails = false, onRemote = false,
-  screen = "", agents = true, patchFails = false, fresh = false } = {}) {
+  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj" } = {}) {
   const repo = folder(t, "repo-");
   const worktree = folder(t);
   const f = fake(t, (name, args) => {
@@ -24,7 +24,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
       return "[]";
     }
     if (name === "git") {
-      if (line.includes("get-url")) return "https://github.com/KKogaa/proj.git";
+      if (line.includes("get-url")) return `https://github.com/${slug}.git`;
       if (line.includes("--show-toplevel")) return args.includes(process.cwd()) ? worktree : repo;
       if (line.includes("read-tree")) return patchFails ? { status: 128 } : "";
       if (line.includes("--abbrev-ref")) return "feat";
@@ -83,6 +83,16 @@ for (const [what, options, reason] of [
 }
 
 const open = { ...merged, state: "OPEN" };
+
+for (const [what, commit, killed] of [["its head commit", HEAD, ["proj:w"]], ["an older commit", "b".repeat(40), []]]) {
+  test(`cleanup ${killed.length ? "removes" : "keeps"} a work repo's worker whose open PR was reviewed as ready on ${what}`, (t) => {
+    const body = `Ready to merge\n<!-- dotagents-review verdict=ready commit=${commit} blocker=0 important=0 suggestion=0 -->\n<sub>reviewed by the dotagents reviewer</sub>`;
+    const w = finishedWorker(t, { ahead: 1, slug: "acme/proj", pr: { ...open, reviews: [{ state: "COMMENTED", body }] } });
+    assert.deepEqual(w.run().killed, killed, w.text());
+    assert.equal(w.removals().length, killed.length);
+  });
+}
+
 const self = (w) => w.exit(() => cleanup({ self: true, json: true }));
 const scheduled = (w) => w.ran(/^tmux run-shell/);
 

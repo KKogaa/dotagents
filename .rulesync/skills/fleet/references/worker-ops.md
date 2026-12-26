@@ -364,7 +364,7 @@ armed by `fleet-merge`; non-personal: PR created, reviewer passed, clean) or aba
 - Dry run: `fleet-worker cleanup [--repo <dir>] [--idle <dur>] [--json]` prints each
   candidate's reason and skip reasons.
 - Immediate (no idle wait): merged/closed PRs, 0-commit dead spawns (agent gone and
-  window closed), and armed personal PRs, non-personal open PRs that passed the reviewer gate with no failed check,
+  window closed), and armed personal PRs, non-personal open PRs whose current head commit passed the reviewer gate with no failed check,
   a clean tree, and nothing unpushed (prints the `fleet-worker spawn --pr` to resume).
 - Idle past `cleanup.idle_hours` (`fleet-models.json`, default 24h): finished 0-commit
   or pushed workers, reviewer workers, and superseded PRs.

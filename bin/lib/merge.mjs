@@ -98,6 +98,7 @@ export function merge(sel, opts) {
   const pr = gh.json(["pr", "view", String(number), "-R", slug, "--json", MERGE_VIEW_FIELDS], slug, { cwd: target.repo }) ||
     die(`could not read PR #${number} in ${slug}`);
   const key = mergeKey(slug, number);
+  if ("head" in opts && opts.head !== pr.headRefOid) die(`${key} is at ${pr.headRefOid}, not ${opts.head || "a given commit"}: not merged`);
   if (pr.state === "MERGED") return console.log(`${key}: already merged`);
   if (pr.state !== "OPEN") die(`${key} is ${pr.state.toLowerCase()}`);
   if (pr.isDraft) die(`${key} is a draft`);

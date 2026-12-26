@@ -396,7 +396,16 @@ already starts with that marker, update it instead of adding another
    `## Previous findings`. Write `0` for none.
 
    Leave out `start_line` and `start_side` for one-line anchors. Escape strings as
-   JSON (`\n`, `\"`, `\\`). If the call fails, show the error and post nothing else.
+   JSON (`\n`, `\"`, `\\`).
+
+   **If GitHub rejects the review** (HTTP 422, for example a bad line anchor), show the
+   error and post the same body once as a PR comment, with the findings of
+   `comments` written under `## Findings` and the same machine-readable line and signature
+   at the end. Without both, it doesn't count as a review:
+   `gh api -X POST repos/<owner>/<repo>/issues/<n>/comments -F body=@- <<'EOF'` … `EOF`
+
+   **If a permission rule refuses the call**, it stays refused: no comment, no other form.
+   Say so in your report and post nothing else.
 
 On a re-review, also reply on each previous finding's thread with its classification
 (**Fixed**, **Open** or **Answered**) and one line of reason:
@@ -407,8 +416,9 @@ close or edit the PR, never resolve threads, and no other `gh` writes.
 
 ### Re-review
 
-1. Find the previous review: the latest PR review whose body starts with
-   `## Verdict` (or `## Veredicto`, from older reviews), else the previous report in this conversation. Take its findings and
+1. Find the previous review: the latest PR review, or PR comment ending in the
+   reviewer's signature, whose body starts with `## Verdict` (or `## Veredicto`, from older
+   reviews), else the previous report in this conversation. Take its findings and
    reviewed commit. None: do a full review and say so.
 2. Check the reviewed commit is still in the history: `git merge-base --is-ancestor
    <sha> <head>`. If not (rebased or force-pushed), do a full review and say so.

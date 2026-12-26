@@ -62,6 +62,15 @@ for (const [what, options] of [
   });
 }
 
+for (const [what, head, code] of [["the PR's head", HEAD, 0], ["another commit", "b".repeat(40), 1], ["no value", undefined, 1]]) {
+  test(`merge --head with ${what} ${code ? "refuses and arms nothing" : "arms the merge"}`, (t) => {
+    const f = github(t);
+    assert.equal(f.exit(() => merge("5", { repo: f.dir, head })), code, f.text());
+    assert.equal(f.ran(/run-shell/).length, code ? 0 : 1);
+    assert.equal(readState().merges?.[KEY]?.head, code ? undefined : HEAD);
+  });
+}
+
 test("auto-merge is pinned to the reviewed head and needs required checks", (t) => {
   const f = github(t, { repo: { allow_auto_merge: true }, required: ["test"] });
   assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());

@@ -165,7 +165,7 @@ export function inspectWorktree(worktree, baseBranch) {
   return { exists: true, branch, headOid, dirty, commitsAhead, baseRef };
 }
 
-const PR_VIEW_FIELDS = "number,state,headRefOid,headRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision,autoMergeRequest,createdAt,mergedAt,closedAt,commits,files";
+const PR_VIEW_FIELDS = "number,state,isDraft,mergeable,headRefOid,headRefName,baseRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision,autoMergeRequest,createdAt,mergedAt,closedAt,commits,files";
 
 export function resolvePrForWorker(gh, slug, w, wtBranch) {
   if (!slug) return null;

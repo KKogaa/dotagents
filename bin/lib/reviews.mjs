@@ -51,10 +51,14 @@ function headingCounts(headings, verdict) {
   return headings.length || verdict ? counts : null;
 }
 
+const isSigned = (body) => body.trimEnd().endsWith(SIGNATURE);
+
+const markerIn = (lines) => lines.map((l) => l.match(MARKER_RE)).findLast(Boolean);
+
 /** Signed, or shaped like the reviewer's report. */
 function isReviewerReview(review) {
   const body = String(review.body || "");
-  if (body.trimEnd().endsWith(SIGNATURE)) return true;
+  if (isSigned(body)) return true;
   const line = verdictLine(unfencedLines(body));
   return Boolean(lineVerdict(line)) && REVIEWED_RE.test(line);
 }
@@ -114,7 +118,7 @@ function parseReview(review) {
   const oid = SHA_RE.test(review.commit?.oid || "") ? review.commit.oid : null;
   if (!isReviewerReview(review)) return { verdict: null, commit: oid, findings: null };
   const lines = unfencedLines(body);
-  const marker = lines.map((l) => l.match(MARKER_RE)).findLast(Boolean);
+  const marker = markerIn(lines);
   if (marker) {
     const [, verdict, commit, blocker, important, suggestion] = marker;
     return { verdict, commit, findings: { blocker: Number(blocker), important: Number(important), suggestion: Number(suggestion) } };
@@ -130,6 +134,28 @@ function isRound(review) {
   const state = String(review?.state || "").toUpperCase();
   if (state === "PENDING") return false;
   return state === "APPROVED" || state === "CHANGES_REQUESTED" || Boolean(String(review?.body || "").trim());
+}
+
+const GITHUB_VERDICTS = { APPROVED: "ready", CHANGES_REQUESTED: "blockers" };
+
+function gateVerdict(entry) {
+  const body = String(entry.body || "");
+  const at = Date.parse(entry.submittedAt || entry.createdAt) || 0;
+  const marker = isSigned(body) ? markerIn(unfencedLines(body)) : null;
+  if (marker) return { verdict: marker[1], commit: marker[2], at, byReviewer: true };
+  const verdict = GITHUB_VERDICTS[String(entry.state || "").toUpperCase()] ?? null;
+  return { verdict, commit: entry.commit?.oid ?? null, at, byReviewer: false };
+}
+
+export function reviewOnHead(pr) {
+  const verdicts = [...(pr?.reviews || []).filter(isRound), ...(pr?.comments || [])]
+    .map(gateVerdict)
+    .filter((v) => v.verdict)
+    .sort((a, b) => a.at - b.at);
+  const latest = verdicts.at(-1);
+  const commit = latest?.commit ?? null;
+  const onHead = Boolean(commit) && commit === pr.headRefOid;
+  return { verdict: onHead ? latest.verdict : null, commit, onHead, rounds: verdicts.filter((v) => v.byReviewer).length };
 }
 
 export function reviewRounds(pr) {
