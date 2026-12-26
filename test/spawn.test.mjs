@@ -53,12 +53,12 @@ test("a harness marked exhausted gets no worker", (t) => {
 const AGY_LIST = path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
 const WORKTREE = "/work/proj__worktrees/pr-5";
 
-function foreignFleet(t, { agyTrusts = [], claudeTrusts = true } = {}) {
+function foreignFleet(t, { agyTrusts = [], claudeTrusts = true, dryRunFails = false } = {}) {
   fs.mkdirSync(path.dirname(AGY_LIST), { recursive: true });
   fs.writeFileSync(AGY_LIST, JSON.stringify({ trustedWorkspaces: agyTrusts }));
   const f = fleet(t, { trusted: claudeTrusts, respond: (name, args) => {
     if (name === "sh") return { status: ["agy", "claude"].includes(args.at(-1)) ? 0 : 1 };
-    if (name === "workmux" && args.includes("--dry-run")) return `Worktree: ${WORKTREE}\n`;
+    if (name === "workmux" && args.includes("--dry-run")) return dryRunFails ? { status: 1 } : `Worktree: ${WORKTREE}\n`;
   } });
   return {
     ...f,
@@ -81,6 +81,21 @@ test("a --pr worker keeps a harness that already trusts its exact worktree", (t)
   assert.equal(f.spawnPr(), 0, f.text());
   assert.match(f.command(), /\bagy\b/);
   assert.deepEqual(f.agyList(), [WORKTREE]);
+});
+
+test("an agy trust list that can't be read counts as not trusted", (t) => {
+  const f = foreignFleet(t);
+  fs.writeFileSync(AGY_LIST, "{");
+  assert.equal(f.spawnPr(), 0, f.text());
+  assert.match(f.command(), /\bclaude\b/);
+  assert.equal(fs.readFileSync(AGY_LIST, "utf8"), "{");
+});
+
+test("a --pr worker skips agy when the worktree can't be planned", (t) => {
+  const f = foreignFleet(t, { agyTrusts: [WORKTREE], dryRunFails: true });
+  assert.equal(f.spawnPr(), 0, f.text());
+  assert.match(f.command(), /\bclaude\b/);
+  assert.match(f.text(), /workmux add --dry-run failed/);
 });
 
 test("a --pr spawn fails with the reason when every harness left would ask", (t) => {

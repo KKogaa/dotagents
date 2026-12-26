@@ -249,8 +249,9 @@ Workers `fleet-worker` didn't start have no record, so no such check.
 Claude Code (`projects[<root>].hasTrustDialogAccepted` in `~/.claude.json`; worktrees are
 checked against that root, and a trusted parent folder doesn't cover a nested repo). It stays
 trusted after `cleanup`. Workers for someone else's PR (`--pr`, and their handoffs) set
-nothing, but skip the dialog anyway if the repo is already trusted. If the file isn't valid
-JSON, `spawn` stops: fix it or trust the repo by hand.
+nothing, so they only go to Claude Code when the repo is already trusted. If the file isn't
+valid JSON, `spawn` stops (fix it or trust the repo by hand), except for these workers, which
+skip that harness.
 
 Claude Code can stop a worker or one of its subagents on a permission dialog even with
 permissions skipped, while workmux still says working. `wait` and `send` exit `2` with the

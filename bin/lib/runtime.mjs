@@ -506,6 +506,15 @@ function chooseOrThrow(target, skip, refuse) {
   throw new FleetError(`no harness available for ${role}\n${why}`, 3);
 }
 
+function spawnRefusal(branch, opts) {
+  const source = opts.from ? readWorkers()[opts.from] : null;
+  if (!(opts.pr || source?.pr || source?.foreign)) return undefined;
+  const local = branch || (opts.pr ? `pr-${opts.pr}` : null);
+  if (!local) return undefined;
+  return trustRefusal({ repo: opts.repo, branch: local, name: opts.name || local.replace(/[/\\]/g, "-"),
+    pr: opts.pr, base: opts.pr ? null : opts.base || defaultBase(opts.repo || process.cwd()) });
+}
+
 export function spawnCmd(requested, branch, opts) {
   const task = opts["prompt-file"] ? fs.readFileSync(opts["prompt-file"], "utf8") : opts.prompt;
   if (!task) die("spawn needs --prompt-file or --prompt");
@@ -557,15 +566,7 @@ export function spawnCmd(requested, branch, opts) {
   let w;
   let reservation;
   try {
-    const source = opts.from ? readWorkers()[opts.from] : null;
-    let refuse;
-    if (opts.pr || source?.pr || source?.foreign) {
-      const local = branch || (opts.pr ? `pr-${opts.pr}` : null);
-      if (local) {
-        refuse = trustRefusal({ repo: opts.repo, branch: local, name: opts.name || local.replace(/[/\\]/g, "-"),
-          pr: opts.pr, base: opts.pr ? null : opts.base || defaultBase(opts.repo || process.cwd()) });
-      }
-    }
+    const refuse = spawnRefusal(branch, opts);
     const selected = reserveChoice(target, new Set(splitList(opts.skip)), story, refuse);
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
