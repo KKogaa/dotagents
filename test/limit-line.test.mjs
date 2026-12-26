@@ -70,8 +70,19 @@ test("every configured limit pattern counts at the start of an error row", (t) =
   assert.equal(kindOf(t, "copilot", ["● Working.", "", "✗ HTTP/1.1 429 Too Many Requests"]), "rate-limit");
 });
 
-test("a check status still reads the limit wording wherever it is on the screen", (t) => {
-  const screen = ["● Rate limit reached for requests", "", "● Stopped."];
-  assert.equal(kindOf(t, "copilot", screen, { status: "check" }), "rate-limit");
-  assert.equal(kindOf(t, "copilot", ["● Stopped."], { status: "check" }), "suspected");
+const REPORT = ["● Final report: the PR merged.", "", "  It now ignores quota and usage limit wording in a final message.", ...CLAUDE_END];
+const QUOTING_DETAIL = "It now ignores quota and usage limit wording in a final message.";
+
+test("a check status with the harness's detail and screen quoting limit words is an ended turn", (t) => {
+  assert.equal(kindOf(t, "claude-code", REPORT, { status: "check", detail: QUOTING_DETAIL }), "ok");
+});
+
+test("a check status alone is not a limit", (t) => {
+  assert.equal(kindOf(t, "claude-code", ["● Stopped.", ...CLAUDE_END], { status: "check" }), "ok");
+  assert.equal(kindOf(t, "copilot", ["● Rate limit reached for requests", "", "● Stopped."], { status: "check" }), "ok");
+});
+
+test("a check status still finds the harness's own limit line", (t) => {
+  const screen = ["● You've hit your weekly limit · resets in 2h", ...CLAUDE_END];
+  assert.equal(kindOf(t, "claude-code", screen, { status: "check", detail: "You've hit your weekly limit · resets in 2h" }), "quota");
 });

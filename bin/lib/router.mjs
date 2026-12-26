@@ -1142,6 +1142,9 @@ function menuQuotaFinding(w, menu, atMs, now, { logFindings, quotaRows } = {}) {
   return { kind: "suspected", pool, at };
 }
 
+/** A `check` status and its `detail` come from matching the agent's own message, so neither is evidence of a limit. */
+export const endedOnItsOwn = (status) => status === "done" || status === "check";
+
 export function classifyWorker(w, agent, text, opts = {}) {
   const now = Date.now();
   const atMs = agent?.atMs || now;
@@ -1150,16 +1153,10 @@ export function classifyWorker(w, agent, text, opts = {}) {
     const menu = agyQuotaMenu(text, now);
     if (menu) return menuQuotaFinding(w, menu, atMs, now, opts);
   }
-  const detail = agent?.detail ? String(agent.detail) : "";
-  const fromDetail = detail ? classifyText(w.harness, detail, atMs, w.model) : null;
-  if (fromDetail?.kind === "rate-limit" || fromDetail?.kind === "quota") return { ...fromDetail, at };
-  const screen = agent?.status === "check" ? text : closingError(turnLines(text), w.harness);
+  const screen = closingError(turnLines(text), w.harness);
   const fromCapture = screen ? classifyText(w.harness, screen, atMs, w.model) : null;
-  if (fromCapture?.kind === "quota") return { ...fromCapture, at };
-  if (fromDetail?.kind === "suspected") return { ...fromDetail, at };
   if (fromCapture) return { ...fromCapture, at };
-  if (agent?.status === "check") return { kind: "suspected", at, pool: w.model ? poolOf(w.harness, w.model) : null };
-  if (agent?.status === "done") return { kind: "ok", at, pool: w.model ? poolOf(w.harness, w.model) : null };
+  if (endedOnItsOwn(agent?.status)) return { kind: "ok", at, pool: w.model ? poolOf(w.harness, w.model) : null };
   return null;
 }
 

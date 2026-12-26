@@ -472,6 +472,19 @@ test("agy's open quota menu is a usage limit even while the status says working"
   assert.deepEqual([r.facts.turn, r.step], ["limit", "rotate"]);
 });
 
+const CHECK = { ...DONE, status: "check", detail: "It now ignores quota and usage limit wording." };
+const QUOTING = ["● Final report: PR opened.", "", "  It now ignores quota and usage limit wording."].join("\n");
+
+test("a check worker whose final report quotes limit words is finished like any ended turn", (t) => {
+  const r = worker(t, { reads: [CHECK], screen: QUOTING }).dryRun();
+  assert.deepEqual([r.facts.turn, r.facts.reported, r.step], ["ended", true, "merge"], JSON.stringify(r));
+});
+
+test("a check worker at the harness's own limit line is at a usage limit", (t) => {
+  const r = worker(t, { record: { harness: "claude-code" }, reads: [CHECK], screen: "● You've hit your 5-hour limit · resets 6:10pm" }).dryRun();
+  assert.deepEqual([r.facts.turn, r.step], ["limit", "rotate"], JSON.stringify(r));
+});
+
 test("a worker that has not reported a turn yet is not finished", (t) => {
   assert.equal(worker(t, { reads: [{ ...DONE, status: null }], screen: "" }).dryRun().facts.turn, "working");
 });
