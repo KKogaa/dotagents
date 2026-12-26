@@ -402,8 +402,9 @@ for (const [what, pr, agent, prompt] of [
     const w = worker(t, { reads: [null], pr, record: { parent: PARENT }, respond: orchestrated });
     const r = w.finish();
     assert.equal(r.taken, true, JSON.stringify(r));
-    const [{ args }] = w.started();
+    const [{ args, opts }] = w.started();
     assert.deepEqual(args.slice(0, 4), ["spawn", agent, "--pr", "7"]);
+    assert.equal(opts.env.GH_TOKEN, "token");
     assert.equal(args[args.indexOf("--parent") + 1], "%9,id-1");
     assert.match(args[args.indexOf("--prompt") + 1], prompt);
   });
@@ -422,12 +423,26 @@ test("a PR stuck after 3 reviews is handed off, with the worker unlocked for it"
   const r = w.finish();
   assert.deepEqual([r.step, r.taken, free], ["handoff", true, true], JSON.stringify(r));
   assert.deepEqual(w.started()[0].args.slice(0, 4), ["handoff", "proj:w", "--agent", "hard"]);
+  assert.equal(w.started()[0].opts.env.GH_TOKEN, "token");
+});
+
+function finishedReviewer(t, respond) {
+  const others = { "proj:author": { ...author, autonomy: "codemaxxing", harness: "claude-code" } };
+  const w = worker(t, { record: REVIEWER, others, respond });
+  writeState({ ...readState(), workers: { ...readState().workers, "proj:author": { ...readState().workers["proj:author"], path: readState().workers["proj:w"].path } } });
+  return w;
+}
+
+test("a finished reviewer whose PR's owner could not take its step stays, and says why", (t) => {
+  const w = finishedReviewer(t, (name, args) => (name === "fleet-merge" ? { status: 1, stderr: "#7 is held" } : removable(name, args)));
+  const r = w.finish();
+  assert.deepEqual([r.code, r.step, r.taken], [1, "finish-owner", false]);
+  assert.match(r.note, /^proj:author: merge .*#7 is held/);
+  assert.deepEqual(w.ran(/^workmux remove/), []);
 });
 
 test("a finished reviewer takes the next step of its PR's owner, then is removed", (t) => {
-  const others = { "proj:author": { ...author, autonomy: "codemaxxing", harness: "claude-code" } };
-  const w = worker(t, { record: REVIEWER, others, respond: removable });
-  writeState({ ...readState(), workers: { ...readState().workers, "proj:author": { ...readState().workers["proj:author"], path: readState().workers["proj:w"].path } } });
+  const w = finishedReviewer(t, removable);
   const r = w.finish();
   assert.equal(r.step, "finish-owner");
   assert.match(r.note, /^proj:author: merge /, JSON.stringify(r));
@@ -459,3 +474,18 @@ test("agy's open quota menu is a usage limit even while the status says working"
 test("a worker that has not reported a turn yet is not finished", (t) => {
   assert.equal(worker(t, { reads: [{ ...DONE, status: null }], screen: "" }).dryRun().facts.turn, "working");
 });
+
+for (const [what, screen, step, sent] of [
+  ["a question", "Which one should I use, A or B?", "answer", /Proceed with your recommended option/],
+  ["a transient rate limit", "HTTP 429 too many requests", "continue", /Continue where you left off/],
+  ["a subagent whose result never came", "Opened PR #7. Waiting for the reviewer subagent.", "none", /Collect the pending subagent result/],
+]) {
+  test(`a worker stopped at ${what} is told to go on, once per turn`, (t) => {
+    const w = worker(t, { screen });
+    const r = w.finish();
+    assert.deepEqual([r.code, r.step, r.taken], [0, step, true], JSON.stringify(r));
+    assert.equal(w.finish().taken, false);
+    assert.equal(w.sends().length, 1);
+    assert.match(w.sends()[0].line, sent);
+  });
+}

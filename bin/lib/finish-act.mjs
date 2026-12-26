@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { MERGE_CLI, fleetWorker, parentArgs } from "./merge.mjs";
 import { isReportOnly, nothingMade, reworkReason } from "./finish-step.mjs";
+import { makeGhHelper } from "./git.mjs";
 import {
-  agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, runCleanup, sendContinue, workerAutonomy,
+  agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, runCleanup, sendContinue, workerAutonomy,
 } from "./runtime.mjs";
 import { appendLedger, readWorkers, saveFinish, targetOf } from "./state.mjs";
 import * as workmux from "./workmux.mjs";
@@ -26,10 +27,14 @@ function run(cli, how) {
   return r.status === 0 ? { ok: true, out: r.stdout } : { ok: false, note: `${how} failed: ${firstLine(r.stderr) || `exit ${r.status}`}` };
 }
 
+/** With the login of the repo's owner: a worker on a PR is checked out with gh. */
+const runWorkerCli = (w, args, how) =>
+  run(() => fleetWorker(args, { cwd: w.repo, env: makeGhHelper().envFor(originSlug(w.repo)) }), how);
+
 function spawnOnPr(w, agent, name, { pr }, prompt) {
   const args = ["spawn", agent, "--pr", String(pr.number), "--repo", w.repo, "--name", `${name}-${Date.now().toString(36)}`,
     "--codemaxxing", "--no-sync", "--json", ...parentArgs(w.parent), "--prompt", prompt];
-  const r = run(() => fleetWorker(args, { cwd: w.repo }), `starting a ${agent}`);
+  const r = runWorkerCli(w, args, `starting a ${agent}`);
   return r.ok ? { ok: true, note: `started ${JSON.parse(r.out).worker}` } : r;
 }
 
@@ -60,7 +65,7 @@ const review = (w, facts) => spawnOnPr(w, "reviewer", `review-pr-${facts.pr.numb
 /** The handoff takes the worker's lock itself, and closes the old worker. */
 function handoff(w, facts, { unlock }) {
   unlock();
-  const r = run(() => fleetWorker(["handoff", targetOf(w), "--agent", "hard", "--why", "stuck", "--spawn", "--json"], { cwd: w.repo }), "the handoff");
+  const r = runWorkerCli(w, ["handoff", targetOf(w), "--agent", "hard", "--why", "stuck", "--spawn", "--json"], "the handoff");
   return r.ok ? { ok: true, note: "handed off to hard" } : r;
 }
 
@@ -71,8 +76,10 @@ function merge(w, { pr }) {
 
 function finishOwner(w, facts, { finishOther }) {
   const owner = finishOther(readWorkers()[facts.owner]);
+  const did = `${facts.owner}: ${owner.step} (${owner.note ?? owner.why})`;
+  if (owner.failed) return { ok: false, note: did };
   const { ok, note } = cleanUp(w);
-  return { ok, note: `${facts.owner}: ${owner.step} (${owner.why}); ${note}` };
+  return { ok, note: `${did}; ${note}` };
 }
 
 const ACTIONS = {
