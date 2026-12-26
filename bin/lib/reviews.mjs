@@ -127,15 +127,19 @@ function hasOpenFinding(lines) {
   });
 }
 
+function seriousFindings(review) {
+  const headings = reviewHeadings(review).filter((line) => SERIOUS_RE.test(line));
+  const { findings } = parseReview(review);
+  const open = hasOpenFinding(unfencedLines(String(review.body)));
+  return { headings, open, left: headings.length > 0 || findings?.blocker + findings?.important > 0 || open };
+}
+
 /** Per reviewer review, oldest first: the kinds of its new Blocker and Important findings, and whether any are left. */
 export function seriousRounds(pr) {
   return reviewsAndComments(pr)
     .filter(isReviewerReview)
     .map((review) => {
-      const headings = reviewHeadings(review).filter((line) => SERIOUS_RE.test(line));
-      const { findings } = parseReview(review);
-      const open = hasOpenFinding(unfencedLines(String(review.body)));
-      const left = headings.length > 0 || findings?.blocker + findings?.important > 0 || open;
+      const { headings, open, left } = seriousFindings(review);
       return { kinds: headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean), open, left };
     });
 }
@@ -167,9 +171,9 @@ const GITHUB_VERDICTS = { APPROVED: "ready", CHANGES_REQUESTED: "blockers" };
 
 function gateVerdict(entry) {
   const marker = signedMarker(entry);
-  if (marker) return { verdict: marker[1], commit: marker[2], byReviewer: true };
+  if (marker) return { verdict: marker[1], commit: marker[2], byReviewer: true, left: seriousFindings(entry).left };
   const verdict = GITHUB_VERDICTS[String(entry.state || "").toUpperCase()] ?? null;
-  return { verdict, commit: entry.commit?.oid ?? null, byReviewer: false };
+  return { verdict, commit: entry.commit?.oid ?? null, byReviewer: false, left: false };
 }
 
 export function reviewOnHead(pr) {
@@ -180,7 +184,7 @@ export function reviewOnHead(pr) {
   const latest = verdicts.at(-1);
   const commit = latest?.commit ?? null;
   const onHead = Boolean(commit) && commit === pr.headRefOid;
-  return { verdict: onHead ? latest.verdict : null, commit, onHead, rounds: verdicts.filter((v) => v.byReviewer).length };
+  return { verdict: onHead ? latest.verdict : null, left: onHead && latest.left, commit, onHead, rounds: verdicts.filter((v) => v.byReviewer).length };
 }
 
 export function reviewRounds(pr) {

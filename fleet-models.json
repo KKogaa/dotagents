@@ -21,7 +21,7 @@
   },
   "workers": { "tmp_dir": null, "min_free_gb": 10 },
   "merge": { "grace_seconds": 90, "timeout_minutes": 60, "poll_seconds": 30, "max_poll_seconds": 300, "lookup_timeout_ms": 10000 },
-  "finish": { "settle_seconds": 20 },
+  "finish": { "settle_seconds": 20, "max_tries": 2, "max_review_rounds": 3 },
   "rework": { "window_days": 14, "pr_list_limit": 500 },
   "routing": {
     "escalate_after_failed_reviews": 2,

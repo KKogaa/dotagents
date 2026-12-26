@@ -393,6 +393,13 @@ const removeReplacedWorkerTmp = (project, name, repo) => {
 
 const mayStillBeRunning = (w, agent) => Boolean(agent) || (fs.existsSync(w.repo) && workerWindowOpen(w));
 
+/** The branch on origin a worker pushes to: a --pr worker's local one is named unlike the PR's. */
+function pushBranch(w) {
+  if (w.pushTo || !w.pr) return w.pushTo ?? w.branch;
+  const upstream = gitTry(w.repo, ["config", `branch.${w.branch}.merge`])?.trim();
+  return upstream?.replace(/^refs\/heads\//, "") || w.branch;
+}
+
 /**
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
@@ -457,7 +464,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     throw e;
   }
   removeReplacedWorkerTmp(project, name, repo);
-  const parent = callerOrchestrator();
+  const parent = callerOrchestrator() ?? source?.parent;
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
     runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
@@ -469,6 +476,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     ...(foreign ? { foreign } : {}),
     ...(autonomy === "codemaxxing" ? { autonomy } : {}),
     ...(parent ? { parent } : {}),
+    ...(source?.branch ? { pushTo: pushBranch(source) } : {}),
     ...(tmpDir ? { tmpDir } : {}),
   };
   markSpawnReservationCreated(reservation, worker);
@@ -1282,6 +1290,7 @@ function planHandoff(sel, opts) {
   const changes = w.path && fs.existsSync(path.join(w.path, ".git"))
     ? exportChanges(w.path, path.join(dir, `${w.project}-${w.name}-${stamp}.patch`)) : null;
   const suffix = Date.now().toString(36).slice(-5);
+  const pushTo = pushBranch(w);
   const branch = `${w.branch}-handoff-${suffix}`;
   const name = `${w.name}-handoff-${suffix}`;
   const why = finding?.kind === "quota"
@@ -1300,7 +1309,7 @@ function planHandoff(sel, opts) {
     changes
       ? `- Its uncommitted changes are saved in \`${changes.patchFile}\` (${changes.files.length} files: ${changes.files.slice(0, 20).join(", ")}${changes.files.length > 20 ? ", ..." : ""}). Apply them first with \`git apply --index ${changes.patchFile}\` and check \`git status\`; stop and report if it doesn't apply cleanly.`
       : "- It left no uncommitted changes.",
-    `- Its pull request, if it opened one, is on \`${w.branch}\` (\`gh pr list --head ${w.branch}\`): push to it with \`git push origin HEAD:${w.branch}\` once the push gate allows it.`,
+    `- Its pull request, if it opened one, is on \`${pushTo}\` (\`gh pr list --head ${pushTo}\`): push to it with \`git push origin HEAD:${pushTo}\` once the push gate allows it.`,
     `- Don't edit the old worktree (${w.path}) or stop the old worker; the human decides what happens to it.`,
     autonomy
       ? "- Codemaxxing: there are no human gates. Continue unattended under the worker rules; never end with a question, and the reviewer gate still applies."

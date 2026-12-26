@@ -5,14 +5,15 @@ import assert from "node:assert/strict";
 import { nextStep } from "../bin/lib/finish-step.mjs";
 
 const HEAD = "a".repeat(40);
+const LIMITS = { maxTries: 2, maxReviewRounds: 3 };
 
 const facts = ({ git, pr, review, ...over } = {}) => ({
   autonomy: "codemaxxing", personal: true, recorded: true, pruned: false, worktree: true, role: "implement", planner: false,
   turn: "ended", reported: true, blocked: null, holds: [], armed: false, tries: {},
-  git: { branch: "feat/x", ownBranch: true, isDefault: false, head: HEAD, tracked: [], untracked: [], ahead: 1, remoteHead: HEAD,
+  git: { branch: "feat/x", pushTo: "feat/x", ownBranch: true, isDefault: false, head: HEAD, tracked: [], untracked: [], ahead: 1, remoteHead: HEAD,
     unpushed: false, diverged: false, ...git },
   pr: pr === null ? null : { number: 5, state: "OPEN", isDraft: false, head: HEAD, mergeable: "MERGEABLE", checks: "green", hasHead: true, ...pr },
-  review: { verdict: "ready", onHead: true, rounds: 1, reviewerLive: false, ...review },
+  review: { verdict: "ready", left: false, onHead: true, rounds: 1, reviewerLive: false, ...review },
   ...over,
 });
 
@@ -55,11 +56,14 @@ for (const [what, over, step, why] of [
   ["a merged PR with files left over", { ...DIRTY, pr: { state: "MERGED" } }, "cleanup", /keeps uncommitted a\.js, b\.js/],
   ["a PR a person closed", { pr: { state: "CLOSED" } }, "park", /closed #5/],
   ["uncommitted work, alive", DIRTY, "ask", /commit a\.js, b\.js/],
-  ["uncommitted work, gone", { ...DIRTY, ...gone }, "commit", /commit a\.js, b\.js/],
+  ["uncommitted work, gone", { ...DIRTY, ...gone }, "commit", /commit a\.js$/],
+  ["only untracked files, gone", { git: { untracked: ["b.js"], unpushed: true }, pr: null, ...gone }, "push", /push to feat\/x/],
+  ["only untracked files and no commit, gone", { git: { untracked: ["b.js"], ahead: 0 }, pr: null, ...gone }, "park", /only untracked b\.js/],
+  ["unpushed commits after a handoff", { git: { unpushed: true, branch: "feat/x-handoff-1", pushTo: "feat/x" }, pr: null }, "ask", /push to feat\/x$/],
   ["uncommitted work, asked twice", { ...DIRTY, ...asked }, "park", /asked 2 times/],
-  ["unpushed commits, alive", UNPUSHED, "ask", /push feat\/x/],
-  ["unpushed commits, gone", { ...UNPUSHED, ...gone }, "push", /push feat\/x/],
-  ["unpushed commits, asked twice", { ...UNPUSHED, ...asked }, "push", /push feat\/x/],
+  ["unpushed commits, alive", UNPUSHED, "ask", /push to feat\/x/],
+  ["unpushed commits, gone", { ...UNPUSHED, ...gone }, "push", /push to feat\/x/],
+  ["unpushed commits, asked twice", { ...UNPUSHED, ...asked }, "push", /push to feat\/x/],
   ["no PR, alive", NO_PR, "ask", /open the PR/],
   ["no PR, gone", { ...NO_PR, ...gone }, "open-pr", /open the PR/],
   ["no PR, asked twice", { ...NO_PR, ...asked }, "open-pr", /open the PR/],
@@ -68,6 +72,7 @@ for (const [what, over, step, why] of [
   ["conflicts", { pr: { mergeable: "CONFLICTING" } }, "rework", /conflicts/],
   ["red CI", { pr: { checks: "red" } }, "rework", /red CI/],
   ["findings, alive", BLOCKERS, "rework", /tell the worker/],
+  ["ready with findings left", { review: { left: true } }, "rework", /left findings/],
   ["findings, gone", { ...BLOCKERS, ...gone }, "rework", /start a developer/],
   ["findings after 3 rounds", STUCK, "handoff", /3 reviews/],
   ["findings after 3 rounds on hard", { ...STUCK, role: "hard" }, "park", /already on hard/],
@@ -82,7 +87,7 @@ for (const [what, over, step, why] of [
   ["passed with checks pending", { pr: { checks: "pending" } }, "merge", /fleet-merge 5/],
 ]) {
   test(`${what}: ${step}`, () => {
-    const next = nextStep(facts(over));
+    const next = nextStep(facts(over), LIMITS);
     assert.equal(next.step, step);
     assert.match(next.why, why);
   });
@@ -100,5 +105,5 @@ for (const [what, over, step] of [
   ["a hold beats an armed merge", { holds: ["held"], armed: true }, "none"],
   ["a repo that isn't personal beats a hold", { personal: false, holds: ["held"] }, "stop"],
 ]) {
-  test(what, () => assert.equal(nextStep(facts(over)).step, step));
+  test(what, () => assert.equal(nextStep(facts(over), LIMITS).step, step));
 }

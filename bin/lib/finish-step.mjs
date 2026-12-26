@@ -1,6 +1,3 @@
-const MAX_ASKS = 2;
-const MAX_REVIEW_ROUNDS = 3;
-
 const some = (list) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ", ..." : ""}`;
 
 const changedFiles = ({ tracked, untracked }) => [...tracked, ...untracked];
@@ -25,11 +22,11 @@ const TURN_STEPS = {
 
 export const turnIsOver = ({ turn }) => turn === "ended" || turn === "gone";
 
-function strayBranch({ branch, ownBranch, isDefault, diverged }) {
+function strayBranch({ branch, pushTo, ownBranch, isDefault, diverged }) {
   if (!branch) return "HEAD is detached";
   if (isDefault) return `it is on the default branch ${branch}`;
   if (!ownBranch) return `${branch} is not its own branch`;
-  if (diverged) return `origin's ${branch} has commits this worktree doesn't`;
+  if (diverged) return `origin's ${pushTo} has commits this worktree doesn't`;
   return null;
 }
 
@@ -40,34 +37,35 @@ function needsRework({ isDraft, mergeable, checks }) {
   return null;
 }
 
-function workStep({ git, pr, turn, tries }) {
+function workStep({ git, pr, turn, tries }, { maxTries }) {
   const gone = turn === "gone";
-  const mayAsk = !gone && (tries.ask ?? 0) < MAX_ASKS;
+  const mayAsk = !gone && (tries.ask ?? 0) < maxTries;
   const askOr = (state, wanted, fallback) => (mayAsk ? [state, "ask", `ask it to ${wanted}`] : [state, ...fallback]);
-  const files = changedFiles(git);
+  const files = gone ? git.tracked : changedFiles(git);
   if (files.length) {
     return askOr("uncommitted work", `commit ${some(files)}`, gone
       ? ["commit", `the agent is gone: commit ${some(files)}`]
-      : ["park", `it was asked ${MAX_ASKS} times to commit ${some(files)}`]);
+      : ["park", `it was asked ${maxTries} times to commit ${some(files)}`]);
   }
-  if (git.unpushed) return askOr("unpushed commits", `push ${git.branch}`, ["push", `push ${git.branch}`]);
-  if (!pr || pr.state === "MERGED") return askOr("no open PR", `open the PR for ${git.branch}`, ["open-pr", `open the PR for ${git.branch}`]);
+  if (!git.ahead && !pr) return ["uncommitted work", "park", `the agent is gone and left only untracked ${some(git.untracked)}`];
+  if (git.unpushed) return askOr("unpushed commits", `push to ${git.pushTo}`, ["push", `push to ${git.pushTo}`]);
+  if (!pr || pr.state === "MERGED") return askOr("no open PR", `open the PR for ${git.pushTo}`, ["open-pr", `open the PR for ${git.pushTo}`]);
   return null;
 }
 
-function reviewStep({ pr, review, role, turn, tries }) {
+function reviewStep({ pr, review, role, turn, tries }, { maxTries, maxReviewRounds }) {
   const rework = needsRework(pr);
   const how = turn === "gone" ? "start a developer on it" : "tell the worker";
   if (rework) return ["PR needs work", "rework", `#${pr.number} ${rework}: ${how}`];
-  if (review.verdict === "ready") return null;
+  if (review.verdict === "ready" && !review.left) return null;
   if (review.verdict) {
-    if (review.rounds < MAX_REVIEW_ROUNDS) return ["review findings", "rework", `the review of #${pr.number} left findings: ${how}`];
+    if (review.rounds < maxReviewRounds) return ["review findings", "rework", `the review of #${pr.number} left findings: ${how}`];
     const stuck = `#${pr.number} is not passed after ${review.rounds} reviews`;
     return ["review findings", ...(role === "hard" ? ["park", `${stuck}, already on hard`] : ["handoff", `${stuck}: hand off to hard`])];
   }
   if (review.reviewerLive) return ["in review", "none", `a reviewer is on #${pr.number}`];
   const unreviewed = `no review of #${pr.number} covers its head commit`;
-  return turn === "gone" || (tries.ask ?? 0) >= MAX_ASKS
+  return turn === "gone" || (tries.ask ?? 0) >= maxTries
     ? ["not reviewed", "review", `${unreviewed}: start a reviewer`]
     : ["not reviewed", "ask", `${unreviewed}: ask it to run its reviewer`];
 }
@@ -79,7 +77,7 @@ function passedStep({ pr, personal, holds, armed }) {
   return ["passed", "merge", `run fleet-merge ${pr.number} --head ${pr.head}, then clean up`];
 }
 
-function decide(facts) {
+function decide(facts, limits) {
   const { git, pr, turn } = facts;
   const why = outOfScope(facts);
   if (why) return ["out of scope", "none", why];
@@ -103,10 +101,10 @@ function decide(facts) {
   if (stray) return ["wrong branch", "park", stray];
   if (pr?.state === "MERGED" && pr.hasHead) return ["merged", "cleanup", `#${pr.number} is merged with its commits${files.length ? `; cleanup keeps uncommitted ${some(files)}` : ""}`];
   if (pr?.state === "CLOSED") return ["PR closed", "park", `a person closed #${pr.number} without merging it`];
-  return workStep(facts) ?? reviewStep(facts) ?? passedStep(facts);
+  return workStep(facts, limits) ?? reviewStep(facts, limits) ?? passedStep(facts);
 }
 
-export function nextStep(facts) {
-  const [state, step, why] = decide(facts);
+export function nextStep(facts, limits) {
+  const [state, step, why] = decide(facts, limits);
   return { state, step, why };
 }

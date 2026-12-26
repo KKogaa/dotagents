@@ -27,7 +27,7 @@ export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing, respond 
     ...f,
     repo,
     names,
-    spawn: () => f.exit(() => spawnCmd("developer", "feat/thing", { prompt: "do it", repo, "no-sync": true, json: true })),
+    spawn: (opts = {}) => f.exit(() => spawnCmd("developer", "feat/thing", { prompt: "do it", repo, "no-sync": true, json: true, ...opts })),
     added: () => f.ran(/^workmux add(?!.*(--help|--dry-run))/),
   };
 }

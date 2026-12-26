@@ -150,10 +150,14 @@ function reportLines(text) {
 
 const BLOCKED = /^(?:[-*•]\s+)?(?:\*\*)?Blocked:(?:\*\*)?\s*(\S.*)$/;
 const NOT_BLOCKED = /^(?:none|nothing|no|n\/a)\W*$/i;
+const USER_PROMPT = /^[>❯]\s/;
 
 export function blockedReason(text) {
-  const reasons = (reportLines(text) || []).map((l) => l.match(BLOCKED)?.[1]).filter(Boolean);
-  return reasons.find((why) => !NOT_BLOCKED.test(why)) ?? null;
+  const lines = reportLines(text) ?? [];
+  const reasons = lines.map((l) => l.match(BLOCKED)?.[1]);
+  const at = reasons.findIndex((why) => why && !NOT_BLOCKED.test(why));
+  const answered = lines.slice(at + 1).some((l) => USER_PROMPT.test(l));
+  return at < 0 || answered ? null : reasons[at];
 }
 
 const QUESTION_FORM = /copilot needs information/i;

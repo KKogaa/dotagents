@@ -55,3 +55,17 @@ test("a harness marked exhausted gets no worker", (t) => {
   assert.match(f.text(), /marked exhausted/);
   assert.deepEqual(f.added(), []);
 });
+
+test("a handoff keeps the orchestrator and pushes to the branch of the worker it continues", (t) => {
+  const parent = { pane: "%9", orchestrator: "id-1" };
+  const next = (old) => {
+    const f = fleet(t, { respond: (name, args) => (args.includes("branch.pr-7.merge") ? "refs/heads/feat\n" : undefined) });
+    writeState({ workers: { "old:w": { name: "w", project: "old", repo: "/repo", harness: "claude-code", parent, ...old } } });
+    assert.equal(f.spawn({ from: "old:w" }), 0, f.text());
+    return Object.values(readState().workers).find((w) => w.project !== "old");
+  };
+  assert.deepEqual(next({ branch: "feat" }).parent, parent);
+  assert.equal(next({ branch: "feat" }).pushTo, "feat");
+  assert.equal(next({ branch: "feat-handoff-1", pushTo: "feat" }).pushTo, "feat");
+  assert.equal(next({ branch: "pr-7", pr: 7 }).pushTo, "feat");
+});

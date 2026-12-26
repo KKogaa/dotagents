@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { finishCmd } from "../bin/lib/finish.mjs";
+import { blockedReason } from "../bin/lib/panes.mjs";
 import { writeState } from "../bin/lib/state.mjs";
 
 const HEAD = "a".repeat(40);
@@ -21,7 +22,7 @@ const OFF = "Codemaxxing is OFF for this project (not set)\n";
 const DONE = { status: "done", updated_ts: 1 };
 
 function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: PR opened", pr = PR, record = {}, local = "feat",
-  remoteHead = HEAD, lsRemote, status = "", ghFails = false, others = {}, live = [] } = {}) {
+  remoteHead = HEAD, lsRemote, status = "", ghFails = false, others = {}, live = [], fetched = true, prBranch } = {}) {
   const repo = folder(t, "repo-");
   const worktree = folder(t);
   let asked = 0;
@@ -30,6 +31,7 @@ function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: P
     if (name === "workmux" && line === "codemaxxing status") return codemaxxing;
     if (name === "workmux" && args[0] === "status") {
       const agent = reads[Math.min(asked++, reads.length - 1)];
+      if (agent === "fails") return { status: 1 };
       return JSON.stringify({ agents: agent ? [{ worktree: "w", project: "proj", pane_id: "%1", workdir: worktree, ...agent }, ...live] : live });
     }
     if (name === "workmux" && args[0] === "capture") return screen;
@@ -41,13 +43,14 @@ function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: P
       if (line.includes("rev-list --count")) return "1";
       if (line.includes("ls-remote")) return lsRemote ?? (remoteHead ? `${remoteHead}\t${args.at(-1)}\n` : "");
       if (line.includes("--is-ancestor")) return { status: args.at(-1) === args.at(-2) ? 0 : 1 };
+      if (line.includes("cat-file")) return fetched ? "" : { status: 1 };
       if (line.includes(" show ")) return { status: 1 };
     }
     if (name === "gh") {
       if (args[0] === "auth") return "token";
       if (ghFails) return { status: 1 };
       if (args[1] === "view") return JSON.stringify(pr);
-      if (args[1] === "list") return JSON.stringify(pr ? [pr] : []);
+      if (args[1] === "list") return JSON.stringify(pr && (!prBranch || args.includes(prBranch)) ? [pr] : []);
     }
   });
   writeState({ workers: { "proj:w": { name: "w", project: "proj", repo, path: worktree, branch: "feat", base: "origin/main",
@@ -66,7 +69,7 @@ const stateFiles = () => Object.fromEntries(fs.readdirSync(STATE_DIR, { recursiv
 
 const READS = [
   /^workmux (status|capture|codemaxxing status)/,
-  /^git -C \S+ (remote get-url|rev-parse|status|rev-list|ls-remote|merge-base|show|symbolic-ref)/,
+  /^git -C \S+ (remote get-url|rev-parse|status|rev-list|ls-remote|merge-base|cat-file|show|symbolic-ref)/,
   /^gh (auth token|pr view|pr list)/,
   /^tmux (display-message|show-options)/,
 ];
@@ -124,10 +127,19 @@ test("a Blocked: line in the report parks the worker with its reason", (t) => {
   assert.deepEqual([step, why], ["park", "the push was refused"]);
 });
 
+test("a Blocked: line answered by a later prompt no longer parks the worker", (t) => {
+  const screen = "Final report: stopped\nBlocked: the push was refused\n\n❯ push it now\n● Pushed.";
+  assert.equal(worker(t, { screen }).dryRun().step, "merge");
+  assert.equal(blockedReason("Final report: done\nBlocked: none"), null);
+  assert.equal(blockedReason("Final report: a\n❯ go on\nFinal report: b\nBlocked: no login"), "no login");
+});
+
 for (const [what, options] of [
   ["GitHub", { ghFails: true }],
   ["origin", { lsRemote: { status: 128 } }],
   ["git status", { status: { status: 128 } }],
+  ["a remote commit that isn't fetched", { remoteHead: OTHER, pr: null, fetched: false }],
+  ["workmux on its third read", { reads: [DONE, DONE, "fails"] }],
   ["a PR on another commit than origin's branch", { pr: { ...PR, headRefOid: OTHER } }],
 ]) {
   test(`${what} unreadable or out of step does nothing`, (t) => {
@@ -145,6 +157,31 @@ test("a worker started with --pr is compared with the PR's branch, not its local
   const w = worker(t, { record: { pr: 7, branch: "pr-7", base: null }, local: "pr-7" });
   assert.equal(w.dryRun().step, "merge");
   assert.match(w.ran(/ls-remote/)[0].line, /refs\/heads\/feat$/);
+});
+
+test("a review that says ready with an Important finding left is not passed", (t) => {
+  const reviews = [{ ...PR.reviews[0], body: REPORT.replace("important=0", "important=1") }];
+  assert.equal(worker(t, { pr: { ...PR, reviews } }).dryRun().step, "rework");
+});
+
+test("a handoff worker's PR is the one on the branch it pushes to", (t) => {
+  const record = { branch: "feat-handoff-1", base: "feat", pushTo: "feat" };
+  const handoff = { record, local: "feat-handoff-1", prBranch: "feat" };
+  const pushed = worker(t, handoff);
+  assert.equal(pushed.dryRun().step, "merge");
+  assert.match(pushed.ran(/rev-list --count/)[0].line, /origin\/develop\.\./);
+  const unpushed = worker(t, { ...handoff, remoteHead: OTHER, pr: { ...PR, headRefOid: OTHER } }).dryRun();
+  assert.equal(unpushed.facts.git.pushTo, "feat");
+});
+
+test("a PR merged with later commits on top still holds the worker's commit", (t) => {
+  const pr = { ...PR, state: "MERGED", headRefOid: OTHER, commits: [{ oid: HEAD }, { oid: OTHER }] };
+  assert.equal(worker(t, { pr, remoteHead: null }).dryRun().state, "merged");
+});
+
+test("commits a fixer pushed on top of the worker's are not a divergence", (t) => {
+  const pr = { ...PR, headRefOid: OTHER, commits: [{ oid: HEAD }, { oid: OTHER }] };
+  assert.equal(worker(t, { pr, remoteHead: OTHER, fetched: false }).dryRun().state, "not reviewed");
 });
 
 const REVIEWER = { role: "review", pr: 7, branch: "pr-7" };

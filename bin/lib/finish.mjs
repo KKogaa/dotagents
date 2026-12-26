@@ -14,7 +14,8 @@ import {
 import { mergeArmed, readWorkers, sleep, targetOf } from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
-const SETTLE_MS = (CONFIG.finish?.settle_seconds ?? 20) * 1000;
+const SETTLE_MS = CONFIG.finish.settle_seconds * 1000;
+const LIMITS = { maxTries: CONFIG.finish.max_tries, maxReviewRounds: CONFIG.finish.max_review_rounds };
 
 const isBusy = (w, agent, text) => !openHumanPrompt(text, w.harness) && (agent.status === "working" || isRunningFooter(text));
 
@@ -62,7 +63,7 @@ function remoteBranchHead(worktree, branch) {
 }
 
 function readWorktree(w) {
-  const base = String(w.base || defaultBase(w.repo)).replace(/^origin\//, "");
+  const base = String((!w.pushTo && w.base) || defaultBase(w.repo)).replace(/^origin\//, "");
   const { branch, headOid: head, commitsAhead: ahead, baseRef } = inspectWorktree(w.path, base);
   if (!head || ahead === null) return { unreadable: "git could not compare its branch with the base" };
   try {
@@ -76,17 +77,24 @@ function readWorktree(w) {
   }
 }
 
+const isInPr = (pr, oid) => pr?.headRefOid === oid || (pr?.commits ?? []).some((c) => c.oid === oid);
+
 function readRemote(w, { branch, head, ahead }, pr) {
   const isItsPr = Boolean(w.pr) && w.pr === pr?.number;
-  const remote = branch ? remoteBranchHead(w.path, isItsPr ? pr.headRefName : branch) : { read: true, oid: null };
+  const pushTo = isItsPr ? pr.headRefName : w.pushTo ?? branch;
+  const remote = branch ? remoteBranchHead(w.path, pushTo) : { read: true, oid: null };
   if (!remote.read) return { unreadable: "origin could not be read" };
   const { oid } = remote;
-  const behind = Boolean(oid) && isAncestor(w.path, head, oid);
-  if (pr?.state === "OPEN" && ![head, oid].includes(pr.headRefOid)) return { unreadable: `#${pr.number} is not on the commit origin's ${branch} is on` };
+  const behind = Boolean(oid) && ((pr?.headRefOid === oid && isInPr(pr, head)) || isAncestor(w.path, head, oid));
+  if (pr?.state === "OPEN" && ![head, oid].includes(pr.headRefOid)) return { unreadable: `#${pr.number} is not on the commit origin's ${pushTo} is on` };
+  if (oid && !behind && gitTry(w.path, ["cat-file", "-e", `${oid}^{commit}`]) === null) {
+    return { unreadable: `origin's ${pushTo} has commits that are not fetched` };
+  }
   return {
+    pushTo,
     ownBranch: branch === w.branch || (isItsPr && branch === pr.headRefName),
     remoteHead: oid,
-    unpushed: ahead > 0 && !behind && oid !== head && pr?.headRefOid !== head,
+    unpushed: ahead > 0 && !behind && oid !== head && !isInPr(pr, head),
     diverged: Boolean(oid) && !behind && !isAncestor(w.path, oid, head),
   };
 }
@@ -100,14 +108,13 @@ function checksOf(pr) {
 
 const isReviewer = (w) => w.role === "review";
 
-function reviewerIsLive(w, pr) {
-  const agents = workmux.status();
+function reviewerIsLive(w, pr, agents) {
   return Object.values(readWorkers()).some((other) => isReviewer(other) && other.repo === w.repo && other.pr === pr.number &&
     ["working", "waiting"].includes(agentFor(other, agents)?.status));
 }
 
-const ownerOf = (w, pr) => Object.values(readWorkers()).find((other) => !isReviewer(other) && other.repo === w.repo && !other.pruned &&
-  (other.branch === pr.headRefName || other.pr === pr.number));
+const ownerOf = (w, pr) => Object.values(readWorkers()).findLast((other) => !isReviewer(other) && other.repo === w.repo && !other.pruned &&
+  ((other.pushTo ?? other.branch) === pr.headRefName || other.pr === pr.number));
 
 function readPr(w, slug, branch) {
   const gh = makeGhHelper();
@@ -122,15 +129,15 @@ function readReviewerFacts(w, slug) {
   return { owner: owner ? targetOf(owner) : null };
 }
 
-function readPrFacts(w, slug, gh, pr, { head, baseRef }) {
+function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
   const { number, state, isDraft, headRefOid, headRefName, mergeable } = pr;
   const { active } = holdsOn(gh, { slug, pr: number, branches: [headRefName, w.branch] }, w.repo);
   return {
     pr: {
       number, state, isDraft, head: headRefOid, mergeable, checks: checksOf(pr),
-      hasHead: headRefOid === head || (state === "MERGED" && squashMatchesBase(w.path, baseRef, pr.mergeCommit?.oid)),
+      hasHead: isInPr(pr, head) || (state === "MERGED" && squashMatchesBase(w.path, baseRef, pr.mergeCommit?.oid)),
     },
-    review: { ...reviewOnHead(pr), reviewerLive: reviewerIsLive(w, pr) },
+    review: { ...reviewOnHead(pr), reviewerLive: reviewerIsLive(w, pr, agents) },
     holds: active.map(describeHold),
     armed: mergeArmed(slug, pr),
   };
@@ -139,12 +146,14 @@ function readPrFacts(w, slug, gh, pr, { head, baseRef }) {
 function readWorkFacts(w, slug) {
   const { unreadable, git, baseRef } = readWorktree(w);
   if (unreadable) return { unreadable };
-  const found = readPr(w, slug, git.branch);
+  const found = readPr(w, slug, w.pushTo ?? git.branch);
   if (found.unreadable) return { git, unreadable: found.unreadable };
   const { gh, pr } = found;
   const remote = readRemote(w, git, pr);
   if (remote.unreadable) return { git, unreadable: remote.unreadable };
-  return { git: { ...git, ...remote }, ...(pr ? readPrFacts(w, slug, gh, pr, { head: git.head, baseRef }) : { pr: null }) };
+  const agents = workmux.status();
+  if (!agents) return { git, unreadable: "workmux could not say whether a reviewer is running" };
+  return { git: { ...git, ...remote }, ...(pr ? readPrFacts(w, slug, gh, pr, { head: git.head, baseRef, agents }) : { pr: null }) };
 }
 
 export function readFacts(w) {
@@ -163,7 +172,7 @@ export function readFacts(w) {
 export function finishWorker(w, { dryRun = false } = {}) {
   if (!dryRun) die("finish can't act on a worker yet: pass --dry-run to see the next step");
   const facts = readFacts(w);
-  return { worker: targetOf(w), ...nextStep(facts), facts };
+  return { worker: targetOf(w), ...nextStep(facts, LIMITS), facts };
 }
 
 const shown = (value) => (typeof value === "string" ? value : JSON.stringify(value));
