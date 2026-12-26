@@ -8,13 +8,13 @@ const OPENCODE_BOX_END = /^\s*╹/;
 const OPENCODE_TURN_END = /^\s*▣/;
 const ERROR_ROWS = new Set(["✗", "✘", "×", "⚠", "┃"]);
 
-const compile = (patterns) => patterns.map((p) => new RegExp(p, "i"));
-const LIMIT_WORDING = compile([...TERMINAL.quota_patterns, ...TERMINAL.rate_limit_patterns]);
-const OPENINGS = compile(TERMINAL.limit_line.openings);
+const compile = (patterns) => (patterns || []).map((p) => new RegExp(p, "i"));
+const LIMIT_WORDING = [...compile(TERMINAL.quota_patterns), ...compile(TERMINAL.rate_limit_patterns)];
+const OPENINGS = compile(TERMINAL.limit_line?.openings);
 const CLAUDE_FORMS = {
-  "●": compile(TERMINAL.limit_line.claude_message_row),
-  "⏺": compile(TERMINAL.limit_line.claude_message_row),
-  "⎿": compile(TERMINAL.limit_line.claude_output_row),
+  "●": compile(TERMINAL.limit_line?.claude_message_row),
+  "⏺": compile(TERMINAL.limit_line?.claude_message_row),
+  "⎿": compile(TERMINAL.limit_line?.claude_output_row),
 };
 
 const startsWith = (text, patterns) => patterns.some((re) => re.exec(text)?.index === 0);

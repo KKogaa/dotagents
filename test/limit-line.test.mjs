@@ -66,6 +66,8 @@ for (const [harness, kind, screen] of STOPPED) {
 test("every configured limit pattern counts at the start of an error row", (t) => {
   assert.equal(kindOf(t, "copilot", ["● Working.", "", "✗ Too many concurrent sessions"]), "rate-limit");
   assert.equal(kindOf(t, "copilot", ["● Working.", "", "✗ Weekly limit exceeded"]), "suspected");
+  assert.equal(kindOf(t, "copilot", ["● Working.", "", "✗ Monthly usage limit reached"]), "suspected");
+  assert.equal(kindOf(t, "copilot", ["● Working.", "", "✗ HTTP/1.1 429 Too Many Requests"]), "rate-limit");
 });
 
 test("a check status still reads the limit wording wherever it is on the screen", (t) => {

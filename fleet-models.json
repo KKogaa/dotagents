@@ -126,7 +126,8 @@
         "(\\w+ )?\\w*error\\b",
         "execution failed\\b",
         "you(['’]ve| have) hit your\\b",
-        "(individual|third-party|your)\\b.{0,20}\\b(quota|limit)\\b"
+        "http\\b",
+        "(individual|third-party|your|monthly|weekly|daily)\\b.{0,20}\\b(quota|limit)\\b"
       ],
       "claude_message_row": [
         "API Error: (\\d{3} \\{|[^·]*·|Rate limit reached$)",
