@@ -522,7 +522,7 @@ backoff, sends `"Continue where you left off."`, and keeps waiting.
 
 Workmux's `check` status and its `detail` come from matching the agent's last message, which may
 only quote limit wording, so `check` alone is no limit and `detail` is never read: `wait`,
-`finish`, `sync` and `handoff` take such a turn as ended, and idle cleanup still leaves it alone.
+`finish`, `sync` and `handoff` take such a turn as ended, and idle cleanup still leaves an unfinished one alone.
 
 On any status, limit wording on the screen counts only when the harness itself printed it
 as the last thing of the turn (`bin/lib/limit-line.mjs`). Quoted in a diff, tool output or the
