@@ -20,14 +20,18 @@ export function aboveInputBox(lines) {
 }
 
 export function outputTail(text) {
-  return aboveInputBox(String(text || "").split("\n").map((l) => l.trim()))
+  return screenLines(text)
     .filter((l) => l && !UI_LINE.some((re) => re.test(l)) &&
       !/^(?:●\s*Asked user\b|└\s*)/i.test(l)).slice(-WORKMUX.gate_lines);
 }
 
 const SUBAGENT_WAIT = (WORKMUX.subagent_wait?.patterns || []).map((p) => new RegExp(p, "i"));
 
+const AGY_SUBAGENT_ROW = /^●\s*Agent\(.+\)\s+·\s/;
+
 export function awaitsSubagent(text) {
+  const lines = String(text || "").split("\n").map((l) => l.trim());
+  if (agyFooterLines(lines).some((l) => AGY_SUBAGENT_ROW.test(l))) return true;
   const last = outputTail(text).join(" ").split(/(?<=[.!?])\s+/).at(-1) || "";
   return SUBAGENT_WAIT.some((re) => re.test(last));
 }
