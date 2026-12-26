@@ -331,8 +331,9 @@ Under codemaxxing:
 - Merge as each repo's profile merge policy says. To keep a PR unmerged, record a hold
   ([Running workers](#running-workers)); the worker still runs `fleet-merge`, which refuses it.
 - Fix errors yourself: a worker that stopped short (exit 4 or 6, red CI, conflicts) →
-  `fleet-worker finish <worker>`; one gone before it made anything → `fleet-worker handoff <worker> --spawn`;
-  7 → `wait --retry-rate-limit`; 5 → nudge (`send`). When a codemaxxing merge fails and its worker is
+  `fleet-worker finish <worker>`, but one gone before it made anything →
+  `fleet-worker handoff <worker> --spawn` (`finish` would only remove it); a removed worker's PR →
+  `spawn developer --pr <n> --codemaxxing`; 7 → `wait --retry-rate-limit`; 5 → nudge (`send`). When a codemaxxing merge fails and its worker is
   gone, `fleet-merge` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
   `fixAttempts` in the merge entry), and notes it in the ledger.
 - No agent ends its turn with a question to the human. A denied or refused step is skipped,

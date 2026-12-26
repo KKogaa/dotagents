@@ -22,8 +22,8 @@ test("a machine that is set up reports only ok", () => assert.deepEqual(notOk(ch
 test("each missing piece has its own message naming what fixes it", () => {
   only(notOk(checks({ dotagents: false })), "warn", /git -C \/opt\/dotagents pull/);
   only(notOk(checks({ workmux: null })), "warn", /not installed: cargo install --git/);
-  only(withWorkmux({ turnEnd: null }), "warn", /no `turn-end` command.*cargo install/);
-  only(withWorkmux({ denyCheck: false }), "warn", /no `codemaxxing check` command.*cargo install/);
+  only(withWorkmux({ turnEnd: null }), "warn", /did not answer `turn-end`.*cargo install/);
+  only(withWorkmux({ denyCheck: false }), "warn", /did not answer `codemaxxing check`.*cargo install/);
   only(withWorkmux({ turnEnd: { command: null, enabled: false } }), "warn", /config\.yaml:\non_turn_end:\n {2}command: ".*finish --hook"/);
   only(withWorkmux({ turnEnd: { command: "notify-send done", enabled: true } }), "warn", /another command \(notify-send done\)/);
   only(withWorkmux({ turnEnd: { command: HOOK, enabled: false } }), "warn", /on_turn_end\.enabled: true/);
@@ -38,6 +38,14 @@ test("off and dry-run are not failures, and name the override that turns finishi
   }
   const bare = notOk(checks({ workmux: null }, { mode: "off", rotate: "off" }));
   assert.deepEqual(bare.map((r) => r.level), ["skip", "skip", "skip"]);
+});
+
+test("rotate on without mode on is not reported as rotating", () => {
+  for (const mode of ["off", "dry-run"]) {
+    const results = notOk(checks({}, { mode, rotate: "on" }));
+    assert.deepEqual(results.map((r) => r.level), ["skip", "warn"]);
+    assert.match(results[1].message, /nothing is rotated: set finish\.mode to "on" in \/cfg\/local\.json/);
+  }
 });
 
 test("a mode that is none of the three fails", () => only(notOk(checks({}, { mode: "On", rotate: "on" })), "fail", /finish\.mode "On"/));

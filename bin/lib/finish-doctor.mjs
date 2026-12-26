@@ -31,6 +31,13 @@ function settingCheck(name, value, overlayPath, does) {
   return result("skip", `finish.${name} is ${state}. To turn it on, add {"finish": {"${name}": "on"}} to ${overlayPath}`);
 }
 
+function rotateCheck({ mode, rotate } = {}, overlayPath) {
+  if (rotate === "on" && mode !== "on" && MODES.includes(mode)) {
+    return result("warn", `finish.rotate is on but finish.mode is not, so nothing is rotated: set finish.mode to "on" in ${overlayPath}`);
+  }
+  return settingCheck("rotate", rotate, overlayPath, "a worker at a usage limit is rotated or waits");
+}
+
 function hookCheck({ command, enabled }, mode) {
   const level = missingPieceLevel(mode);
   if (!command) return result(level, `workmux on_turn_end is not set, so no turn end runs finish. Add to ${WORKMUX_CONFIG}:\n${HOOK_BLOCK}`);
@@ -41,7 +48,7 @@ function hookCheck({ command, enabled }, mode) {
 
 function workmuxChecks(wm, mode) {
   if (!wm) return [result(missingPieceLevel(mode), `finishing needs workmux, which is not installed: ${INSTALL_WORKMUX}`)];
-  const older = (command) => result("warn", `workmux ${wm.version} has no \`${command}\` command, which finishing needs: ${INSTALL_WORKMUX}`);
+  const older = (command) => result("warn", `workmux ${wm.version} did not answer \`${command}\`, which finishing needs: run it to see why, or update with ${INSTALL_WORKMUX}`);
   return [
     wm.turnEnd ? hookCheck(wm.turnEnd, mode) : older("turn-end"),
     wm.denyCheck ? result("ok", "workmux can check a command against the deny rules (codemaxxing check)") : older("codemaxxing check"),
@@ -54,7 +61,7 @@ export function finishChecks(facts, finish, overlayPath) {
       ? result("ok", `dotagents in ${facts.installed} has fleet-worker finish`)
       : result("warn", `dotagents in ${facts.installed} is too old to finish workers: git -C ${facts.installed} pull, then bin/dotagents setup`),
     settingCheck("mode", finish?.mode, overlayPath, "the turn-end hook and the sweep take steps"),
-    settingCheck("rotate", finish?.rotate, overlayPath, "a worker at a usage limit is rotated or waits"),
+    rotateCheck(finish, overlayPath),
     ...workmuxChecks(facts.workmux, finish?.mode),
   ];
 }

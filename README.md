@@ -281,9 +281,10 @@ The fleet ran in ao until the `fleet-pre-workmux` tag. Moving to workmux lost:
 repos) or a reviewed one (other owners); attended work is never touched. Turned on, it runs at each
 turn end and in a sweep every 10 minutes. It is off on a new machine until you turn it on.
 
-1. **Install both tools:** this repo (`./setup.sh`, or `git pull` and `bin/dotagents setup`) and the
-   workmux fork (`cargo install --git https://github.com/KKogaa/workmux --locked`, then
-   `workmux setup --hooks`). The sweep needs Linux with systemd; elsewhere run
+1. **Install both tools:** first the workmux fork
+   (`cargo install --git https://github.com/KKogaa/workmux --locked`, then `workmux setup --hooks`),
+   then this repo (`./setup.sh`, or `git pull` and `bin/dotagents setup`): setup writes the sweep
+   timer only when workmux is on `PATH`. The sweep needs Linux with systemd; elsewhere run
    `fleet-worker finish --all` from a scheduler.
 2. **Turn on.** In `~/.config/dotagents/fleet-models.local.json` (under `$XDG_CONFIG_HOME` if set), merge:
 
