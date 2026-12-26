@@ -14,6 +14,8 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) pos.push(a);
+    // `approve --human <dialog id>` takes a value, `release --human` doesn't
+    else if (a === "--human" && pos[0] === "release") opts.human = true;
     else if (["--json", "--agent-cmd", "--help", "--dry-run", "--no-sync", "--spawn", "--any", "--kill", "--kill-dirty", "--self", "--first-turn", "--retry-rate-limit", "--codemaxxing", "--force", "--chains", "--refresh", "--open"].includes(a)) {
       opts[a.slice(2)] = true;
     }

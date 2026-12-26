@@ -26,7 +26,7 @@ The remote's default branch (`master` or `main`). Personal repos often deploy on
   ~/.aiglobal/bin/fleet-merge <n>
   ```
   It returns at once: GitHub auto-merge or a background watcher squash-merges with the `KKogaa` account once CI is green and deletes the branch. Red CI comes back to the worker (if still running) or to the orchestrator.
-- **Who runs it:** the `developer` agent. When the handoff says the orchestrator controls merge order across parallel PRs, the developer ends without running it and the orchestrator does, one at a time, confirming each merge (`gh pr view <n> --json state`) before the next dependent one (if a sibling PR conflicts after a merge, send it back to its worker to merge the base in and re-verify, then merge). An unattended (codemaxxing) orchestrator merges the PRs it controls itself.
+- **Who runs it:** the `developer` agent. Merge order across parallel PRs is a hold, not an instruction in the prompt: the orchestrator spawns the later worker with `--hold "merge order" --until <earlier pr>` (or runs `fleet-worker hold`). A worker whose `fleet-merge` is refused ends naming the hold; once the earlier PR merged, the orchestrator runs `fleet-merge` (if the sibling PR conflicts, send it back to its worker to merge the base in and re-verify first).
 - **Pushing to an armed PR:** first run `gh pr merge <n> --disable-auto`; then push, get the review again and re-run `fleet-merge`.
 - **After the merge:** never run `workmux merge`, `git merge` or a push to the base branch.
 - **Walking skeleton (`tech-lead`):** the human merges it, or the `tech-lead` does when the human says so.

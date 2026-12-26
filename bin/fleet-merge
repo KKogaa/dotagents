@@ -8,5 +8,6 @@
 //       checks (`statusCheckRollup`) and never starts workflows itself. On red CI, no check runs
 //       after merge.grace_seconds, Actions disabled, conflicts, a new commit or a timeout, it
 //       turns auto-merge off and reports to the worker or the orchestrator ledger. Run it again
-//       to re-arm.
+//       to re-arm. A held PR (`fleet-worker hold`) is refused with the reason, and a watcher
+//       stops when a hold is added after arming.
 import "./lib/merge-cli.mjs";

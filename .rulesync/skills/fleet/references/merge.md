@@ -3,6 +3,17 @@
 Who merges and when is in the profile's "Merge policy" section. This is how `fleet-merge` and
 its watcher behave.
 
+## Holds
+
+A hold keeps a PR from merging ([worker-ops](worker-ops.md#running-workers) says when to add one):
+
+- `fleet-merge` refuses a held PR, names the reason and turns auto-merge off. A hold added after
+  arming stops the watcher the same way, without starting a fixer.
+- `--until <pr>` releases itself: the next `fleet-merge` after that PR merged goes ahead.
+  Nothing re-arms on its own, so run `fleet-merge` again after any release.
+- `--until human` is lifted only by `fleet-worker release <pr> --human`, after the human's yes.
+  A worker whose merge is refused ends with a final report that names the hold.
+
 ## Merging without waiting for CI
 
 When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only; arguments
