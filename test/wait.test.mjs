@@ -8,14 +8,14 @@ import { writeState } from "../bin/lib/state.mjs";
 const RULE = "─".repeat(80);
 const prompt = (text) => `● ${text}\n\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`;
 
-/** turns(now) is what workmux status shows: null for no agent, else its status. */
+/** turns(now) is what workmux status shows: null for no agent, "-" for one without a status, else its status. */
 function wait(t, turns, { screen = "All set." , pane = prompt(screen), harness = "claude-code", opts = {} } = {}) {
   const worktree = folder(t);
   let polls = 0;
   const f = fake(t, (name, args) => {
     if (name === "workmux" && args[0] === "status") {
       const status = turns(polls++);
-      return JSON.stringify({ agents: status ? [{ worktree: "w", project: "proj", status, pane_id: "%1",
+      return JSON.stringify({ agents: status ? [{ worktree: "w", project: "proj", status: status === "-" ? null : status, pane_id: "%1",
         workdir: worktree, updated_ts: Math.ceil(f.now() / 1000) + 1 }] : [] });
     }
     if (name === "workmux" && args[0] === "capture") return pane;
@@ -76,6 +76,18 @@ test("needs the human: agy asks above its mode line", (t) => {
   const { code, report } = wait(t, () => "done", { pane: agyPane("Should I push the branch?"), harness: "agy", opts: { any: true } });
   assert.equal(code, 2, report.outcome);
 });
+
+for (const opts of [{}, { any: true }, { "first-turn": true }]) {
+  const how = Object.keys(opts)[0] ?? "a plain wait";
+  test(`a worker that has not reported a turn yet is not done (${how})`, (t) => {
+    const starting = wait(t, () => "-", { screen: "Welcome", opts });
+    assert.equal(starting.code, 5, starting.report.outcome);
+    assert.match(starting.report.outcome, /has not reported a turn yet/);
+    const { code, report } = wait(t, (n) => (n < 3 ? "-" : n < 6 ? "working" : "done"), { opts });
+    assert.equal(code, 0, report.outcome);
+    assert.ok(report.waitedSeconds > 0);
+  });
+}
 
 test("gone: the agent disappeared mid-turn", (t) => {
   const { code, report } = wait(t, (n) => (n < 2 ? "working" : null));

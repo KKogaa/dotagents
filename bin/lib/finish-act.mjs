@@ -1,0 +1,142 @@
+import { spawnSync } from "node:child_process";
+import { MERGE_CLI, fleetWorker, parentArgs } from "./merge.mjs";
+import { isReportOnly, nothingMade, reworkReason } from "./finish-step.mjs";
+import {
+  agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, runCleanup, sendContinue, workerAutonomy,
+} from "./runtime.mjs";
+import { appendLedger, readWorkers, saveFinish, targetOf } from "./state.mjs";
+import * as workmux from "./workmux.mjs";
+
+const NOBODY = "Nobody will answer you, so don't end your turn with a question or an offer.";
+const REFUSED = "If a step was refused, don't retry it: write `Blocked: <why>` as the report's last line.";
+const REPORT = "end with a message that starts with `Final report:`";
+
+const askText = (facts) => (facts.planner || nothingMade(facts)
+  ? `${NOBODY} Do what is left of your task, then ${REPORT}. ${REFUSED}`
+  : `${NOBODY} Finish the work yourself: commit it, run the project's fast checks, push this branch to ${facts.git.pushTo}, ` +
+    `open the PR, get the review, then ${REPORT}. ${REFUSED}`);
+
+const reworkText = (facts) => `${reworkReason(facts)}. ${NOBODY} Fix it, run the project's fast checks, push, get the review again, ` +
+  `then ${REPORT}. ${REFUSED}`;
+
+const firstLine = (text) => String(text || "").trim().split("\n")[0];
+
+function run(cli, how) {
+  const r = cli();
+  return r.status === 0 ? { ok: true, out: r.stdout } : { ok: false, note: `${how} failed: ${firstLine(r.stderr) || `exit ${r.status}`}` };
+}
+
+function spawnOnPr(w, agent, name, { pr }, prompt) {
+  const args = ["spawn", agent, "--pr", String(pr.number), "--repo", w.repo, "--name", `${name}-${Date.now().toString(36)}`,
+    "--codemaxxing", "--no-sync", "--json", ...parentArgs(w.parent), "--prompt", prompt];
+  const r = run(() => fleetWorker(args, { cwd: w.repo }), `starting a ${agent}`);
+  return r.ok ? { ok: true, note: `started ${JSON.parse(r.out).worker}` } : r;
+}
+
+function tell(w, text) {
+  const failed = sendContinue(w, text, { answer: autoAnswer });
+  return failed ? { ok: false, note: failed.outcome } : { ok: true, note: "told the worker" };
+}
+
+function cleanUp(w) {
+  const item = runCleanup({ kill: true }, { worker: w, mode: "finished" })?.candidates[0];
+  if (item?.action === "killed") return { ok: true, note: `removed the worker (${item.reason})` };
+  return { ok: false, note: `kept the worker: ${item?.skipReasons.join("; ") || "cleanup did not take it"}` };
+}
+
+function answer(w) {
+  const answered = autoAnswer(w, agentFor(w, workmux.status()), capture(w));
+  return answered.answered ? { ok: true, note: "answered with the recommended option" } : { ok: false, park: true, note: answered.outcome };
+}
+
+function rework(w, facts) {
+  if (facts.turn !== "gone") return tell(w, reworkText(facts));
+  return spawnOnPr(w, "developer", `pr-${facts.pr.number}-rework`, facts, reworkText(facts));
+}
+
+const review = (w, facts) => spawnOnPr(w, "reviewer", `review-pr-${facts.pr.number}`, facts,
+  `Review PR #${facts.pr.number} and publish the review and inline finding comments on the PR (already confirmed by the user; do not approve or request changes).`);
+
+/** The handoff takes the worker's lock itself, and closes the old worker. */
+function handoff(w, facts, { unlock }) {
+  unlock();
+  const r = run(() => fleetWorker(["handoff", targetOf(w), "--agent", "hard", "--why", "stuck", "--spawn", "--json"], { cwd: w.repo }), "the handoff");
+  return r.ok ? { ok: true, note: "handed off to hard" } : r;
+}
+
+function merge(w, { pr }) {
+  const r = run(() => spawnSync(process.execPath, [MERGE_CLI, String(pr.number), "--head", pr.head], { cwd: w.repo, encoding: "utf8" }), "fleet-merge");
+  return r.ok ? { ok: true, note: `${firstLine(r.out)}; ${cleanUp(w).note}` } : r;
+}
+
+function finishOwner(w, facts, { finishOther }) {
+  const owner = finishOther(readWorkers()[facts.owner]);
+  const { ok, note } = cleanUp(w);
+  return { ok, note: `${facts.owner}: ${owner.step} (${owner.why}); ${note}` };
+}
+
+const ACTIONS = {
+  continue: (w) => tell(w),
+  ask: (w, facts) => tell(w, askText(facts)),
+  answer,
+  rework,
+  review,
+  handoff,
+  merge,
+  cleanup: cleanUp,
+  stop: cleanUp,
+  "finish-owner": finishOwner,
+};
+
+const ledger = (w, text) => appendLedger(w.repo, `finish: ${targetOf(w)} ${oneLine(text, 400)}`);
+
+/** The facts took a while to read: what makes the step wrong is read again right before it. */
+function changedSince(w, facts) {
+  if (workerAutonomy(w) !== "codemaxxing") return "codemaxxing was turned off";
+  const agents = workmux.status();
+  if (!agents) return "workmux could not say what it is doing";
+  return agentAt(agentFor(w, agents)) === facts.turnId ? null : "its turn changed while the facts were read";
+}
+
+function park(w, next, head) {
+  saveFinish(targetOf(w), head, (entry) => ({ ...entry, parked: { why: next.why, head } }));
+  ledger(w, `parked: ${next.why}`);
+  return { ...next, step: "park", taken: true };
+}
+
+function nudgeSubagent(w, next) {
+  const nudged = () => readWorkers()[targetOf(w)]?.subagentNudgedTurn;
+  const before = nudged();
+  const failed = nudgeStalledSubagentWait(w, agentFor(w, workmux.status()), { answer: autoAnswer });
+  if (failed) return { ...next, taken: false, failed: true, note: failed.outcome };
+  if (nudged() === before) return { ...next, taken: false };
+  ledger(w, "asked it to collect a subagent's result");
+  return { ...next, taken: true, note: "asked it to collect the subagent's result" };
+}
+
+function attempt(action, ...args) {
+  try {
+    return action(...args);
+  } catch (e) {
+    return { ok: false, note: e.message };
+  }
+}
+
+export function takeStep(w, next, facts, ctx) {
+  const { step, why } = next;
+  if (isReportOnly(step) && facts.turn !== "subagent") return { ...next, taken: false };
+  const changed = changedSince(w, facts);
+  if (changed) return { ...next, step: "none", why: changed, taken: false };
+  if (facts.turn === "subagent") return nudgeSubagent(w, next);
+  if (step === "park") return park(w, next, ctx.head);
+  const target = targetOf(w);
+  saveFinish(target, ctx.head, (entry) => ({
+    ...entry, turnId: facts.turnId, step, tries: { ...entry.tries, [step]: (entry.tries[step] ?? 0) + 1 }, actions: entry.actions + 1,
+  }));
+  const done = attempt(ACTIONS[step], w, facts, ctx);
+  ledger(w, `${step}: ${why}; ${done.note}`);
+  if (done.ok) return { ...next, taken: true, note: done.note };
+  if (done.park) return park(w, { ...next, why: done.note }, ctx.head);
+  saveFinish(target, ctx.head, (entry) => ({ ...entry, turnId: null }));
+  return { ...next, taken: false, failed: true, note: done.note };
+}

@@ -205,10 +205,38 @@ export function handedOffTo(target, state = readState()) {
   return entry.step === "closed" || state.workers?.[entry.to] ? entry.to : null;
 }
 
+const newFinish = (head) => ({ head, turnId: null, step: null, tries: {}, actions: 0, parked: null });
+
+/** What `finish` did for a worker. Its tries and its parking hold for one commit; only `actions` outlives it. */
+export function readFinish(target, head, state = readState()) {
+  const saved = state.finishes?.[target];
+  return saved?.head === head ? saved : { ...newFinish(head), actions: saved?.actions ?? 0 };
+}
+
+export function saveFinish(target, head, change) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const state = readState();
+    if (!state.workers?.[target]) return null;
+    const entry = change(readFinish(target, head, state));
+    state.finishes = { ...state.finishes, [target]: entry ?? undefined };
+    writeState(state);
+    return entry;
+  } finally {
+    releaseLock();
+  }
+}
+
+export function appendFinishLog(row) {
+  fs.mkdirSync(path.dirname(STATE), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(path.join(path.dirname(STATE), "finish.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`, { mode: 0o600 });
+}
+
 export function forgetWorker(w) {
   const state = readState();
   if (!state.workers?.[targetOf(w)]) return;
   delete state.workers[targetOf(w)];
+  delete state.finishes?.[targetOf(w)];
   writeState(state);
 }
 

@@ -168,7 +168,9 @@ export function inspectWorktree(worktree, baseBranch) {
   return { exists: true, branch, headOid, dirty, commitsAhead, baseRef };
 }
 
-const PR_VIEW_FIELDS = "number,state,isDraft,mergeable,headRefOid,headRefName,baseRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision,autoMergeRequest,createdAt,mergedAt,closedAt,commits,files";
+export const isInPr = (pr, oid) => Boolean(oid) && (pr?.headRefOid === oid || (pr?.commits ?? []).some((c) => c.oid === oid));
+
+const PR_VIEW_FIELDS = "number,state,isDraft,isCrossRepository,mergeable,headRefOid,headRefName,baseRefName,url,mergeCommit,statusCheckRollup,reviews,comments,reviewDecision,autoMergeRequest,createdAt,mergedAt,closedAt,commits,files";
 
 export function resolvePrForWorker(gh, slug, w, wtBranch) {
   if (!slug) return null;
@@ -180,9 +182,10 @@ export function resolvePrForWorker(gh, slug, w, wtBranch) {
   const branches = [...new Set([w.pushTo, wtBranch, w.branch].filter((b) => b && !DEFAULT_BASE_BRANCHES.has(b)))];
   for (const b of branches) {
     const list = gh.json(["pr", "list", "-R", slug, "--head", b, "--state", "all",
-      "--json", "number,state,headRefOid,headRefName,url", "--limit", "5"], slug);
-    if (Array.isArray(list) && list.length) {
-      const picked = [...list].sort((a, b2) => (PR_STATE_ORDER[a.state] ?? 9) - (PR_STATE_ORDER[b2.state] ?? 9))[0];
+      "--json", "number,state,headRefOid,headRefName,isCrossRepository,url", "--limit", "20"], slug);
+    const ours = (Array.isArray(list) ? list : []).filter((pr) => !pr.isCrossRepository);
+    if (ours.length) {
+      const picked = ours.sort((a, b2) => (PR_STATE_ORDER[a.state] ?? 9) - (PR_STATE_ORDER[b2.state] ?? 9))[0];
       const detailed = viewPr(picked.number);
       return detailed?.number ? detailed : picked;
     }

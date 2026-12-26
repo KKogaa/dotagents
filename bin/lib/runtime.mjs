@@ -14,15 +14,15 @@ import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
 import { MAX_ROW_BYTES, countFailedReviews, readLatestFacts, readStatusEvents, tokensForRun, tryAppendFact, newRunId } from "./facts.mjs";
 import { withInlineComments } from "./finding-kinds.mjs";
-import { reviewOnHead, reviewRounds } from "./reviews.mjs";
+import { isPassed, reviewOnHead, reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
-  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed,
+  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed, readFinish, saveFinish,
 } from "./state.mjs";
 import { addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
 import {
-  gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
+  gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, isInPr, resolvePrForWorker,
 } from "./git.mjs";
 import {
   globMatch, isImplementation, poolOf, markActive, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, agentCommand, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
@@ -134,10 +134,10 @@ function openStoryPr(repo, branch, issue) {
   const slug = originSlug(repo);
   if (!slug) return { pr: null };
   const prs = makeGhHelper().json(["pr", "list", "-R", slug, "--state", "open", "--limit", "200",
-    "--json", "number,headRefName,url,closingIssuesReferences"], slug, { cwd: repo });
+    "--json", "number,headRefName,isCrossRepository,url,closingIssuesReferences"], slug, { cwd: repo });
   if (!Array.isArray(prs)) return { pr: null, unread: slug };
-  const pr = prs.find((p) => p.headRefName === branch || (issue && (branchHasIssue(p.headRefName, issue) ||
-    p.closingIssuesReferences?.some((i) => i.number === issue))));
+  const onOurBranch = (p) => !p.isCrossRepository && (p.headRefName === branch || (issue && branchHasIssue(p.headRefName, issue)));
+  const pr = prs.find((p) => onOurBranch(p) || (issue && p.closingIssuesReferences?.some((i) => i.number === issue)));
   return { pr: pr || null };
 }
 
@@ -152,7 +152,7 @@ function refuseDuplicate(story) {
   const agents = workmux.status();
   const live = Object.values(state.workers || {}).find((w) => {
     const agent = agentFor(w, agents);
-    return !w.pruned && w.role !== "reviewer" && agent && sameStory(w, story) && w.path && fs.existsSync(w.path) &&
+    return !w.pruned && w.role !== "review" && !handedOffTo(targetOf(w), state) && agent && sameStory(w, story) && w.path && fs.existsSync(w.path) &&
       !finishedPlanner(w, agent) && mainRoot(w.repo) === story.repo;
   });
   const what = story.issue ? `issue #${story.issue}` : `branch ${story.branch}`;
@@ -186,6 +186,13 @@ const WORKER_RULES = path.join(ROOT, ".rulesync", "skills", "fleet", "references
 
 export const agentFor = (w, agents) => (agents || []).find((a) => a.worktree === w.name &&
   (!a.project || !w.project || a.project === w.project));
+
+const TURN_ENDED = new Set(["done", "waiting", "check"]);
+
+/** A fresh worker is listed before its first turn, with no status. */
+const endedTurn = (agent) => TURN_ENDED.has(agent.status);
+
+export const headOf = (w) => (w.path && gitTry(w.path, ["rev-parse", "HEAD"])?.trim()) || null;
 
 export const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
@@ -347,9 +354,15 @@ export function workerAutonomy(w) {
   return workmux.autonomy(sameOrchestrator ? pane : null, w.repo).autonomy;
 }
 
+function parseParent(value) {
+  if (value === undefined) return null;
+  const [, pane, orchestrator] = /^(%\d+),(\S+)$/.exec(value) ?? die("--parent takes <pane>,<orchestrator id>");
+  return { pane, orchestrator };
+}
+
 export function autonomyCmd(opts) {
   const found = callerAutonomy();
-  if (opts.json) return console.log(JSON.stringify(found));
+  if (opts.json) return console.log(JSON.stringify({ ...found, parent: callerOrchestrator() }));
   console.log(`${found.autonomy} (${found.reason})`);
   if (found.warning) console.error(`warning: ${found.warning}`);
 }
@@ -455,7 +468,7 @@ export const originalBase = (w) => (baseIsContinuedBranch(w) ? null : w.base ?? 
  * fleet worker rules followed by the task. Throws FleetError.
  */
 export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, why,
-  source = from ? readWorkers()[from] : null, reservation, autonomy, hold }) {
+  source = from ? readWorkers()[from] : null, reservation, autonomy, hold, givenParent = null }) {
   const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
   const localBranch = branch || (pr ? `pr-${pr}` : null);
@@ -515,7 +528,7 @@ export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt,
     throw e;
   }
   removeReplacedWorkerTmp(project, name, repo);
-  const parent = source?.parent ?? callerOrchestrator();
+  const parent = source?.parent ?? givenParent ?? callerOrchestrator();
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
     runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
@@ -537,6 +550,7 @@ export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt,
   saveWorker(worker);
   recordStart(worker);
   saveHandoff(targetOf(worker), () => null);
+  saveFinish(targetOf(worker), null, () => null);
   if (from) {
     saveHandoff(from, (entry) => ({ ...(entry?.to === targetOf(worker) ? entry : {}), to: targetOf(worker),
       harness: choice.harness, model: choice.model, at: worker.spawnedAt, ...(why ? { why } : {}) }));
@@ -572,6 +586,7 @@ function lockHandoff(from) {
 export function spawnCmd(requested, branch, opts) {
   const task = opts["prompt-file"] ? fs.readFileSync(opts["prompt-file"], "utf8") : opts.prompt;
   if (!task) die("spawn needs --prompt-file or --prompt");
+  const parent = parseParent(opts.parent);
   const taskText = String(task).trim();
   const maxTaskChars = CONFIG.prompt?.max_task_chars;
   if (!Number.isSafeInteger(maxTaskChars) || maxTaskChars < 1) {
@@ -627,7 +642,7 @@ export function spawnCmd(requested, branch, opts) {
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, why: opts.why, reservation,
-      autonomy, hold });
+      autonomy, hold, givenParent: parent });
   } catch (e) {
     release?.();
     if (!reservation?.created) releaseSpawnReservation(reservation);
@@ -750,7 +765,7 @@ function dialogResult(w, dialog) {
   };
 }
 
-const AUTO_ANSWER_MAX_ATTEMPTS = 2;
+const AUTO_ANSWER_MAX_ATTEMPTS = CONFIG.finish.max_tries;
 const AUTO_ANSWER_GATE_TEXT = "Proceed with your recommended option.";
 const AUTO_ANSWER_CONTINUE_TEXT = "Continue with the recommended option.";
 
@@ -790,7 +805,7 @@ function stopAutoAnswer(w, kind, id, count) {
   return { answered: false, outcome: `codemaxxing auto-answer stopped for ${kind} ${id} after ${count} attempts`, code: 1 };
 }
 
-const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(text) && Boolean(agyQuotaMenu(text));
+export const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(text) && Boolean(agyQuotaMenu(text));
 
 /** Whether its agent still has work running, which workmux can show as "done" for agy. */
 export const stillWorking = (w, agent, text) => Boolean(agent) && !quotaMenuOpen(w, text) &&
@@ -806,7 +821,31 @@ function quotaMenuResult(w, agent, text) {
   return { outcome: `not sent: agy's quota menu is open; Enter picks a paid option; ${handoffHint(w)}`, code: 4 };
 }
 
-function autoAnswer(w, agent, text, attempts = new Map()) {
+/** Counted with `finish`'s tries, so `wait`, `send` and `finish` share one limit per question and commit. */
+function savedAttempts(w) {
+  const target = targetOf(w);
+  if (!readWorkers()[target]) return new Map();
+  const head = headOf(w);
+  return {
+    get: (key) => readFinish(target, head).tries[key],
+    set: (key, count) => saveFinish(target, head, (entry) => ({ ...entry, tries: { ...entry.tries, [key]: count } })),
+  };
+}
+
+/** `wait`, `send` and `finish` can see the same question at once: the lock leaves it to one of them. */
+function answerUnlessBusy(w, agent, text, attempts) {
+  const release = workerLock(targetOf(w));
+  if (!release) return { answered: false, busy: true, outcome: "another fleet-worker command is on it", code: 5 };
+  try {
+    const now = agentFor(w, workmux.status());
+    if (agentAt(now) !== agentAt(agent)) return { answered: false, busy: true, outcome: "its turn changed before it was answered", code: 5 };
+    return autoAnswer(w, agent, text, attempts);
+  } finally {
+    release();
+  }
+}
+
+export function autoAnswer(w, agent, text, attempts = savedAttempts(w)) {
   if (quotaMenuOpen(w, text)) {
     const res = quotaMenuResult(w, agent, text);
     return { answered: false, outcome: res.outcome, code: res.code };
@@ -904,6 +943,7 @@ export function readTurn(w, agent, text) {
   if (agent.status === "done" && agyBackgroundTask(text, w.harness)) {
     return { outcome: `${w.harness} shows done, but a background task is still running`, code: 5, backgroundTask: true };
   }
+  if (!endedTurn(agent)) return { outcome: "it has not reported a turn yet", code: 5 };
   return { outcome: `done; read its final report (\`workmux capture ${targetOf(w)} -n 60\`) before acting`, code: 0, done: true, gate: null };
 }
 
@@ -977,11 +1017,11 @@ function report(w, { outcome, code, cleanup, lastOutput, gate, gateEvent }, star
   process.exit(code);
 }
 
-function timedOut(w, agent, attempts = new Map()) {
+function timedOut(w, agent, attempts) {
   const settleOrAnswer = (text) => {
     const res = settle(w, agent, text);
     if (res.code !== 2 || !isCodemaxxing(w)) return res;
-    const answered = autoAnswer(w, agent, text, attempts);
+    const answered = answerUnlessBusy(w, agent, text, attempts);
     return answered.answered
       ? { outcome: "timed out; auto-answered open gate", code: 5 }
       : { outcome: answered.outcome, code: answered.code };
@@ -992,6 +1032,7 @@ function timedOut(w, agent, attempts = new Map()) {
     (agent?.status === "done" && (awaitsSubagent(text) || agyBackgroundTask(text, w.harness)))) {
     return settleOrAnswer(text);
   }
+  if (agent && agent.status !== "working" && !endedTurn(agent)) return { outcome: "timed out; it has not reported a turn yet", code: 5 };
   return { outcome: "timed out; still working", code: 5 };
 }
 
@@ -1023,11 +1064,11 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
   let sawWorking = false;
   let statusReadRetries = 0;
   let agent = null;
-  const attempts = new Map();
+  const attempts = readWorkers()[targetOf(w)] ? undefined : new Map();
   const resolveExit2 = (res, curAgent, curText) => {
     if (res.code !== 2 || !isCodemaxxing(w)) return { ...res, agent: curAgent };
-    const answered = autoAnswer(w, curAgent, curText, attempts);
-    return answered.answered ? null : { outcome: answered.outcome, code: answered.code, agent: curAgent };
+    const answered = answerUnlessBusy(w, curAgent, curText, attempts);
+    return answered.answered || answered.busy ? null : { outcome: answered.outcome, code: answered.code, agent: curAgent };
   };
   const check = () => {
     const agents = workmux.status();
@@ -1079,6 +1120,7 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
       if (firstTurn) return { outcome: "took its first turn (running a background task)", code: 0, agent };
       return null;
     }
+    if (agent && agent.status !== "working" && !endedTurn(agent)) return null;
     if (agent && (firstTurn || (agent.status !== "working" && (any || sawWorking || fresh)))) {
       return resolveExit2(settle(w, agent, text), agent, text);
     }
@@ -1104,26 +1146,27 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
  * its grace period: the result was probably lost. Only for workers fleet-route started, the
  * ones it can record the nudge on. Returns a settled result if the send failed.
  */
-function nudgeStalledSubagentWait(w, agent) {
+export function nudgeStalledSubagentWait(w, agent, sendOpts) {
   const { grace_seconds: grace, prompt } = TERMINAL.subagent_wait;
   const turnEnded = agentAt(agent);
   if (!turnEnded || Date.now() - turnEnded < grace * 1000) return null;
   const known = readWorkers()[targetOf(w)];
   if (!known || known.subagentNudgedTurn === turnEnded) return null;
-  const failed = sendContinue(w, prompt);
+  const failed = sendContinue(w, prompt, sendOpts);
   if (failed) return failed;
   saveWorker({ ...known, subagentNudgedTurn: turnEnded });
   return null;
 }
 
-export function sendContinue(w, prompt = RETRY_PROMPT) {
+/** `answer` is for a caller that holds the worker's lock already. */
+export function sendContinue(w, prompt = RETRY_PROMPT, { answer = answerUnlessBusy } = {}) {
   const screen = capture(w);
   if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
     if (!isCodemaxxing(w)) return dialogResult(w, dialog);
     const agent = agentFor(w, workmux.status());
-    const answered = autoAnswer(w, agent, screen);
+    const answered = answer(w, agent, screen);
     if (!answered.answered) return { outcome: answered.outcome, code: answered.code };
   }
   const r = workmux.send(targetOf(w), prompt);
@@ -1134,7 +1177,7 @@ export function sendContinue(w, prompt = RETRY_PROMPT) {
   if (r.code === 3) {
     if (isCodemaxxing(w)) {
       const retryScreen = capture(w);
-      const answered = autoAnswer(w, agentFor(w, workmux.status()), retryScreen);
+      const answered = answer(w, agentFor(w, workmux.status()), retryScreen);
       return answered.answered ? null : { outcome: answered.outcome, code: answered.code };
     }
     return { outcome: `not sent: it is waiting on a dialog your text would answer; read \`workmux capture ${targetOf(w)}\``, code: 2 };
@@ -1201,7 +1244,7 @@ function followTurn(w, { start, timeout, interval, paced }) {
 
 function sent(w, window) {
   const agent = agentFor(w, workmux.status());
-  return agent?.status === "working" ? followTurn(w, window) : { ...settle(w, agent), agent };
+  return agent && !endedTurn(agent) ? followTurn(w, window) : { ...settle(w, agent), agent };
 }
 
 function pruneIfTurnEndedSinceSend(w, res, sentAt) {
@@ -1216,7 +1259,7 @@ const SEND_EXITS = {
     if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
     const dialog = openAnyDialog(screen, w.harness);
     if (isCodemaxxing(w)) {
-      const answered = autoAnswer(w, agentFor(w, workmux.status()), screen);
+      const answered = answerUnlessBusy(w, agentFor(w, workmux.status()), screen);
       return answered.answered ? followTurn(w, window) : { outcome: answered.outcome, code: answered.code };
     }
     return dialog ? dialogResult(w, dialog)
@@ -1241,7 +1284,7 @@ export function sendCmd(sel, text, opts) {
       const res = dialogResult(w, dialog);
       report(w, { ...res, outcome: `not sent: ${res.outcome}` }, window.start, opts);
     }
-    const answered = autoAnswer(w, agentFor(w, workmux.status()), screen);
+    const answered = answerUnlessBusy(w, agentFor(w, workmux.status()), screen);
     if (!answered.answered) report(w, { outcome: answered.outcome, code: answered.code }, window.start, opts);
   }
   if (!opts.force && gateAnswered(w, screen)) {
@@ -1838,11 +1881,12 @@ export function runCleanup(opts, only = null) {
     const slug = slugOf(w.repo);
     const baseBranch = String(w.base || defaultBase(w.repo)).replace(/^origin\//, "");
     const wt = inspectWorktree(w.path, baseBranch);
-    const didNothing = mode === "never-started" && Boolean(w.startHead) && wt.headOid === w.startHead;
-    const commitsAhead = didNothing ? 0 : wt.commitsAhead;
-    const reviewer = w.role === "review" && commitsAhead === 0;
     const failBeforePr = gh.failedCount();
     const pr = resolvePrForWorker(gh, slug, w, wt.branch);
+    const didNothing = mode === "never-started" && Boolean(w.startHead) && wt.headOid === w.startHead;
+    const onlyReviewed = w.role === "review" && isInPr(pr, wt.headOid);
+    const commitsAhead = didNothing || onlyReviewed ? 0 : wt.commitsAhead;
+    const reviewer = w.role === "review" && commitsAhead === 0;
     const prGhFailed = !pr && gh.failedCount() > failBeforePr;
     const nonPersonal = Boolean(slug && !isPersonalSlug(slug));
     const ownBranches = branchesOf(w, wt.branch);
@@ -1857,7 +1901,7 @@ export function runCleanup(opts, only = null) {
     } else if (pr && pr.state === "OPEN") {
       if (prOwnedByOtherBranch && idlePastThreshold && !stoppedForCheck) {
         reason = "pr-superseded";
-      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && reviewOnHead(pr).verdict === "ready" && prCiNotRed(pr)) {
+      } else if (!prOwnedByOtherBranch && !stoppedForCheck && nonPersonal && isPassed(reviewOnHead(pr)) && prCiNotRed(pr)) {
         reason = "pr-ready-for-merge";
         resumeCommand = `fleet-worker spawn developer --pr ${pr.number} --repo ${shq(w.repo)} --prompt "<follow-up>"`;
       } else if (!prOwnedByOtherBranch && !stoppedForCheck && !nonPersonal && mergeArmed(slug, pr)) {
@@ -1882,7 +1926,8 @@ export function runCleanup(opts, only = null) {
       reason = "dead-spawn";
       const text = capture(w);
       if (commitsAhead !== 0 || (pr && !reviewer && !w.continues)) skipReasons.push("it has commits or a PR");
-      if (isRunningFooter(text) || openHumanPrompt(text, w.harness)) skipReasons.push("its window shows it running or asking");
+      const asking = openHumanPrompt(text, w.harness) && !only.atLimit;
+      if (isRunningFooter(text) || asking) skipReasons.push("its window shows it running or asking");
     }
     if (!reason) continue;
     if ((only || finished) && prGhFailed && mode !== "rotated") skipReasons.push("could not check for a PR");

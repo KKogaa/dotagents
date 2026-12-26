@@ -1,6 +1,10 @@
+import { isPassed } from "./reviews.mjs";
+
 const some = (list) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ", ..." : ""}`;
 
 const changedFiles = ({ tracked, untracked }) => [...tracked, ...untracked];
+
+export const nothingMade = ({ git, pr }) => !git.ahead && !changedFiles(git).length && !pr;
 
 export function outOfScope({ autonomy, recorded, pruned, handedOffTo, worktree }) {
   if (!recorded) return "it is not a worker fleet-worker started";
@@ -54,13 +58,18 @@ function workStep({ git, pr, turn, tries }, { maxTries }) {
   return null;
 }
 
-function reviewStep({ pr, review, role, turn, tries }, { maxTries, maxReviewRounds }) {
+export function reworkReason({ pr }) {
   const rework = needsRework(pr);
-  const how = turn === "gone" ? "start a developer on it" : "tell the worker";
-  if (rework) return ["PR needs work", "rework", `#${pr.number} ${rework}: ${how}`];
-  if (review.verdict === "ready" && !review.left) return null;
+  return rework ? `#${pr.number} ${rework}` : `the review of #${pr.number} left findings`;
+}
+
+function reviewStep(facts, { maxTries, maxReviewRounds }) {
+  const { pr, review, role, turn, tries } = facts;
+  const rework = `${reworkReason(facts)}: ${turn === "gone" ? "start a developer on it" : "tell the worker"}`;
+  if (needsRework(pr)) return ["PR needs work", "rework", rework];
+  if (isPassed(review)) return null;
   if (review.verdict) {
-    if (review.rounds < maxReviewRounds) return ["review findings", "rework", `the review of #${pr.number} left findings: ${how}`];
+    if (review.rounds < maxReviewRounds) return ["review findings", "rework", rework];
     const stuck = `#${pr.number} is not passed after ${review.rounds} reviews`;
     return ["review findings", ...(role === "hard" ? ["park", `${stuck}, already on hard`] : ["handoff", `${stuck}: hand off to hard`])];
   }
@@ -82,6 +91,7 @@ function decide(facts, limits) {
   const { git, pr, turn } = facts;
   const why = outOfScope(facts);
   if (why) return ["out of scope", "none", why];
+  if (facts.parked) return ["parked", "none", `${facts.parked.why}; a new commit or finish --retry lets it go on`];
   if (!turnIsOver(facts)) return TURN_STEPS[turn];
   if (facts.blocked) return ["blocked", "park", facts.blocked];
   if (facts.unreadable) return ["unreadable", "none", facts.unreadable];
@@ -91,8 +101,7 @@ function decide(facts, limits) {
       : ["reviewer done", "cleanup", "no worker owns the PR it reviewed"];
   }
   const files = changedFiles(git);
-  const nothingMade = !git.ahead && !files.length && !pr;
-  if (facts.planner || nothingMade) {
+  if (facts.planner || nothingMade(facts)) {
     const state = facts.planner ? "planner done" : "nothing to ship";
     return facts.reported || turn === "gone"
       ? [state, "cleanup", facts.reported ? "it ended with its final report" : "the agent is gone"]
@@ -102,10 +111,27 @@ function decide(facts, limits) {
   if (stray) return ["wrong branch", "park", stray];
   if (pr?.state === "MERGED" && pr.hasHead) return ["merged", "cleanup", `#${pr.number} is merged with its commits${files.length ? `; cleanup keeps uncommitted ${some(files)}` : ""}`];
   if (pr?.state === "CLOSED") return ["PR closed", "park", `a person closed #${pr.number} without merging it`];
+  if (turn === "gone" && facts.onIt) return ["replaced", "none", `the agent is gone and ${facts.onIt} is on #${pr.number}`];
   return workStep(facts, limits) ?? reviewStep(facts, limits) ?? passedStep(facts);
 }
 
 export function nextStep(facts, limits) {
   const [state, step, why] = decide(facts, limits);
   return { state, step, why };
+}
+
+/** `commit`, `push` and `open-pr` are only reported for now, so they use up nothing. */
+const UNCOUNTED = new Set(["none", "park", "commit", "push", "open-pr"]);
+
+export const isReportOnly = (step) => UNCOUNTED.has(step) && step !== "park";
+
+/** Turns a step that was taken for this turn, or too often, into none or park. An answer is counted per question instead. */
+export function withLimits(found, turnId, saved, { maxTries, maxActions }) {
+  const { step, why } = found;
+  if (UNCOUNTED.has(step)) return found;
+  if (turnId && saved.turnId === turnId && saved.step === step) return { ...found, step: "none", why: `${step} was already taken for this turn` };
+  const tries = saved.tries[step] ?? 0;
+  if (step !== "answer" && tries >= maxTries) return { ...found, step: "park", why: `${step} was tried ${tries} times on this commit: ${why}` };
+  if (saved.actions >= maxActions) return { ...found, step: "park", why: `finish took ${saved.actions} steps for it already: ${why}` };
+  return found;
 }

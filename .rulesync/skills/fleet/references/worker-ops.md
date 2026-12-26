@@ -301,11 +301,17 @@ off but the project or global setting is on, the run is still unattended and it 
 yourself. A window can't be turned off while the project is on. Run it at start and before any
 gate; attended changes nothing.
 
-`spawn` records the orchestrator window that started a worker. `fleet-worker finish <worker> --dry-run`
-reads the worker's autonomy from that window's switch, the project and the global setting as they are
-now, not from its prompt or record, and counts it as attended when none can be read. It prints the
-state the work is in, the one next step towards a merged PR and the facts behind it, and changes
-nothing. It can't take the step yet: without `--dry-run` it exits 1.
+`spawn` records the orchestrator window that started a worker. When a codemaxxing worker stopped short
+of a merged PR, run `fleet-worker finish <worker>`: it takes the one next step (tell the worker to go on,
+answer it, start a reviewer or a developer on its PR, hand it off to `hard`, `fleet-merge`, or remove it)
+and prints the state, the step and the facts behind it. `--dry-run` only prints them.
+
+- It reads the worker's autonomy from that window's switch, the project and the global setting as they
+  are now, not from its prompt or record, and does nothing when none is on or can be read.
+- It takes a step once per turn and `finish.max_tries` times per commit, then parks the worker with the
+  reason in the ledger. A new commit or `--retry` lets it go on.
+- For an agent that is gone or was asked twice, it only prints `commit`, `push` or `open-pr`: do that
+  yourself or hand the worker off.
 
 Under codemaxxing:
 

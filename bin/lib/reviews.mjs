@@ -176,6 +176,8 @@ function gateVerdict(entry) {
   return { verdict, commit: entry.commit?.oid ?? null, byReviewer: false, left: false };
 }
 
+export const isPassed = ({ verdict, left }) => verdict === "ready" && !left;
+
 export function reviewOnHead(pr) {
   const verdicts = reviewsAndComments(pr)
     .filter((entry) => isTrusted(entry) && isRound(entry))

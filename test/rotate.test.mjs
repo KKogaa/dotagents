@@ -261,6 +261,13 @@ test("an agy replacement stopped at its quota menu is removed", (t) => {
   assert.equal(h.added().length, 2);
 });
 
+test("an agy replacement at its quota menu is removed even when its output reads like a question", (t) => {
+  const screen = QUOTA_MENU.replace("● Working on demo-task", "● No open pull request yet; I will confirm the branch first.");
+  const h = world(t, { turns: [{ status: "done", screen }, WORKING], installed: ["agy"] });
+  assert.equal(h.run(), 0, h.text());
+  assert.equal(h.result().failed[0].removed, true, h.text());
+});
+
 test("a failed replacement is removed although it continues an open PR", (t) => {
   const pr = { number: 7, state: "OPEN", headRefOid: OLD_HEAD, headRefName: "feat" };
   const h = world(t, { turns: [AT_LIMIT, WORKING], installed: ["agy", "claude"], slug: "KKogaa/proj", pr, old: { pr: 7 } });
