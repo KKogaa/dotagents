@@ -68,8 +68,8 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   for the next turn. While workmux's event broker is reachable both sleep until the worker's
   status changes and otherwise check once a minute; without it, or with `--interval`, they
   check every 5s (or that interval). Exit codes: 0 done (read its output with `workmux capture <worker> -n 60`
-  before acting; raise `-n` only when the report is cut), 2 waiting for the human (never under
-  codemaxxing, except for [rule 1](#the-look-and-the-request-orchestrator): `wait` auto-answers every dialog, question form, interrupted turn, and plain-text
+  before acting; raise `-n` only when the report is cut), 2 waiting for the human (under
+  codemaxxing only for [the look](#the-look-and-the-request-orchestrator): `wait` auto-answers every other dialog, question form, interrupted turn, and plain-text
   gate with the recommended option and logs it to the ledger; in attended mode relay a
   plain-text question, never answer it for them; for a permission dialog see [Permission
   dialogs](#permission-dialogs)), 4 usage limit,
@@ -113,9 +113,15 @@ Your part of the two rules in [SKILL.md](../SKILL.md#the-look-and-the-request):
 - **Hold rule 1 work.** A report with mocks isn't finished work, codemaxxing or not. Show the
   human the mock paths, the recommendation and the differences, and end your turn with the
   question. Until they answer, spawn nothing for that change, and don't `send`, `finish` or
-  merge it along. If it already has a PR, `fleet-worker hold <pr> --reason "look not approved" --until human`
-  (it blocks the merge, not a push). Note it in the ledger as waiting on the human; other work goes on. Then hand
-  off with their pick, quoted.
+  merge it along. Other work goes on.
+- **The code holds it too, under codemaxxing.** A worker that writes `NEEDS DIRECTION` or asks about the look gets
+  the hold "look not approved" and a ledger line. Until it is released, `wait` exits 2 with the
+  question, `send`, `handoff` and every automatic message are refused, and `finish` takes no step.
+  It reads the worker's words, so it can miss one: then, or to hold a PR up front, run
+  `fleet-worker hold <pr> --reason "look not approved" --until human` yourself (the reason must start
+  with those words; another `--until human` hold blocks only the merge).
+- **After their pick,** and only then: `fleet-worker release <pr|branch> --human --look`, then `send`
+  or hand off their answer, quoted.
 - **Differences.** For each one the designer lists, send it back or ask the human. You never
   approve one yourself.
 - **Before calling it done,** you open the real result (the running app, the deployed page, the

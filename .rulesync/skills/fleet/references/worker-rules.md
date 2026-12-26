@@ -43,7 +43,8 @@ and in the PR body under "Decisions taken without the human", and go on.
 **One exception: the human approves the look** (rule 1 of the fleet skill's SKILL.md, "The look and the request";
 `~/.claude/skills/fleet/SKILL.md`, agy `~/.gemini/config/plugins/dotagents/skills/fleet/SKILL.md`;
 reading that section isn't loading the skill). Don't pick for them and don't ask: finish your turn
-as done with a `Final report:` that says it waits on their pick, with the mocks, your
+as done with a `Final report:` and, on its own line, `NEEDS DIRECTION: <what they must pick>` (the
+fleet's code holds your work on that line), with the mocks, your
 recommendation and the differences from the request. The orchestrator asks them. This report is
 the one exception to "never write that line while you wait on the human".
 
