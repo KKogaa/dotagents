@@ -42,8 +42,11 @@ export function asksHuman(text) {
   return /\?\s*$/.test(last) && GATE.some((re) => re.test(last));
 }
 
+const AGY_RUNNING = /^(?:[●⏺•✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?running command\s*(?:\.{3}|…|$)|^esc to cancel(?:\s{2,}|$)/i;
+
 export function isRunningFooter(text) {
   const tail = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(-5);
+  if (tail.some((l) => AGY_RUNNING.test(l)) && !openAgyDialog(text) && !claudeDialog(text)) return true;
   return tail.some((l) => /(?:[✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)\b.*(?:ctrl\+c interrupt|esc to interrupt)/i.test(l) ||
     /^(?:[✻✽✶✳✢◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏*]\s*)?(?:running|working)$/i.test(l));
 }
