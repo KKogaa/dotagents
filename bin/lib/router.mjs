@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   UI_LINE, aboveInputBox,
 } from "./panes.mjs";
+import { closingError } from "./limit-line.mjs";
 import { agyQuotaMenu, parseLocalReset } from "./quota-screen.mjs";
 import { die, parseDuration, parseUntil, shq } from "./cli.mjs";
 import { CONFIG, OVERLAY, TERMINAL } from "./config.mjs";
@@ -1055,11 +1056,14 @@ export const RETRY_PROMPT = TERMINAL.rate_limit_retry.prompt;
 
 const TURN_PROMPT = new RegExp(TERMINAL.turn_prompt_pattern);
 
-function recentLines(text) {
+function turnLines(text) {
   const above = aboveInputBox(String(text || "").split("\n"));
   const idx = above.findLastIndex((l) => l.includes(RETRY_PROMPT) || TURN_PROMPT.test(l));
-  const turn = idx >= 0 ? above.slice(idx + 1) : above;
-  return turn.map((l) => l.trim()).filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-TERMINAL.quota_lines);
+  return idx >= 0 ? above.slice(idx + 1) : above;
+}
+
+function recentLines(text) {
+  return turnLines(text).map((l) => l.trim()).filter((l) => l && !UI_LINE.some((re) => re.test(l))).slice(-TERMINAL.quota_lines);
 }
 
 function matchErrorLines(text, patterns) {
@@ -1130,7 +1134,8 @@ export function classifyWorker(w, agent, text, opts = {}) {
   const detail = agent?.detail ? String(agent.detail) : "";
   const fromDetail = detail ? classifyText(w.harness, detail, atMs, w.model) : null;
   if (fromDetail?.kind === "rate-limit" || fromDetail?.kind === "quota") return { ...fromDetail, at };
-  const fromCapture = text ? classifyText(w.harness, text, atMs, w.model) : null;
+  const screen = agent?.status === "check" ? text : closingError(turnLines(text), w.harness);
+  const fromCapture = screen ? classifyText(w.harness, screen, atMs, w.model) : null;
   if (fromCapture?.kind === "quota") return { ...fromCapture, at };
   if (fromDetail?.kind === "suspected") return { ...fromDetail, at };
   if (fromCapture) return { ...fromCapture, at };
