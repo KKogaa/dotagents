@@ -5,7 +5,6 @@ import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { shq } from "./cli.mjs";
 import { loadFleetConfig } from "./config-loader.mjs";
-import { looksSecret } from "./secrets.mjs";
 
 let config;
 const seconds = (key) => (config ??= loadFleetConfig().config.workmux || {})[key];
@@ -78,7 +77,7 @@ export const remove = (name, { cwd } = {}) =>
 const REASON_CHARS = 200;
 
 /** Why a `remove` failed, for the log: how it ended and the last line of its stderr, unless that looks secret. */
-export function removeFailure({ code, err, error }) {
+export function removeFailure({ code, err, error }, looksSecret) {
   const ended = error?.code === "ETIMEDOUT" ? `timed out after ${removeSeconds()}s`
     : error ? error.code || "could not run"
       : code === null ? "killed by a signal" : `exit ${code}`;
