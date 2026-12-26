@@ -269,6 +269,19 @@ test("a worker that waits for \"push it\" is told once per turn, and after two t
   assert.deepEqual(w.ran(/^git (push|.* commit )/).map((c) => c.line), ["git push origin HEAD:refs/heads/feat"]);
 });
 
+test("ask tells a non-planner worker to publish the review on the PR for its head commit", (t) => {
+  const w = worker(t, { pr: { ...PR, reviews: [], comments: [] } });
+  const r = w.finish();
+  assert.deepEqual([r.code, r.step, r.taken], [0, "ask", true], w.text());
+  const msg = w.sends()[0].line;
+  assert.match(msg, /publish it on the PR for its current head commit/i);
+  assert.match(msg, /COMMENT, never approve/);
+  assert.match(msg, /<!-- dotagents-review \.\.\. -->/);
+  assert.match(msg, /<sub>reviewed by the dotagents reviewer<\/sub>/);
+  assert.match(msg, /only in chat does not count/i);
+  assert.match(msg, /already done, publish it/i);
+});
+
 function abandoned(t, options = {}) {
   const now = { head: HEAD, status: " M a.js\0?? notes.md\0", remote: null, pr: null, subjects: ["feat: x"] };
   const w = worker(t, { reads: [null], ...options, respond: (name, args) => {

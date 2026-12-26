@@ -19,7 +19,9 @@ const REPORT = "end with a message that starts with `Final report:`";
 const askText = (facts) => (facts.planner || nothingMade(facts)
   ? `${NOBODY} Do what is left of your task, then ${REPORT}. ${REFUSED}`
   : `${NOBODY} Finish the work yourself: commit it, run the project's fast checks, push this branch to ${facts.git.pushTo}, ` +
-    `open the PR, get the review, then ${REPORT}. ${REFUSED}`);
+    "open the PR, get the review and publish it on the PR for its current head commit (as a COMMENT, never approve, " +
+    "with the `<!-- dotagents-review ... -->` marker for that commit and ending with `<sub>reviewed by the dotagents reviewer</sub>` " +
+    `— a review only in chat does not count; if a review was already done, publish it), then ${REPORT}. ${REFUSED}`);
 
 const reworkText = (facts) => `${reworkReason(facts)}. ${NOBODY} ${facts.pr.isDraft ? "Finish it and mark it ready" : "Fix it"}, ` +
   `run the project's fast checks, push, get the review again, then ${REPORT}. ${REFUSED}`;
