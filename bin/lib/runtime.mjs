@@ -396,8 +396,9 @@ const mayStillBeRunning = (w, agent) => Boolean(agent) || (fs.existsSync(w.repo)
 /** The branch on origin a worker pushes to: a --pr worker's local one is named unlike the PR's. */
 function pushBranch(w) {
   if (w.pushTo || !w.pr) return w.pushTo ?? w.branch;
-  const upstream = gitTry(w.repo, ["config", `branch.${w.branch}.merge`])?.trim();
-  return upstream?.replace(/^refs\/heads\//, "") || w.branch;
+  const [remote, merge] = ["remote", "merge"].map((key) => gitTry(w.repo, ["config", `branch.${w.branch}.${key}`])?.trim());
+  const isFork = remote !== "origin";
+  return (!isFork && merge?.replace(/^refs\/heads\//, "")) || w.branch;
 }
 
 /**

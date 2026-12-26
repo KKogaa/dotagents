@@ -154,10 +154,9 @@ const USER_PROMPT = /^[>❯]\s/;
 
 export function blockedReason(text) {
   const lines = reportLines(text) ?? [];
-  const reasons = lines.map((l) => l.match(BLOCKED)?.[1]);
-  const at = reasons.findIndex((why) => why && !NOT_BLOCKED.test(why));
-  const answered = lines.slice(at + 1).some((l) => USER_PROMPT.test(l));
-  return at < 0 || answered ? null : reasons[at];
+  const thisTurn = lines.slice(lines.findLastIndex((l) => USER_PROMPT.test(l)) + 1);
+  const reasons = thisTurn.map((l) => l.match(BLOCKED)?.[1]).filter(Boolean);
+  return reasons.find((why) => !NOT_BLOCKED.test(why)) ?? null;
 }
 
 const QUESTION_FORM = /copilot needs information/i;

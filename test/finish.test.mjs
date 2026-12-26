@@ -131,6 +131,7 @@ test("a Blocked: line answered by a later prompt no longer parks the worker", (t
   const screen = "Final report: stopped\nBlocked: the push was refused\n\n❯ push it now\n● Pushed.";
   assert.equal(worker(t, { screen }).dryRun().step, "merge");
   assert.equal(blockedReason("Final report: done\nBlocked: none"), null);
+  assert.equal(blockedReason("Final report: a\nBlocked: no login\n❯ go on\nBlocked: the push was refused"), "the push was refused");
   assert.equal(blockedReason("Final report: a\n❯ go on\nFinal report: b\nBlocked: no login"), "no login");
 });
 
