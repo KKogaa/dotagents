@@ -517,6 +517,10 @@ treated as finished work by `wait`, `sync`, `cleanup` or `handoff`: its `detail`
 back to `workmux capture`) classifies transient rate limits (exit 7) vs. usage limits
 (exit 4; unclassified `check` counts as suspected usage limit, never `done`).
 
+On any other status, limit wording on the screen counts only when the harness itself printed it
+as the last thing of the turn (`bin/lib/limit-line.mjs`). Quoted in a diff, tool output or the
+agent's own message, or when it is unclear who printed it, it is no limit.
+
 Quota-like errors with no reset from 2+ workers on one harness within an hour mark it
 with the reset unknown (circuit breaker), so new workers stop landing on a dead plan. A
 single unexplained quota-like error is only "suspected". Claude Code's limit message

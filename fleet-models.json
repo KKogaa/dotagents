@@ -86,7 +86,7 @@
     }
   },
   "workmux": {
-    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), how many times it retries an unreadable status (`status_read_max_retries`), how often a wait woken by workmux's event broker still checks on its own (`safety_check_seconds`), how long it waits to reach that broker before polling (`event_connect_timeout_ms`), and how it reads workers' terminal output (`workmux capture`): `quota_lines`, `quota_patterns` and `rate_limit_patterns` distinguish quota errors (window/plan/credit exhaustion) from transient request-rate errors (429, concurrency, rate limit reached for requests); `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read. `subagent_wait` covers a worker that shows done while a subagent it started still runs: when the last sentence of those lines matches `patterns`, wait keeps waiting, since the harness wakes the worker with the result, and sends `prompt` once if the turn is still like that after `grace_seconds`.",
+    "$comment": "How long fleet-route waits for a workmux command (`add_timeout_seconds` for `workmux add`, `dry_run_timeout_seconds` for its --dry-run plan, `command_timeout_seconds` for the rest), how many times it retries an unreadable status (`status_read_max_retries`), how often a wait woken by workmux's event broker still checks on its own (`safety_check_seconds`), how long it waits to reach that broker before polling (`event_connect_timeout_ms`), and how it reads workers' terminal output (`workmux capture`): `quota_lines`, `quota_patterns` and `rate_limit_patterns` distinguish quota errors (window/plan/credit exhaustion) from transient request-rate errors (429, concurrency, rate limit reached for requests); `limit_line` says how a line the harness printed itself starts, besides those patterns: `openings` for any harness, `claude_message_row` and `claude_output_row` for Claude Code's `●` and `⎿` rows, where the agent's own messages and tool output appear too; `gate_lines`, `gate_patterns`, `ignore_lines` and `input_box` decide whether a worker that shows done is really waiting on the human (a question in plain text ends the turn as done, and agy reports no waiting status): the last `gate_lines` lines that match none of `ignore_lines` (UI chrome) are checked against `gate_patterns`. Everything from the last `input_box.rule` line that is followed by an `input_box.prompt` line is dropped first, so Claude Code's input box, its grey suggested reply and the footer are never read. `subagent_wait` covers a worker that shows done while a subagent it started still runs: when the last sentence of those lines matches `patterns`, wait keeps waiting, since the harness wakes the worker with the result, and sends `prompt` once if the turn is still like that after `grace_seconds`.",
     "add_timeout_seconds": 300,
     "dry_run_timeout_seconds": 60,
     "command_timeout_seconds": 30,
@@ -121,6 +121,23 @@
       "\\b429\\b.{0,40}\\b(rate|too many|requests|concurrency|limit)",
       "\\b(concurrency\\s+(limit|reached|exceeded|error|throttl)|exceeded\\s+concurrency|high\\s+concurrency|too\\s+many\\s+concurrent|error\\b.*\\bconcurrency)\\b"
     ],
+    "limit_line": {
+      "openings": [
+        "(\\w+ )?\\w*error\\b",
+        "execution failed\\b",
+        "you(['’]ve| have) hit your\\b",
+        "http\\b",
+        "(individual|third-party|your|monthly|weekly|daily)\\b.{0,20}\\b(quota|limit)\\b"
+      ],
+      "claude_message_row": [
+        "API Error: (\\d{3} \\{|[^·]*·|Rate limit reached$)",
+        "You['’]ve hit your [\\w -]{0,20}limit\\s*([·∙]|$)"
+      ],
+      "claude_output_row": [
+        "API Error: ",
+        "You['’]ve hit your [\\w -]{0,20}limit\\s*([·∙]|$)"
+      ]
+    },
     "subagent_wait": {
       "grace_seconds": 900,
       "prompt": "Collect the pending subagent result in the foreground and continue.",
