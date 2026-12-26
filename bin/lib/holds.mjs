@@ -30,10 +30,13 @@ export function listHolds() {
   }
 }
 
-const sameTarget = (a, b) => a.slug === b.slug && a.pr === b.pr && a.branch === b.branch;
+export const LOOK_REASON = "look not approved";
+export const isLookHold = (h) => h.until === HUMAN && h.reason.toLowerCase().startsWith(LOOK_REASON);
+
+const sameTarget = (a, b) => a.slug === b.slug && a.pr === b.pr && a.branch === b.branch && isLookHold(a) === isLookHold(b);
 
 export const holdMatches = (h, { slug, pr, branches = [] }) =>
-  h.slug === slug && (h.pr ? h.pr === pr : branches.includes(h.branch));
+  h.slug === slug && (h.pr ? h.pr === pr || (Boolean(h.head) && branches.includes(h.head)) : branches.includes(h.branch));
 
 function changeHolds(change) {
   const releaseLock = acquireSpawnLock();
@@ -47,10 +50,10 @@ function changeHolds(change) {
 }
 
 /** Records a hold, replacing the one on the same target; a human hold is never weakened that way. */
-export function addHold({ slug, repo, pr = null, branch = null, reason, until }) {
+export function addHold({ slug, repo, pr = null, branch = null, head = null, reason, until }) {
   if (!String(reason || "").trim()) throw new FleetError("a hold needs --reason");
   if (pr && pr === until) throw new FleetError(`#${pr} can't wait for its own merge`);
-  const hold = { slug, repo, pr, branch, reason: String(reason).trim(), until, at: new Date().toISOString() };
+  const hold = { slug, repo, pr, branch, ...(head ? { head } : {}), reason: String(reason).trim(), until, at: new Date().toISOString() };
   let replaced;
   changeHolds((holds) => {
     const old = holds.find((h) => sameTarget(h, hold));

@@ -7,7 +7,7 @@ import { tryAppendFact } from "./facts.mjs";
 import { gitTry } from "./git.mjs";
 import { classifyWorker, markActive, poolOf, printBalanced, quotaFor, recordFinding, soonestReset } from "./router.mjs";
 import {
-  AUTONOMY_LINE, FIRST_TURN_TIMEOUT, NothingAvailable, agentFor, asSnapshot, capture, chooseOrThrow, exportChanges, finalLog, hasQuotaMark, isCodemaxxing, oneLine, pacing, pollTurn, pushBranch, reserveChoice, resolveWorker, runCleanup, sendContinue, spawnWorker, stampNow, stillWorking, targetByDifficulty, trustRefusal, workerWindowOpen,
+  AUTONOMY_LINE, FIRST_TURN_TIMEOUT, NothingAvailable, agentFor, asSnapshot, capture, chooseOrThrow, exportChanges, finalLog, hasQuotaMark, isCodemaxxing, oneLine, pacing, pollTurn, pushBranch, refuseLookHandoff, reserveChoice, resolveWorker, runCleanup, sendContinue, spawnWorker, stampNow, stillWorking, targetByDifficulty, trustRefusal, workerWindowOpen,
 } from "./runtime.mjs";
 import {
   STATE, FleetError, appendLedger, handedOffTo, isAhead, readState, readWorkers, releaseSpawnReservation, saveFinish, saveHandoff, sleep, targetOf, workerLock,
@@ -129,7 +129,7 @@ function writeTask(w, plan, { branch, choice }) {
     `- Its pull request, if it opened one, is on \`${pushTo}\` (\`gh pr list --head ${pushTo}\`): push to it with \`git push origin HEAD:${pushTo}\` once the push gate allows it.`,
     `- Don't edit the old worktree (${w.path}) or stop the old worker: ${plan.closes ? "fleet-worker removes it once you are running and have its work" : "the human decides what happens to it"}.`,
     autonomy
-      ? "- Codemaxxing: there are no human gates. Continue unattended under the worker rules; never end with a question, and the reviewer gate still applies."
+      ? "- Codemaxxing: there are no human gates except the look: only the human approves how something looks, and this handoff approves nothing. Continue unattended under the worker rules; never end with a question, and the reviewer gate still applies."
       : "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old worker was waiting on is approved by this handoff.",
     ...(autonomy ? ["", AUTONOMY_LINE] : []),
   ];
@@ -391,6 +391,7 @@ export function handoff(sel, opts) {
     const target = targetOf(w);
     if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
     const to = opts.spawn ? null : handedOffTo(target);
+    if (!to) refuseLookHandoff(w);
     if (opts.spawn) {
       release = takeTurn(target);
       result = rotate(w, opts);

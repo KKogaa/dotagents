@@ -130,7 +130,7 @@ export function agyBackgroundTask(text, harness) {
   return agyFooterLines(lines).some((l) => AGY_BG_FOOTER.test(l));
 }
 
-const screenLines = (text) => aboveInputBox(aboveAgyBox(String(text || "").split("\n").map((l) => l.trim())));
+export const screenLines = (text) => aboveInputBox(aboveAgyBox(String(text || "").split("\n").map((l) => l.trim())));
 
 export const showsReportLine = (text) => screenLines(text).some((l) => FINAL_REPORT.test(l));
 

@@ -401,7 +401,7 @@ function foremanPrompt(input, next) {
     `Loop objective: ${input.objective ?? ""}`,
     "",
     ...workLines(next, input.repo),
-    "Autonomy: codemaxxing — answer every gate, dialog, and question with the recommended option and log it to the orchestrator ledger.",
+    "Autonomy: codemaxxing — answer every gate, dialog, and question with the recommended option and log it to the orchestrator ledger. A question about how something looks is the human's: leave it to them.",
     'Merge policy: follow the "Merge policy" section of the repo\'s profile (fleet skill profiles/; none: never merge).',
   ].join("\n");
 }
