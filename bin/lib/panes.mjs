@@ -142,6 +142,23 @@ export function finalReport(text) {
   return report >= 0 && !lines.slice(report + 1).some((l) => NEXT_TURN.test(l));
 }
 
+function reportLines(text) {
+  const lines = screenLines(text);
+  const report = lines.findLastIndex((l) => FINAL_REPORT.test(l.replace(/^#+\s*/, "")));
+  return report < 0 ? null : lines.slice(report);
+}
+
+const BLOCKED = /^(?:[-*•]\s+)?(?:\*\*)?Blocked:(?:\*\*)?\s*(\S.*)$/;
+const NOT_BLOCKED = /^(?:none|nothing|no|n\/a)\W*$/i;
+const USER_PROMPT = /^[>❯]\s/;
+
+export function blockedReason(text) {
+  const lines = reportLines(text) ?? [];
+  const thisTurn = lines.slice(lines.findLastIndex((l) => USER_PROMPT.test(l)) + 1);
+  const reasons = thisTurn.map((l) => l.match(BLOCKED)?.[1]).filter(Boolean);
+  return reasons.find((why) => !NOT_BLOCKED.test(why)) ?? null;
+}
+
 const QUESTION_FORM = /copilot needs information/i;
 const PERMISSION_DIALOG = /do you want to allow this|allow .+ access (?:to )?(?:this )?path|permission (?:request|required)/i;
 

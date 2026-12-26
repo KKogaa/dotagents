@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { parseList, readRows, againFromReviews, recordFromReviews, recordKinds, repeated, stuck, withInlineComments, STORE } from "../bin/lib/finding-kinds.mjs";
 import { findingKinds, reviewRounds } from "../bin/lib/reviews.mjs";
 
-const signed = (...lines) => ({ state: "COMMENTED", body: [...lines, "<sub>reviewed by the dotagents reviewer</sub>"].join("\n") });
+const signed = (...lines) => ({ state: "COMMENTED", authorAssociation: "OWNER", body: [...lines, "<sub>reviewed by the dotagents reviewer</sub>"].join("\n") });
 
 test("kinds come from the new findings of signed reviews only", () => {
   const pr = { reviews: [
@@ -17,7 +17,7 @@ test("kinds come from the new findings of signed reviews only", () => {
   assert.deepEqual(findingKinds(pr), ["nested-loop"]);
 });
 
-const unsigned = (...lines) => ({ state: "COMMENTED", body: lines.join("\n"), comments: [] });
+const unsigned = (...lines) => ({ state: "COMMENTED", authorAssociation: "OWNER", body: lines.join("\n"), comments: [] });
 const reviewed = "Reviewed commit: `abc1234`";
 
 test("an unsigned review with the reviewer's verdict line counts, in a first review or a re-review", () => {
@@ -63,7 +63,7 @@ test("a kind written only on the inline heading is kept, another title's kind do
 
 test("counts stay unknown until the inline comments are read", () => {
   const view = { number: 1, url: "https://github.com/o/r/pull/1",
-    reviews: [{ state: "COMMENTED", body: `## Verdict\nReady to merge · ${reviewed}` }] };
+    reviews: [{ state: "COMMENTED", authorAssociation: "OWNER", body: `## Verdict\nReady to merge · ${reviewed}` }] };
   const comments = [inline(0, "[Blocker] A")];
   assert.equal(reviewRounds(withInlineComments(apiGh(view.reviews, comments), view))[0].findings.blocker, 1);
   assert.equal(reviewRounds(withInlineComments(apiGh(view.reviews, null), view))[0].findings, null);
@@ -112,8 +112,11 @@ test("three reviews with a Blocker or Important left escalate, a passed third on
   assert.equal(stuck(rounds(found, open, redCi)).escalate, false);
 });
 
-const apiGh = (reviews, comments) => ({ json: (args) => {
-  const rows = args.at(-1).includes("/comments") ? comments : reviews?.map((r, id) => ({ id, body: r.body, submitted_at: r.submittedAt }));
+const apiGh = (reviews, comments, posted = []) => ({ json: (args) => {
+  const url = args.at(-1);
+  if (url.includes("/issues/")) return [posted];
+  const rows = url.includes("/comments") ? comments
+    : reviews?.map((r, id) => ({ id, body: r.body, submitted_at: r.submittedAt, author_association: r.authorAssociation }));
   return rows && [rows];
 } });
 const inline = (review, heading, over) => ({ pull_request_review_id: review, body: `### ${heading}\n\nWhy.`, ...over });
@@ -124,6 +127,20 @@ test("findings that are only inline comments of a signed review are saved and co
   const gh = apiGh(reviews, [inline(0, "[Important] A · kind: `race-condition`"), inline(1, "[Blocker] B · kind: `race-condition`")]);
   assert.deepEqual(recordFromReviews(gh, "o/inline", 1), ["race-condition"]);
   assert.match(againFromReviews(gh, "o/inline", 1).join(), /came back: race-condition/);
+});
+
+const MARKER = `<!-- dotagents-review verdict=blockers commit=${"a".repeat(40)} blocker=1 important=0 suggestion=0 -->`;
+const postedReview = (day, association, ...lines) => ({
+  author_association: association, created_at: `2026-01-0${day}`, body: signed(...lines, MARKER).body,
+});
+
+test("again counts reviews posted as PR comments, except a stranger's", () => {
+  const open = ["## Previous findings", "- [Important] A: **Open**, still reachable."];
+  const { reviews } = rounds(["### [Important] A · kind: `race-condition`"]);
+  const again = (association) => againFromReviews(
+    apiGh(reviews, [], [postedReview(2, association, ...open), postedReview(3, association, ...open)]), "o/r", 1).join();
+  assert.match(again("COLLABORATOR"), /3 reviews/);
+  assert.equal(again("NONE"), "nothing came back");
 });
 
 test("replies and comments of unsigned or unknown reviews are ignored", (t) => {

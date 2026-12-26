@@ -289,6 +289,13 @@ off but the project or global setting is on, the run is still unattended and it 
 (`warning` in `--json`): tell the human once which setting is why, and never change a setting
 yourself. A window can't be turned off while the project is on. Run it at start and before any
 gate; attended changes nothing.
+
+`spawn` records the orchestrator window that started a worker. `fleet-worker finish <worker> --dry-run`
+reads the worker's autonomy from that window's switch, the project and the global setting as they are
+now, not from its prompt or record, and counts it as attended when none can be read. It prints the
+state the work is in, the one next step towards a merged PR and the facts behind it, and changes
+nothing. It can't take the step yet: without `--dry-run` it exits 1.
+
 Under codemaxxing:
 
 - The human's goal approval covers the whole run: start the next waves without asking.

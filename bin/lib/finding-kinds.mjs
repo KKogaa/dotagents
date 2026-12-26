@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CONFIG, ROOT } from "./config.mjs";
-import { findingKinds, seriousRounds } from "./reviews.mjs";
+import { findingKinds, seriousRounds, markOwnPosts } from "./reviews.mjs";
 import { STATE } from "./state.mjs";
 
 export const STORE = path.join(path.dirname(STATE), "finding-kinds.jsonl");
@@ -33,25 +33,37 @@ export function recordKinds(repo, pr, kinds) {
   return fresh;
 }
 
+const listFrom = (gh, repo, what, opts) =>
+  gh.json(["api", "--paginate", "--slurp", `repos/${repo}/${what}?per_page=100`], repo, { ...opts, timeout: GH_TIMEOUT_MS })?.flat();
+
+const authorOf = ({ user, author_association: authorAssociation }) => ({ author: { login: user?.login }, authorAssociation });
+
 /** The PR's reviews, each with its inline comments (not replies); null when either list could not be read. */
 function readReviews(gh, repo, pr, opts = {}) {
-  const list = (what) => gh.json(["api", "--paginate", "--slurp", `repos/${repo}/pulls/${pr}/${what}?per_page=100`], repo, { ...opts, timeout: GH_TIMEOUT_MS })?.flat();
-  const reviews = list("reviews");
-  const comments = reviews && list("comments");
+  const reviews = listFrom(gh, repo, `pulls/${pr}/reviews`, opts);
+  const comments = reviews && listFrom(gh, repo, `pulls/${pr}/comments`, opts);
   if (!comments) return null;
   const findings = comments.filter((c) => !c.in_reply_to_id);
   return {
-    reviews: reviews.map(({ id, body, state, commit_id: oid, submitted_at: submittedAt }) => ({
-      body, state, commit: { oid }, submittedAt, comments: findings.filter((c) => c.pull_request_review_id === id),
+    reviews: reviews.map((r) => ({
+      ...authorOf(r), body: r.body, state: r.state, commit: { oid: r.commit_id }, submittedAt: r.submitted_at,
+      comments: findings.filter((c) => c.pull_request_review_id === r.id),
     })),
   };
+}
+
+function readRounds(gh, repo, pr, opts) {
+  const view = readReviews(gh, repo, pr, opts);
+  const comments = view && listFrom(gh, repo, `issues/${pr}/comments`, opts);
+  if (!comments) return null;
+  return markOwnPosts(gh, repo, { ...view, comments: comments.map((c) => ({ ...authorOf(c), body: c.body, createdAt: c.created_at })) });
 }
 
 /** A `gh pr view` result with each review's inline comments; unchanged when they could not be read. */
 export function withInlineComments(gh, pr) {
   const repo = pr?.url?.match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1];
   const view = repo && pr.reviews?.length ? readReviews(gh, repo, pr.number) : null;
-  return view ? { ...pr, ...view } : pr;
+  return view ? markOwnPosts(gh, repo, { ...pr, ...view }) : pr;
 }
 
 /** What the latest published review asks of the developer: kinds that came back, and three reviews not passed. */
@@ -68,7 +80,7 @@ export function stuck(pr) {
 
 /** The lines `finding-kinds again` prints; null when GitHub could not be read. */
 export function againFromReviews(gh, repo, pr) {
-  const view = readReviews(gh, repo, pr);
+  const view = readRounds(gh, repo, pr);
   if (!view) return null;
   const { again, open, escalate } = stuck(view);
   const lines = [
@@ -81,7 +93,7 @@ export function againFromReviews(gh, repo, pr) {
 
 /** Reads the PR's reviews from GitHub and saves their kinds; null when GitHub could not be read. */
 export function recordFromReviews(gh, repo, pr, opts = {}) {
-  const view = readReviews(gh, repo, pr, opts);
+  const view = readRounds(gh, repo, pr, opts);
   return view && recordKinds(repo, pr, findingKinds(view));
 }
 

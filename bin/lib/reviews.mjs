@@ -55,8 +55,28 @@ const isSigned = (body) => body.trimEnd().endsWith(SIGNATURE);
 
 const markerIn = (lines) => lines.map((l) => l.match(MARKER_RE)).findLast(Boolean);
 
-/** Signed, or shaped like the reviewer's report. */
+function signedMarker(entry) {
+  const body = String(entry.body || "");
+  return isSigned(body) ? markerIn(unfencedLines(body)) : null;
+}
+
+const TRUSTED_AUTHORS = new Set(["OWNER", "COLLABORATOR"]);
+
+/** On a public repo anyone can post a signed verdict: only these authors' ones count. */
+const isTrusted = (entry) => TRUSTED_AUTHORS.has(entry.authorAssociation) || entry.viewerDidAuthor === true;
+
+/** `gh pr view` says `viewerDidAuthor` for comments but not for reviews. */
+export function markOwnPosts(gh, slug, pr) {
+  const { reviews = [], comments = [] } = pr ?? {};
+  if ([...reviews, ...comments].every(isTrusted)) return pr;
+  const login = gh.json(["api", "user"], slug)?.login;
+  if (!login) return pr;
+  const mark = (post) => (post.author?.login === login ? { ...post, viewerDidAuthor: true } : post);
+  return { ...pr, reviews: reviews.map(mark), comments: comments.map(mark) };
+}
+
 function isReviewerReview(review) {
+  if (!isTrusted(review)) return false;
   const body = String(review.body || "");
   if (isSigned(body)) return true;
   const line = verdictLine(unfencedLines(body));
@@ -79,9 +99,17 @@ function reviewHeadings(review) {
   ];
 }
 
+const postedAt = (entry) => Date.parse(entry.submittedAt || entry.createdAt) || 0;
+
+/** The reviewer's report posted as a PR comment, when the API refused the review. */
+const isReviewComment = (comment) => isTrusted(comment) && Boolean(signedMarker(comment));
+
+const reviewsAndComments = (pr) => [...(pr?.reviews || []), ...(pr?.comments || []).filter(isReviewComment).map((c) => ({ ...c, comments: [] }))]
+  .sort((a, b) => postedAt(a) - postedAt(b));
+
 /** The kinds labelled on the findings of a PR's reviewer reviews, each once. */
 export function findingKinds(pr) {
-  const headings = (Array.isArray(pr?.reviews) ? pr.reviews : [])
+  const headings = reviewsAndComments(pr)
     .filter(isReviewerReview)
     .flatMap(reviewHeadings);
   return [...new Set(headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean))];
@@ -99,16 +127,19 @@ function hasOpenFinding(lines) {
   });
 }
 
+function seriousFindings(review) {
+  const headings = reviewHeadings(review).filter((line) => SERIOUS_RE.test(line));
+  const { findings } = parseReview(review);
+  const open = hasOpenFinding(unfencedLines(String(review.body)));
+  return { headings, open, left: headings.length > 0 || findings?.blocker + findings?.important > 0 || open };
+}
+
 /** Per reviewer review, oldest first: the kinds of its new Blocker and Important findings, and whether any are left. */
 export function seriousRounds(pr) {
-  return (Array.isArray(pr?.reviews) ? pr.reviews : [])
+  return reviewsAndComments(pr)
     .filter(isReviewerReview)
-    .sort((a, b) => (Date.parse(a.submittedAt) || 0) - (Date.parse(b.submittedAt) || 0))
     .map((review) => {
-      const headings = reviewHeadings(review).filter((line) => SERIOUS_RE.test(line));
-      const { findings } = parseReview(review);
-      const open = hasOpenFinding(unfencedLines(String(review.body)));
-      const left = headings.length > 0 || findings?.blocker + findings?.important > 0 || open;
+      const { headings, open, left } = seriousFindings(review);
       return { kinds: headings.map((line) => line.match(KIND_RE)?.[1]).filter(Boolean), open, left };
     });
 }
@@ -139,28 +170,25 @@ function isRound(review) {
 const GITHUB_VERDICTS = { APPROVED: "ready", CHANGES_REQUESTED: "blockers" };
 
 function gateVerdict(entry) {
-  const body = String(entry.body || "");
-  const at = Date.parse(entry.submittedAt || entry.createdAt) || 0;
-  const marker = isSigned(body) ? markerIn(unfencedLines(body)) : null;
-  if (marker) return { verdict: marker[1], commit: marker[2], at, byReviewer: true };
+  const marker = signedMarker(entry);
+  if (marker) return { verdict: marker[1], commit: marker[2], byReviewer: true, left: seriousFindings(entry).left };
   const verdict = GITHUB_VERDICTS[String(entry.state || "").toUpperCase()] ?? null;
-  return { verdict, commit: entry.commit?.oid ?? null, at, byReviewer: false };
+  return { verdict, commit: entry.commit?.oid ?? null, byReviewer: false, left: false };
 }
 
 export function reviewOnHead(pr) {
-  const verdicts = [...(pr?.reviews || []).filter(isRound), ...(pr?.comments || [])]
+  const verdicts = reviewsAndComments(pr)
+    .filter((entry) => isTrusted(entry) && isRound(entry))
     .map(gateVerdict)
-    .filter((v) => v.verdict)
-    .sort((a, b) => a.at - b.at);
+    .filter((v) => v.verdict);
   const latest = verdicts.at(-1);
   const commit = latest?.commit ?? null;
   const onHead = Boolean(commit) && commit === pr.headRefOid;
-  return { verdict: onHead ? latest.verdict : null, commit, onHead, rounds: verdicts.filter((v) => v.byReviewer).length };
+  return { verdict: onHead ? latest.verdict : null, left: onHead && latest.left, commit, onHead, rounds: verdicts.filter((v) => v.byReviewer).length };
 }
 
 export function reviewRounds(pr) {
-  return (Array.isArray(pr?.reviews) ? pr.reviews : [])
+  return reviewsAndComments(pr)
     .filter(isRound)
-    .sort((a, b) => (Date.parse(a.submittedAt) || 0) - (Date.parse(b.submittedAt) || 0))
     .map((review, i) => ({ round: i + 1, ...parseReview(review) }));
 }

@@ -180,6 +180,8 @@ function windowOption(pane, name) {
   return r.status === 0 ? r.stdout.trim() : "";
 }
 
+export const orchestratorId = (pane) => windowOption(pane, "@workmux_orchestrator") || null;
+
 /** Outside a repo `workmux codemaxxing status` prints the global line and then exits non-zero, so ignore its exit code. */
 function folderCodemaxxing(dir) {
   const { out } = run(["codemaxxing", "status"], { cwd: dir, timeoutMs: 5000 });

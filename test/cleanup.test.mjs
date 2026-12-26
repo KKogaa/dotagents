@@ -87,7 +87,7 @@ const open = { ...merged, state: "OPEN" };
 for (const [what, commit, killed] of [["its head commit", HEAD, ["proj:w"]], ["an older commit", "b".repeat(40), []]]) {
   test(`cleanup ${killed.length ? "removes" : "keeps"} a work repo's worker whose open PR was reviewed as ready on ${what}`, (t) => {
     const body = `Ready to merge\n<!-- dotagents-review verdict=ready commit=${commit} blocker=0 important=0 suggestion=0 -->\n<sub>reviewed by the dotagents reviewer</sub>`;
-    const w = finishedWorker(t, { ahead: 1, slug: "acme/proj", pr: { ...open, reviews: [{ state: "COMMENTED", body }] } });
+    const w = finishedWorker(t, { ahead: 1, slug: "acme/proj", pr: { ...open, reviews: [{ state: "COMMENTED", authorAssociation: "OWNER", body }] } });
     assert.deepEqual(w.run().killed, killed, w.text());
     assert.equal(w.removals().length, killed.length);
   });

@@ -27,6 +27,18 @@ test("a project with codemaxxing on gets an unattended worker", (t) => {
   assert.ok(f.added()[0].args.includes("--codemaxxing"), f.added()[0].line);
 });
 
+test("a spawn from an orchestrator's window records that window and its id", (t) => {
+  process.env.TMUX_PANE = "%9";
+  t.after(() => delete process.env.TMUX_PANE);
+  const parentOf = (orchestrator) => {
+    const f = fleet(t, { respond: (name, args) => (name === "tmux" && args.at(-1) === "@workmux_orchestrator" ? orchestrator : undefined) });
+    assert.equal(f.spawn(), 0, f.text());
+    return Object.values(readState().workers)[0].parent;
+  };
+  assert.deepEqual(parentOf("id-1\n"), { pane: "%9", orchestrator: "id-1" });
+  assert.equal(parentOf(""), undefined);
+});
+
 test("low disk space refuses before anything is created", (t) => {
   const f = fleet(t, { freeGb: 2 });
   assert.equal(f.spawn(), 3, f.text());
@@ -48,6 +60,22 @@ test("a harness marked exhausted gets no worker", (t) => {
   assert.equal(f.spawn(), 3, f.text());
   assert.match(f.text(), /marked exhausted/);
   assert.deepEqual(f.added(), []);
+});
+
+test("a handoff keeps the orchestrator and pushes to the branch of the worker it continues", (t) => {
+  const parent = { pane: "%9", orchestrator: "id-1" };
+  const next = (old, remote = "origin") => {
+    const config = { "branch.pr-7.merge": "refs/heads/feat\n", "branch.pr-7.remote": `${remote}\n` };
+    const f = fleet(t, { respond: (name, args) => config[args.at(-1)] });
+    writeState({ workers: { "old:w": { name: "w", project: "old", repo: "/repo", harness: "claude-code", parent, ...old } } });
+    assert.equal(f.spawn({ from: "old:w" }), 0, f.text());
+    return Object.values(readState().workers).find((w) => w.project !== "old");
+  };
+  assert.deepEqual(next({ branch: "feat" }).parent, parent);
+  assert.equal(next({ branch: "feat" }).pushTo, "feat");
+  assert.equal(next({ branch: "feat-handoff-1", pushTo: "feat" }).pushTo, "feat");
+  assert.equal(next({ branch: "pr-7", pr: 7 }).pushTo, "feat");
+  assert.equal(next({ branch: "pr-7", pr: 7 }, "someone").pushTo, "pr-7");
 });
 
 const AGY_LIST = path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");

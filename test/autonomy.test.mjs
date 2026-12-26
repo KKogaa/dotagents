@@ -2,7 +2,7 @@
 import { fake } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autonomyCmd } from "../bin/lib/runtime.mjs";
+import { autonomyCmd, workerAutonomy } from "../bin/lib/runtime.mjs";
 import { autonomy } from "../bin/lib/workmux.mjs";
 
 const PROJECT_OFF = "Codemaxxing is OFF for this project (not set)\n";
@@ -84,3 +84,26 @@ test("--json carries the reason and the warning, and prints nothing on stderr", 
   assert.match(got.warning, /because the global setting is on/);
   assert.deepEqual(err, []);
 });
+
+const PARENT = { pane: "%1", orchestrator: "id-1" };
+
+function workerNow(t, { orchestrator = "id-1\n", on = "", status = PROJECT_OFF, parent = PARENT, tmuxFails = false } = {}) {
+  const tmux = { "@workmux_orchestrator": orchestrator, "@workmux_orchestrator_codemaxxing": on };
+  fake(t, (name, args) => {
+    if (name === "tmux") return tmuxFails ? { status: 1 } : tmux[args.at(-1)];
+    if (name === "workmux" && args.join(" ") === "codemaxxing status") return status;
+  });
+  return workerAutonomy({ repo: "/repo", autonomy: "codemaxxing", parent });
+}
+
+for (const [what, setup, expected] of [
+  ["its orchestrator's switch on", { on: "1\n" }, "codemaxxing"],
+  ["its orchestrator's switch off", {}, "attended"],
+  ["the project on", { status: PROJECT_ON }, "codemaxxing"],
+  ["its orchestrator's pane now another orchestrator's", { orchestrator: "id-2\n", on: "1\n" }, "attended"],
+  ["its orchestrator's pane closed", { tmuxFails: true }, "attended"],
+  ["no orchestrator recorded", { parent: null, on: "1\n" }, "attended"],
+  ["workmux failing", { status: { status: 2 } }, "attended"],
+]) {
+  test(`a worker recorded as codemaxxing is ${expected} with ${what}`, (t) => assert.equal(workerNow(t, setup), expected));
+}

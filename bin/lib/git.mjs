@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { die } from "./cli.mjs";
+import { markOwnPosts } from "./reviews.mjs";
 
 export function gitTry(cwd, args, env = {}) {
   const r = spawnSync("git", ["-C", cwd, ...args], {
@@ -38,8 +39,10 @@ export function uncommittedPaths(worktree, opts = {}) {
   const workmuxFile = (entry) => entry.startsWith("?? ") ? workmuxPath(entry.slice(3))
     : entry.slice(3) === WORKMUX_CONFIG && onlyCodemaxxingChanged(worktree);
   const ignorable = (e) => isDependencyLink(e) || workmuxFile(e);
+  const files = entries.filter((e) => !ignorable(e));
   return {
-    files: entries.filter((e) => !ignorable(e)).map((e) => e.slice(3)),
+    files: files.map((e) => e.slice(3)),
+    untracked: files.filter((e) => e.startsWith("?? ")).map((e) => e.slice(3)),
     links: entries.filter((e) => ignorable(e) && e.startsWith("?? ")).map((e) => e.slice(3)),
     tracked: entries.filter((e) => ignorable(e) && !e.startsWith("?? ")).map((e) => e.slice(3)),
   };
@@ -94,7 +97,7 @@ function hasUncommittedChanges(worktree) {
 
 export const PERSONAL_OWNER = "KKogaa";
 
-const DEFAULT_BASE_BRANCHES = new Set(["main", "master", "develop"]);
+export const DEFAULT_BASE_BRANCHES = new Set(["main", "master", "develop"]);
 
 const PR_STATE_ORDER = { OPEN: 0, MERGED: 1, CLOSED: 2 };
 
@@ -169,7 +172,7 @@ const PR_VIEW_FIELDS = "number,state,isDraft,mergeable,headRefOid,headRefName,ba
 
 export function resolvePrForWorker(gh, slug, w, wtBranch) {
   if (!slug) return null;
-  const viewPr = (num) => gh.json(["pr", "view", String(num), "-R", slug, "--json", PR_VIEW_FIELDS], slug);
+  const viewPr = (num) => markOwnPosts(gh, slug, gh.json(["pr", "view", String(num), "-R", slug, "--json", PR_VIEW_FIELDS], slug));
   if (w.pr) {
     const pr = viewPr(w.pr);
     if (pr?.number) return pr;

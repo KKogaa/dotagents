@@ -308,10 +308,12 @@ an earlier one that has `entries`.
 ### `review`
 
 One row per review round on the run's PR, written with every outcome row (and by
-`runs backfill`) from the PR's reviews in submission order. Pending reviews and
-empty-bodied comment reviews (thread replies) are not rounds.
+`runs backfill`) from the PR's reviews, and the reviewer's reports posted as PR
+comments, in the order they were posted. Pending reviews and empty-bodied comment
+reviews (thread replies) are not rounds.
 
-A reviewer review ends in the dotagents reviewer's signature, or has a known
+A reviewer review is by the repo owner, a collaborator or the signed-in `gh`
+account, and ends in the dotagents reviewer's signature, or has a known
 verdict and `Reviewed commit:` on the line under `## Verdict` or on a
 `**Verdict:**` line. It is read from its hidden `<!-- dotagents-review ... -->`
 line (format in the fleet skill's `references/review-workflow.md`). Without that

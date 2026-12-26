@@ -401,7 +401,8 @@ already starts with that marker, update it instead of adding another
    **If GitHub rejects the review** (HTTP 422, for example a bad line anchor), show the
    error and post the same body once as a PR comment, with the findings of
    `comments` written under `## Findings` and the same machine-readable line and signature
-   at the end. Without both, it doesn't count as a review:
+   at the end. Without both, it doesn't count as a review, and neither does one whose author
+   isn't the repo owner, a collaborator or the signed-in `gh` account:
    `gh api -X POST repos/<owner>/<repo>/issues/<n>/comments -F body=@- <<'EOF'` … `EOF`
 
    **If a permission rule refuses the call**, it stays refused: no comment, no other form.
