@@ -13,6 +13,7 @@ test("the timer's service runs finish --all, then cleanup --kill whatever finish
   installCleanupTimer({});
   const service = fs.readFileSync(SERVICE, "utf8");
   assert.match(service, /^Environment="LC_CTYPE=C\.UTF-8"$/m);
+  assert.match(service, /^KillMode=process$/m);
   const [, command] = /^ExecStart=\/bin\/sh -c '(.*)'$/m.exec(service);
   assert.match(command, /fleet-worker" finish --all; "[^"]+" "[^"]+fleet-worker" cleanup --kill; \} >> "[^"]+cleanup\.log" 2>&1$/);
 });

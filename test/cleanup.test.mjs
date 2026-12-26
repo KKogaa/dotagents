@@ -10,7 +10,7 @@ import { readState, writeState } from "../bin/lib/state.mjs";
 const HEAD = "a".repeat(40);
 
 function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr = null, ghFails = false, onRemote = false,
-  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj", record = {}, local = "feat", board } = {}) {
+  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj", record = {}, local = "feat", board, removal } = {}) {
   const repo = folder(t, "repo-");
   const worktree = folder(t);
   const f = fake(t, (name, args) => {
@@ -20,6 +20,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
         workdir: worktree, updated_ts: fresh ? Math.ceil(f.now() / 1000) + 1 : 1 }] : [] });
     }
     if (name === "workmux" && args[0] === "capture") return screen;
+    if (name === "workmux" && args[0] === "remove") return removal;
     if (name === "sh") return "state";
     if (name === "board" && args[0] === "status") return JSON.stringify(board ?? {});
     if (name === "workmux" && args[0] === "list") {
@@ -72,6 +73,25 @@ test("a finished worker whose look the human hasn't approved stays", (t) => {
   w.exit(() => cleanup({ kill: true, json: true }));
   assert.deepEqual(w.removals(), [], w.text());
 });
+
+test("a removal gets a much longer timeout than other workmux commands", (t) => {
+  const w = finishedWorker(t, { ahead: 1, pr: merged });
+  w.run();
+  assert.equal(w.removals()[0].opts.timeout, 600_000);
+});
+
+for (const [what, removal, why] of [
+  ["a non-zero exit", { status: 2, stderr: "Error: hook failed\n  \u001b[31mdropdb: no server\u001b[0m\n\n" }, "exit 2: dropdb: no server"],
+  ["a timeout", { status: null, error: { code: "ETIMEDOUT" } }, "timed out after 600s"],
+  ["a long line", { status: 1, stderr: "x".repeat(500) }, `exit 1: ${"x".repeat(200)}`],
+  ["a secret on stderr", { status: 1, stderr: `fatal: ghp_${"a1".repeat(15)}` }, "exit 1: (stderr withheld: looks like a secret)"],
+]) {
+  test(`a removal that fails with ${what} keeps the worker and says why`, (t) => {
+    const w = finishedWorker(t, { ahead: 1, pr: merged, removal });
+    assert.deepEqual(w.run().skipped, [{ worker: "proj:w", reasons: [`workmux remove failed (${why})`] }], w.text());
+    assert.ok(readState().workers["proj:w"]);
+  });
+}
 
 for (const [what, options, reason] of [
   ["uncommitted changes", { status: " M src/a.js\0", pr: merged }, /uncommitted|dirty/],

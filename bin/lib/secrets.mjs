@@ -30,8 +30,11 @@ function addedLines(worktree, file) {
   return diff.split("\n").filter((line) => line.startsWith("+")).map((line) => line.slice(1));
 }
 
+const matches = (patterns, text, own = configured()) => [...patterns, ...own].some((re) => re.test(text));
+
+export const looksSecret = (line) => matches(SECRET_LINES, line);
+
 export function filesWithSecrets(worktree, files) {
   const own = configured();
-  const matches = (patterns, text) => [...patterns, ...own].some((re) => re.test(text));
-  return files.filter((file) => matches(SECRET_PATHS, file) || addedLines(worktree, file).some((line) => matches(SECRET_LINES, line)));
+  return files.filter((file) => matches(SECRET_PATHS, file, own) || addedLines(worktree, file).some((line) => matches(SECRET_LINES, line, own)));
 }

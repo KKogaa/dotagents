@@ -2164,8 +2164,9 @@ export function runCleanup(opts, only = null) {
           }
         } else {
           item.action = "kill-failed";
-          item.skipReasons.push("workmux remove failed");
-          skipped.push({ worker: target, reasons: ["workmux remove failed"] });
+          const failed = `workmux remove failed (${workmux.removeFailure(kr)})`;
+          item.skipReasons.push(failed);
+          skipped.push({ worker: target, reasons: [failed] });
         }
       }
     }
