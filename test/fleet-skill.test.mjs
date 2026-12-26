@@ -71,3 +71,17 @@ test("reviewer.md stays within its size before the screenshot check", () => {
   const bytes = fs.statSync(path.join(ROOT, ".rulesync", "subagents", "reviewer.md")).size;
   assert.ok(bytes <= 7794, `reviewer.md is ${bytes} bytes: move detail into references/review-workflow.md`);
 });
+
+test("designer.md commits, pushes and reports when run as its own worker", () => {
+  const designer = fs.readFileSync(path.join(ROOT, ".rulesync", "subagents", "designer.md"), "utf8").replace(/\s+/g, " ");
+  for (const needle of [
+    "Called by another agent, you don't commit",
+    "Run as its own worker",
+    "never the default branch",
+    "attended keeps the push gate",
+    "follow-ups included",
+    "Final report:",
+  ]) {
+    assert.ok(designer.includes(needle), `designer.md mentions ${needle}`);
+  }
+});
