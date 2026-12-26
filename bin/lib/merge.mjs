@@ -160,8 +160,8 @@ function reportUnmerged(gh, m, why) {
 }
 
 /** A hold placed after arming: stop without calling a fixer, since nothing is broken. False to try again. */
-function stopForHold(gh, m, holds, expired) {
-  const problem = m.mode === "auto" ? disableAutoMerge(gh, m.slug, m.pr, m.repo) : null;
+function stopForHold(gh, m, holds, { expired, armed }) {
+  const problem = armed ? disableAutoMerge(gh, m.slug, m.pr, m.repo) : null;
   if (problem && !expired) {
     console.log(`${problem}; retrying`);
     return false;
@@ -277,7 +277,7 @@ function watchFinished(gh, m, ctx) {
       : pr.mergeable === "CONFLICTING" ? `it has conflicts with ${pr.baseRefName}` : null;
   if (dead) return reportUnmerged(gh, m, dead), true;
   const holds = activeHolds(gh, { slug: m.slug, pr: m.pr, branches: [pr.headRefName] }, m.repo);
-  if (holds.length) return stopForHold(gh, m, holds, expired);
+  if (holds.length) return stopForHold(gh, m, holds, { expired, armed: Boolean(pr.autoMergeRequest) });
   ctx.required ??= requiredChecks(gh, m.slug, pr.baseRefName, m.repo);
   const ci = ciState(gh, m, pr, ctx);
   if (ci.failed.length) return reportUnmerged(gh, m, `CI is red (${ci.failed.join(", ")})`), true;

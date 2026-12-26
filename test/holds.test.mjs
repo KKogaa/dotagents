@@ -161,7 +161,7 @@ test("the watcher retries while auto-merge can't be turned off", (t) => {
   const f = fake(t, (name, args) => {
     if (name !== "gh") return;
     if (args.includes("--disable-auto")) return { status: tries++ ? 0 : 1 };
-    if (args[1] === "view") return JSON.stringify(view);
+    if (args[1] === "view") return JSON.stringify({ ...view, autoMergeRequest: {} });
   });
   writeState({ merges: { [`${SLUG}#5`]: { slug: SLUG, pr: 5, head: HEAD, repo: dir, autonomy: "codemaxxing", mode: "auto",
     token: "t1", status: "armed", armedAt: new Date(f.now()).toISOString() } } });
