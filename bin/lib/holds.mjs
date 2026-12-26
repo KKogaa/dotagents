@@ -81,14 +81,20 @@ export function removeHolds(gone, why) {
   for (const h of gone) appendLedger(h.repo, `hold released (${why}): ${describeHold(h)}`);
 }
 
-/** The holds still blocking a PR. One waiting for a PR that has merged is released here. */
-export function activeHolds(gh, target, cwd) {
+/** The holds on a PR: `active` ones still block it, `done` ones waited for a PR that has merged. */
+export function holdsOn(gh, target, cwd) {
   const mine = listHolds().filter((h) => holdMatches(h, target));
   const merged = (h) => h.until !== HUMAN &&
     gh.json(["pr", "view", String(h.until), "-R", h.slug, "--json", "state"], h.slug, { cwd })?.state === "MERGED";
   const done = mine.filter(merged);
+  return { active: mine.filter((h) => !done.includes(h)), done };
+}
+
+/** The holds still blocking a PR. One waiting for a PR that has merged is released here. */
+export function activeHolds(gh, target, cwd) {
+  const { active, done } = holdsOn(gh, target, cwd);
   for (const h of done) removeHolds([h], `#${h.until} merged`);
-  return mine.filter((h) => !done.includes(h));
+  return active;
 }
 
 /** Returns what went wrong, else null. */

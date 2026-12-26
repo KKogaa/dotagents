@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, messageReportsFinished, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog, showsReportLine,
+  GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, blockedReason, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, messageReportsFinished, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog, showsReportLine,
 } from "./panes.mjs";
 import { lastAssistantMessage } from "./claude-transcript.mjs";
 import * as workmux from "./workmux.mjs";
@@ -56,7 +56,7 @@ export function listCmd(sel) {
   for (const h of sel ? [] : holds) console.error(describeHold(h));
 }
 
-const originSlug = (repo) => parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
+export const originSlug = (repo) => parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
 
 function holdRepo(opts) {
   const top = gitTry(opts.repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
@@ -170,7 +170,7 @@ const WORKER_RULES = path.join(ROOT, ".rulesync", "skills", "fleet", "references
 export const agentFor = (w, agents) => (agents || []).find((a) => a.worktree === w.name &&
   (!a.project || !w.project || a.project === w.project));
 
-const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
+export const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
 const toWholeSeconds = (ms) => Math.floor(ms / 1000) * 1000;
 
@@ -195,7 +195,7 @@ export const capture = (w, lines = TERMINAL.capture_lines) => workmux.capture(ta
  * A worker by name or project:name: the one fleet-route started, else a live workmux agent
  * (harness from its agent kind; model unknown).
  */
-function resolveWorker(sel) {
+export function resolveWorker(sel) {
   const [project, name] = String(sel).includes(":") ? String(sel).split(":", 2) : [null, String(sel)];
   const known = Object.values(readWorkers()).filter((w) => w.name === name && (!project || w.project === project));
   if (known.length > 1) die(`worker "${sel}" is ambiguous; use one of: ${known.map(targetOf).join(", ")}`);
@@ -211,7 +211,7 @@ function resolveWorker(sel) {
 }
 
 /** The branch new work starts from: develop when origin has it, else origin's default branch. */
-function defaultBase(repo) {
+export function defaultBase(repo) {
   if (gitTry(repo, ["rev-parse", "--verify", "-q", "refs/remotes/origin/develop"]) !== null) return "develop";
   const head = gitTry(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim();
   return head ? head.replace(/^origin\//, "") : "main";
@@ -319,6 +319,25 @@ function trustProject(harness, repo) {
 }
 
 const callerAutonomy = (dir) => workmux.autonomy(process.env.TMUX_PANE, dir);
+
+/** The orchestrator that spawns a worker, so the worker's autonomy can later be read from its switch. */
+function callerOrchestrator() {
+  const pane = process.env.TMUX_PANE;
+  const orchestrator = workmux.orchestratorId(pane);
+  return orchestrator ? { pane, orchestrator } : null;
+}
+
+/**
+ * A worker's autonomy as its orchestrator's switch, the project and the global setting say now, whatever its
+ * prompt or record says. Attended when none can be read: tmux reuses pane ids, so a pane that no longer
+ * carries the same orchestrator id is not asked.
+ */
+export function workerAutonomy(w) {
+  if (!w.repo) return "attended";
+  const { pane, orchestrator } = w.parent ?? {};
+  const sameOrchestrator = Boolean(orchestrator) && workmux.orchestratorId(pane) === orchestrator;
+  return workmux.autonomy(sameOrchestrator ? pane : null, w.repo).autonomy;
+}
 
 export function autonomyCmd(opts) {
   const found = callerAutonomy();
@@ -443,6 +462,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     throw e;
   }
   removeReplacedWorkerTmp(project, name, repo);
+  const parent = callerOrchestrator();
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
     runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
@@ -453,6 +473,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
     ...(foreign ? { foreign } : {}),
     ...(autonomy === "codemaxxing" ? { autonomy } : {}),
+    ...(parent ? { parent } : {}),
     ...(tmpDir ? { tmpDir } : {}),
   };
   markSpawnReservationCreated(reservation, worker);
@@ -742,6 +763,14 @@ function autoAnswer(w, agent, text, attempts = new Map()) {
 }
 
 export function settle(w, agent, text = capture(w)) {
+  const { finding, ...settled } = readTurn(w, agent, text);
+  if (finding?.kind === "quota") recordFinding(w, finding);
+  if (finding?.kind === "suspected") sync({ quiet: true }, SOURCE);
+  return settled;
+}
+
+/** What a worker's turn came to, changing nothing; `finding` is a usage limit still to be recorded. */
+export function readTurn(w, agent, text) {
   const dialog = agent ? openClaudeDialog(text, w.harness) : null;
   if (dialog) return dialogResult(w, dialog);
   if (agent && interrupted(text, w.harness)) {
@@ -752,12 +781,10 @@ export function settle(w, agent, text = capture(w)) {
     return { outcome: "rate limited (transient); retry after backoff or re-run with --retry-rate-limit", code: 7 };
   }
   if (f?.kind === "quota") {
-    recordFinding(w, f);
-    return { outcome: `usage limit, resets by ${f.until}; ${handoffHint(w)}`, code: 4 };
+    return { outcome: `usage limit, resets by ${f.until}; ${handoffHint(w)}`, code: 4, finding: f };
   }
   if (f?.kind === "suspected") {
-    sync({ quiet: true }, SOURCE);
-    return { outcome: `quota-like error with no reset time in its output; ${handoffHint(w)}`, code: 4 };
+    return { outcome: `quota-like error with no reset time in its output; ${handoffHint(w)}`, code: 4, finding: f };
   }
   if (!agent) return { outcome: `agent gone (exited, or its window closed); ${handoffHint(w)}`, code: 6 };
   if (openHumanPrompt(text, w.harness)) {
@@ -794,11 +821,15 @@ function prunedResult(w) {
 
 // Claude Code's screen has no scrollback, so a long report pushes its own first line off it.
 function reportOffScreen(w, agent, text) {
-  if (w.harness !== "claude-code" || !text || showsReportLine(text)) return false;
-  return messageReportsFinished(lastAssistantMessage(agent.workdir, workmux.sessionId(agent.pane_id, agent.workdir)));
+  if (w.harness !== "claude-code" || !text || showsReportLine(text)) return null;
+  const message = lastAssistantMessage(agent.workdir, workmux.sessionId(agent.pane_id, agent.workdir));
+  return messageReportsFinished(message) ? message : null;
 }
 
-const reportsFinished = (w, agent, text) => agent?.status === "done" &&
+/** The refused step a worker's report names, else null. */
+export const reportedBlock = (w, agent, text) => blockedReason((agent && reportOffScreen(w, agent, text)) ?? text);
+
+export const reportsFinished = (w, agent, text) => agent?.status === "done" &&
   (finalReport(text) || reportOffScreen(w, agent, text)) &&
   !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && !asksHuman(text) && !awaitsSubagent(text) &&
   !agyBackgroundTask(text, w.harness);
@@ -1385,7 +1416,7 @@ function allCommitsOnRemote(worktree, baseRef) {
   return remaining.size === 0;
 }
 
-function squashMatchesBase(worktree, baseRef, mergeCommitOid) {
+export function squashMatchesBase(worktree, baseRef, mergeCommitOid) {
   if (!worktree) return false;
   const targets = [mergeCommitOid, baseRef].filter(Boolean);
   for (const target of targets) {

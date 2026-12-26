@@ -86,6 +86,14 @@
 //       quota pool: saves its uncommitted changes as a patch, writes a handoff prompt and
 //       prints (or with --spawn runs) the spawn, branched from the old branch. Says when it
 //       balanced, as pick does. The old worker is left untouched.
+//   fleet-worker finish <worker> --dry-run [--json]
+//       Print the one next step that takes the worker's work to a merged PR (reviewed, in someone
+//       else's repo), the state it is in and the facts read from its window, git and GitHub.
+//       Changes nothing. The step is "none" while its turn, a subagent or a background task runs,
+//       at a usage limit, or when codemaxxing is off now, whatever its prompt or record says: that
+//       is read from the switch of the orchestrator that spawned it, the project and the global
+//       setting. Reads a stopped worker twice, finish.settle_seconds apart. Without --dry-run it
+//       exits 1: taking the step is not built yet.
 //   fleet-worker cleanup [--repo dir] [--kill] [--kill-dirty] [--idle 24h] [--json]
 //   fleet-worker cleanup --self [--json]
 //       List finished workers: with no idle wait a merged/closed PR, an armed merge or a

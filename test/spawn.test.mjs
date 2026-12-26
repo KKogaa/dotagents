@@ -2,7 +2,7 @@
 import { fleet } from "./fake-fleet.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeState } from "../bin/lib/state.mjs";
+import { readState, writeState } from "../bin/lib/state.mjs";
 
 process.env.FLEET_ROUTE_TOKTOP = "off";
 
@@ -19,6 +19,18 @@ test("a project with codemaxxing on gets an unattended worker", (t) => {
   const f = fleet(t, { codemaxxing: "⚡ Codemaxxing is ON for this project (/repo/.workmux.yaml)\n" });
   assert.equal(f.spawn(), 0, f.text());
   assert.ok(f.added()[0].args.includes("--codemaxxing"), f.added()[0].line);
+});
+
+test("a spawn from an orchestrator's window records that window and its id", (t) => {
+  process.env.TMUX_PANE = "%9";
+  t.after(() => delete process.env.TMUX_PANE);
+  const parentOf = (orchestrator) => {
+    const f = fleet(t, { respond: (name, args) => (name === "tmux" && args.at(-1) === "@workmux_orchestrator" ? orchestrator : undefined) });
+    assert.equal(f.spawn(), 0, f.text());
+    return Object.values(readState().workers)[0].parent;
+  };
+  assert.deepEqual(parentOf("id-1\n"), { pane: "%9", orchestrator: "id-1" });
+  assert.equal(parentOf(""), undefined);
 });
 
 test("low disk space refuses before anything is created", (t) => {

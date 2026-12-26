@@ -27,7 +27,7 @@ function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = t
     if (args[0] === "auth") return TOKEN;
     if (args[1] === "view") return JSON.stringify(view(typeof pr === "function" ? pr() : pr));
     if (args.at(-1).includes("/pulls/5/reviews")) return JSON.stringify([pr.reviews || []]);
-    if (args.at(-1).includes("/pulls/5/comments")) return JSON.stringify([[]]);
+    if (/\/(pulls|issues)\/5\/comments/.test(args.at(-1))) return JSON.stringify([[]]);
     if (args[1].includes("/git/ref/heads/")) return JSON.stringify({ object: { sha: ref } });
     if (args[1].endsWith("/actions/permissions")) return JSON.stringify({ enabled: actions });
     if (args[1].includes("/branches/")) return JSON.stringify({ protection: { required_status_checks: { contexts: required } } });
@@ -87,7 +87,7 @@ test("without required checks nothing is handed to GitHub's auto-merge: a watche
 });
 
 for (const [what, reviews, saved] of [
-  ["saves the review kinds", [{ body: "### [Important] x · kind: `nested-loop`\n<sub>reviewed by the dotagents reviewer</sub>" }], ["nested-loop"]],
+  ["saves the review kinds", [{ author_association: "OWNER", body: "### [Important] x · kind: `nested-loop`\n<sub>reviewed by the dotagents reviewer</sub>" }], ["nested-loop"]],
   ["stays merged when saving the kinds fails", [null], []],
 ]) {
   test(`a merge ${what}`, (t) => {

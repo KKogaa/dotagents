@@ -1,0 +1,165 @@
+// The finish dry run reads the worker, git and GitHub, says one next step and changes nothing.
+import { fake, folder, STATE_DIR } from "./fakes.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { finishCmd } from "../bin/lib/finish.mjs";
+import { writeState } from "../bin/lib/state.mjs";
+
+const HEAD = "a".repeat(40);
+const OTHER = "b".repeat(40);
+const SLUG = "KKogaa/proj";
+const REPORT = `Ready to merge
+<!-- dotagents-review verdict=ready commit=${HEAD} blocker=0 important=0 suggestion=0 -->
+<sub>reviewed by the dotagents reviewer</sub>`;
+const PR = { number: 7, state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat", mergeable: "MERGEABLE",
+  statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }],
+  reviews: [{ state: "COMMENTED", authorAssociation: "OWNER", body: REPORT, submittedAt: "2026-01-01T00:00:00Z" }], comments: [] };
+const ON = "⚡ Codemaxxing is ON for this project (/repo/.workmux.yaml)\n";
+const OFF = "Codemaxxing is OFF for this project (not set)\n";
+const DONE = { status: "done", updated_ts: 1 };
+
+/** reads: what workmux status says each time it is asked, the last one repeating. */
+function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: PR opened", pr = PR, record = {}, local = "feat",
+  remoteHead = HEAD, lsRemote, status = "", ghFails = false, others = {}, live = [] } = {}) {
+  const repo = folder(t, "repo-");
+  const worktree = folder(t);
+  let asked = 0;
+  const f = fake(t, (name, args) => {
+    const line = args.join(" ");
+    if (name === "workmux" && line === "codemaxxing status") return codemaxxing;
+    if (name === "workmux" && args[0] === "status") {
+      const agent = reads[Math.min(asked++, reads.length - 1)];
+      return JSON.stringify({ agents: agent ? [{ worktree: "w", project: "proj", pane_id: "%1", workdir: worktree, ...agent }, ...live] : live });
+    }
+    if (name === "workmux" && args[0] === "capture") return screen;
+    if (name === "git") {
+      if (line.includes("get-url")) return `https://github.com/${SLUG}.git`;
+      if (line.includes("--abbrev-ref")) return local;
+      if (line.endsWith("rev-parse HEAD")) return HEAD;
+      if (line.includes(" status --porcelain")) return status;
+      if (line.includes("rev-list --count")) return "1";
+      if (line.includes("ls-remote")) return lsRemote ?? (remoteHead ? `${remoteHead}\t${args.at(-1)}\n` : "");
+      if (line.includes("--is-ancestor")) return { status: args.at(-1) === args.at(-2) ? 0 : 1 };
+      if (line.includes(" show ")) return { status: 1 };
+    }
+    if (name === "gh") {
+      if (args[0] === "auth") return "token";
+      if (ghFails) return { status: 1 };
+      if (args[1] === "view") return JSON.stringify(pr);
+      if (args[1] === "list") return JSON.stringify(pr ? [pr] : []);
+    }
+  });
+  writeState({ workers: { "proj:w": { name: "w", project: "proj", repo, path: worktree, branch: "feat", base: "origin/main",
+    harness: "claude-code", role: "implement", autonomy: "codemaxxing", ...record },
+    ...Object.fromEntries(Object.entries(others).map(([key, other]) => [key, { repo, ...other }])) } });
+  const dryRun = (opts = {}) => {
+    const code = f.exit(() => finishCmd("w", { "dry-run": true, json: true, ...opts }));
+    assert.equal(code, 0, f.text());
+    return opts.json === false ? f.text() : JSON.parse(f.text());
+  };
+  return { ...f, dryRun };
+}
+
+const stateFiles = () => Object.fromEntries(fs.readdirSync(STATE_DIR, { recursive: true })
+  .map((name) => path.join(STATE_DIR, name)).filter((p) => fs.statSync(p).isFile()).map((p) => [p, fs.readFileSync(p, "utf8")]));
+
+const READS = [
+  /^workmux (status|capture|codemaxxing status)/,
+  /^git -C \S+ (remote get-url|rev-parse|status|rev-list|ls-remote|merge-base|show|symbolic-ref)/,
+  /^gh (auth token|pr view|pr list)/,
+  /^tmux (display-message|show-options)/,
+];
+
+test("a passed PR prints the state, one next step and the facts, and changes nothing", (t) => {
+  const w = worker(t);
+  const before = stateFiles();
+  const text = w.dryRun({ json: false });
+  assert.match(text, /^state: passed$/m);
+  assert.equal(text.match(/^step: /gm).length, 1);
+  assert.match(text, new RegExp(`^why: run fleet-merge 7 --head ${HEAD}`, "m"));
+  assert.match(text, /^ {2}review: .*"verdict":"ready"/m);
+  assert.deepEqual(stateFiles(), before);
+  assert.deepEqual(w.calls.map((c) => c.line).filter((line) => !READS.some((re) => re.test(line))), []);
+});
+
+test("without --dry-run it exits 1 and says why, before reading anything", (t) => {
+  const w = worker(t);
+  assert.equal(w.exit(() => finishCmd("w", {})), 1);
+  assert.match(w.text(), /can't act on a worker yet/);
+  assert.deepEqual(w.ran(/^gh /), []);
+});
+
+test("codemaxxing off now does nothing, whatever the worker's record says", (t) => {
+  const w = worker(t, { codemaxxing: OFF });
+  const { step, facts } = w.dryRun();
+  assert.deepEqual([step, facts.autonomy], ["none", "attended"]);
+  assert.deepEqual(w.ran(/^gh |workmux status/), []);
+});
+
+for (const [what, second] of [
+  ["its status", { ...DONE, status: "working" }],
+  ["only its time", { ...DONE, updated_ts: 2 }],
+  ["to gone", null],
+]) {
+  test(`a status that changes ${what} between the two reads does nothing`, (t) => {
+    const w = worker(t, { reads: [DONE, second] });
+    const start = w.now();
+    assert.equal(w.dryRun().step, "none");
+    assert.ok(w.now() - start >= 20_000);
+    assert.deepEqual(w.ran(/^gh /), []);
+  });
+}
+
+for (const [what, options, turn] of [
+  ["a working agent", { reads: [{ ...DONE, status: "working" }] }, "working"],
+  ["a question", { screen: "Which one should I use, A or B?" }, "gate"],
+  ["a closed window", { reads: [null] }, "gone"],
+]) {
+  test(`${what} is read as ${turn}`, (t) => assert.equal(worker(t, options).dryRun().facts.turn, turn));
+}
+
+test("a Blocked: line in the report parks the worker with its reason", (t) => {
+  const { step, why } = worker(t, { screen: "Final report: stopped\nBlocked: the push was refused" }).dryRun();
+  assert.deepEqual([step, why], ["park", "the push was refused"]);
+});
+
+for (const [what, options] of [
+  ["GitHub", { ghFails: true }],
+  ["origin", { lsRemote: { status: 128 } }],
+  ["git status", { status: { status: 128 } }],
+  ["a PR on another commit than origin's branch", { pr: { ...PR, headRefOid: OTHER } }],
+]) {
+  test(`${what} unreadable or out of step does nothing`, (t) => {
+    const { state, step } = worker(t, options).dryRun();
+    assert.deepEqual([state, step], ["unreadable", "none"]);
+  });
+}
+
+test("a branch with no copy on origin is unpushed, an unknown remote commit has diverged", (t) => {
+  assert.equal(worker(t, { remoteHead: null, pr: null }).dryRun().state, "unpushed commits");
+  assert.equal(worker(t, { remoteHead: OTHER, pr: null }).dryRun().state, "wrong branch");
+});
+
+test("a worker started with --pr is compared with the PR's branch, not its local name", (t) => {
+  const w = worker(t, { record: { pr: 7, branch: "pr-7", base: null }, local: "pr-7" });
+  assert.equal(w.dryRun().step, "merge");
+  assert.match(w.ran(/ls-remote/)[0].line, /refs\/heads\/feat$/);
+});
+
+const REVIEWER = { role: "review", pr: 7, branch: "pr-7" };
+const author = { name: "author", project: "proj", role: "implement", branch: "feat" };
+
+test("a reviewer points at the worker that owns its PR, or is cleaned up when none does", (t) => {
+  assert.match(worker(t, { record: REVIEWER, others: { "proj:author": author } }).dryRun().why, /finish for proj:author/);
+  const elsewhere = { ...author, repo: "/other" };
+  assert.equal(worker(t, { record: REVIEWER, others: { "proj:author": elsewhere } }).dryRun().step, "cleanup");
+});
+
+test("a live reviewer worker on the PR is waited for", (t) => {
+  const step = (status) => worker(t, { pr: { ...PR, reviews: [] }, others: { "proj:r": { ...REVIEWER, name: "r", project: "proj" } },
+    live: [{ worktree: "r", project: "proj", status }] }).dryRun().step;
+  assert.equal(step("working"), "none");
+  assert.equal(step("done"), "ask");
+});

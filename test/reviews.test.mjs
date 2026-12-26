@@ -1,7 +1,7 @@
 import "./isolate.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reviewOnHead } from "../bin/lib/reviews.mjs";
+import { markOwnPosts, reviewOnHead, reviewRounds } from "../bin/lib/reviews.mjs";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -9,8 +9,8 @@ const SIGNATURE = "<sub>reviewed by the dotagents reviewer</sub>";
 const marker = (verdict, commit = HEAD) => `<!-- dotagents-review verdict=${verdict} commit=${commit} blocker=0 important=0 suggestion=0 -->`;
 const report = (verdict, commit) => `## Verdict\n${marker(verdict, commit)}\n${SIGNATURE}`;
 const at = (minute) => `2026-01-01T00:0${minute}:00Z`;
-const review = (body, minute = 1, over = {}) => ({ state: "COMMENTED", body, submittedAt: at(minute), commit: { oid: HEAD }, ...over });
-const comment = (body, minute = 1) => ({ body, createdAt: at(minute) });
+const review = (body, minute = 1, over = {}) => ({ state: "COMMENTED", authorAssociation: "OWNER", body, submittedAt: at(minute), commit: { oid: HEAD }, ...over });
+const comment = (body, minute = 1, over = {}) => ({ authorAssociation: "OWNER", body, createdAt: at(minute), ...over });
 const pr = (over) => ({ headRefOid: HEAD, body: "", reviews: [], comments: [], ...over });
 const person = (state, oid = HEAD, minute = 1) => review("", minute, { state, commit: { oid } });
 
@@ -58,4 +58,47 @@ test("rounds count the reviewer's verdicts, not people's reviews or other commen
     comments: [comment(report("ready"), 4), comment("ok", 5)],
   }));
   assert.equal(rounds, 2);
+});
+
+const NOT_TRUSTED = ["NONE", "CONTRIBUTOR", "MEMBER", undefined];
+
+test("a stranger's copy of the reviewer's report gives no verdict and no round", () => {
+  for (const authorAssociation of NOT_TRUSTED) {
+    for (const over of [
+      { reviews: [review(report("ready"), 1, { authorAssociation })] },
+      { comments: [comment(report("ready"), 1, { authorAssociation })] },
+      { reviews: [review("", 1, { authorAssociation, state: "APPROVED" })] },
+    ]) {
+      const { verdict, rounds } = reviewOnHead(pr(over));
+      assert.deepEqual({ verdict, rounds }, { verdict: null, rounds: 0 }, authorAssociation);
+      assert.deepEqual(reviewRounds(pr(over)).filter((r) => r.verdict), []);
+    }
+  }
+});
+
+test("a stranger's later ready verdict does not hide the reviewer's blockers", () => {
+  const reviews = [review(report("blockers"), 1), review(report("ready"), 2, { authorAssociation: "NONE" })];
+  assert.equal(reviewOnHead(pr({ reviews })).verdict, "blockers");
+});
+
+for (const [who, authorAssociation] of [["a collaborator", "COLLABORATOR"], ["the owner", "OWNER"]]) {
+  test(`a verdict from ${who} counts`, () => {
+    assert.equal(reviewOnHead(pr({ comments: [comment(report("ready"), 1, { authorAssociation })] })).verdict, "ready");
+  });
+}
+
+const by = (login) => ({ authorAssociation: "CONTRIBUTOR", author: { login } });
+const signedIn = (login) => ({ json: () => (login ? { login } : null) });
+
+test("a verdict from the signed-in account counts, and none does when the account can't be read", () => {
+  const posted = pr({ reviews: [review(report("blockers"), 1, by("me"))], comments: [comment(report("ready"), 2, by("other"))] });
+  const verdict = (login) => reviewOnHead(markOwnPosts(signedIn(login), "o/r", posted)).verdict;
+  assert.equal(verdict("me"), "blockers");
+  assert.equal(verdict("other"), "ready");
+  assert.equal(verdict(null), null);
+});
+
+test("reviews posted as PR comments are rounds, in the order they were posted", () => {
+  const found = reviewRounds(pr({ reviews: [review(report("ready"), 3)], comments: [comment(report("blockers", OLD), 1), comment("thanks", 2)] }));
+  assert.deepEqual(found.map((r) => [r.round, r.verdict]), [[1, "blockers"], [2, "ready"]]);
 });
