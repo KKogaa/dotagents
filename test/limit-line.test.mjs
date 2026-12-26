@@ -31,6 +31,7 @@ const QUOTED = [
     ["● Bash(cat fixture.txt)", "  ⎿  You've hit your weekly limit · resets 3pm", ...CLAUDE_END]],
   ["a file read", "claude-code", ["● Read(fixture.txt)", "  ⎿  Error: Rate limit reached for requests", "", "● Read it.", ...CLAUDE_END]],
   ["the agent's own message", "claude-code", ["● HTTP 429 from the demo API is now retried.", ...CLAUDE_END]],
+  ["the agent's own message opening like an API error", "claude-code", ["● API Error: 429 too many requests is now retried.", ...CLAUDE_END]],
   ["the last paragraph of the agent's own message", "claude-code",
     ["● Done.", "", "  You've hit your weekly limit is the text it looks for.", ...CLAUDE_END]],
   ["the agent's own message", "agy", ["● Ran (npm test) (ctrl+o to expand)", "", "  Error: too many requests is now retried.", ...AGY_BOX]],
@@ -48,6 +49,8 @@ const STOPPED = [
   ["claude-code", "suspected", ["● Bash(npm test)", "  ⎿  ok", "  ⎿  You've hit your 5-hour limit · resets 6:10pm (Etc/UTC)", "     /upgrade to keep going", ...CLAUDE_END]],
   ["claude-code", "quota", ["● I will run the tests.", "", "● You've hit your weekly limit · resets in 2h", ...CLAUDE_END]],
   ["claude-code", "rate-limit", [...DIFF, "", "  ⎿  API Error: 429 too many requests", ...CLAUDE_END]],
+  ["claude-code", "rate-limit", ["● API Error: Request rejected (429) · too many requests", ...CLAUDE_END]],
+  ["claude-code", "rate-limit", ['● API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}', ...CLAUDE_END]],
   ["agy", "quota", ["● Ran (npm test) (ctrl+o to expand)", "", "RESOURCE_EXHAUSTED (code 429): Individual quota reached.", "Resets in 2h10m5s.", ...AGY_BOX]],
   ["copilot", "rate-limit", ["● Running the tests.", "", "✗ Execution failed: Error: HTTP 429 too many requests"]],
   ["opencode", "rate-limit", ["     Running the tests.", "", "  ┃", "  ┃  Rate limit reached for requests", "  ┃", "", "     ▣  Build · GLM-5 · 3.1s", ...OPENCODE_BOX]],
@@ -59,6 +62,11 @@ for (const [harness, kind, screen] of STOPPED) {
     assert.equal(kindOf(t, harness, screen), kind);
   });
 }
+
+test("every configured limit pattern counts at the start of an error row", (t) => {
+  assert.equal(kindOf(t, "copilot", ["● Working.", "", "✗ Too many concurrent sessions"]), "rate-limit");
+  assert.equal(kindOf(t, "copilot", ["● Working.", "", "✗ Weekly limit exceeded"]), "suspected");
+});
 
 test("a check status still reads the limit wording wherever it is on the screen", (t) => {
   const screen = ["● Rate limit reached for requests", "", "● Stopped."];

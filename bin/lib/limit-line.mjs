@@ -1,3 +1,4 @@
+import { TERMINAL } from "./config.mjs";
 import { UI_LINE } from "./panes.mjs";
 
 const ROW = /^ {0,2}([●⏺○⎿└✗✘×⚠┃])\s*/;
@@ -6,10 +7,17 @@ const OPENCODE_BOX = /^\s*┃/;
 const OPENCODE_BOX_END = /^\s*╹/;
 const OPENCODE_TURN_END = /^\s*▣/;
 const ERROR_ROWS = new Set(["✗", "✘", "×", "⚠", "┃"]);
-const CLAUDE_ROWS = new Set(["●", "⏺", "⎿"]);
-const CLAUDE_ERROR = /^(?:API Error: |You['’]ve hit your [\w -]{0,20}limit\s*(?:[·∙]|$))/i;
-const ERROR_START = /^(?:(?:\w+ )?\w*error\b|execution failed|http\b|status\b|429\b|resource.?exhausted|rate.?limit|too many |concurrency|high concurrency|exceeded|you(?:['’]ve| have) hit your|(?:individual |third-party |your )?(?:quota|usage|weekly|daily|monthly|plan)\b|out of credits)/i;
 
+const compile = (patterns) => patterns.map((p) => new RegExp(p, "i"));
+const LIMIT_WORDING = compile([...TERMINAL.quota_patterns, ...TERMINAL.rate_limit_patterns]);
+const OPENINGS = compile(TERMINAL.limit_line.openings);
+const CLAUDE_FORMS = {
+  "●": compile(TERMINAL.limit_line.claude_message_row),
+  "⏺": compile(TERMINAL.limit_line.claude_message_row),
+  "⎿": compile(TERMINAL.limit_line.claude_output_row),
+};
+
+const startsWith = (text, patterns) => patterns.some((re) => re.exec(text)?.index === 0);
 const isBlank = (line) => !line.trim();
 
 function aboveOpencodeBox(lines) {
@@ -36,8 +44,8 @@ function isToolOutput(lines, start) {
 function printedByHarness(head, harness) {
   const row = ROW.exec(head)?.[1];
   const text = head.replace(ROW, "").trimEnd();
-  if (!row || ERROR_ROWS.has(row)) return ERROR_START.test(text);
-  return harness === "claude-code" && CLAUDE_ROWS.has(row) && CLAUDE_ERROR.test(text);
+  if (!row || ERROR_ROWS.has(row)) return startsWith(text, [...LIMIT_WORDING, ...OPENINGS]);
+  return harness === "claude-code" && startsWith(text, CLAUDE_FORMS[row] ?? []);
 }
 
 export function closingError(turnLines, harness) {
