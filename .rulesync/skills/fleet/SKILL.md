@@ -46,6 +46,22 @@ Agents meant to be called only by another agent: `product-explorer` (by
 product-owner and tech-lead), `e2e` (by developer) and `review-verifier` (by
 `reviewer`).
 
+## The look and the request
+
+Two rules for every agent. Other files point here and add only their agent's part.
+
+**Rule 1: the human approves the look before it is built.** When a change adds a screen or
+visibly changes how one looks or works, stop after the mocks and wait for the human to choose.
+This applies even with codemaxxing on. Show the opening screen as well as the later states.
+Don't plan, build or merge the change until they answer. Small fixes that follow an already
+approved design, such as spacing, a typo or a broken state, don't need to wait.
+
+**Rule 2: check against the original words.** Copy the human's request word for word into
+every brief, story and review. The designer must list anything in the design that differs
+from it, and the orchestrator must send that back or ask the human. Before calling the work
+done, open the real result and compare it with the request, not only with the spec or mocks.
+If any part is missing, the work isn't done. (Secrets and PII stay out: mark what you cut.)
+
 ## Plan first, or straight to developer
 
 Features, cross-module changes and bugs with an unknown cause go to `planner` first;
@@ -113,9 +129,10 @@ write them from the request and confirm them before handing off.
 ## Before handing off
 
 Subagents and new sessions don't see this conversation. Keep the task portion under
-2,500 characters and include the essentials below as concise decisions and pointers, not
+2,500 characters (the quoted request apart) and include the essentials below as concise decisions and pointers, not
 deliberation or pasted logs:
 
+- the human's request, word for word ([rule 2](#the-look-and-the-request));
 - the goal and the acceptance criteria (what "done" means);
 - what you already found: the files and patterns to reuse, the root cause (for
   multi-service bugs, trace the observed vs. expected timeline against actual code in
@@ -146,7 +163,8 @@ denied-call rules are in "Rules for every session and handoff" below.
 
 - **Autonomy:** run `fleet-worker autonomy` at start and before every gate. `codemaxxing` is
   unattended (every gate, dialog, and question is auto-answered and logged, and no agent ends a turn
-  with a question to the human); `attended` keeps every gate. The orchestrator's own switch, the
+  with a question to the human), with one exception: the human still approves the look
+  ([rule 1](#the-look-and-the-request)). `attended` keeps every gate. The orchestrator's own switch, the
   project's codemaxxing setting or the global one each make it `codemaxxing`.
 - **Merging:** the profile's "Merge policy" section says who merges and how; how the watcher
   behaves is in `references/merge.md`.

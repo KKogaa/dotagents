@@ -69,7 +69,7 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   status changes and otherwise check once a minute; without it, or with `--interval`, they
   check every 5s (or that interval). Exit codes: 0 done (read its output with `workmux capture <worker> -n 60`
   before acting; raise `-n` only when the report is cut), 2 waiting for the human (never under
-  codemaxxing: `wait` auto-answers every dialog, question form, interrupted turn, and plain-text
+  codemaxxing, except for [rule 1](#the-look-and-the-request-orchestrator): `wait` auto-answers every dialog, question form, interrupted turn, and plain-text
   gate with the recommended option and logs it to the ledger; in attended mode relay a
   plain-text question, never answer it for them; for a permission dialog see [Permission
   dialogs](#permission-dialogs)), 4 usage limit,
@@ -105,6 +105,22 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   contents or env values). workmux starts each harness with its own settings, so behavior can
   differ between harnesses; fleet agy workers also get `--dangerously-skip-permissions` (from
   `fleet-models.json`; the human's agy settings are untouched).
+
+## The look and the request (orchestrator)
+
+Your part of the two rules in [SKILL.md](../SKILL.md#the-look-and-the-request):
+
+- **Hold rule 1 work.** A report with mocks isn't finished work, codemaxxing or not. Show the
+  human the mock paths, the recommendation and the differences, and end your turn with the
+  question. Until they answer, spawn nothing for that change, and don't `send`, `finish` or
+  merge it along. Note it in the ledger as waiting on the human; other work goes on. Then hand
+  off with their pick, quoted.
+- **Differences.** For each one the designer lists, send it back or ask the human. You never
+  approve one yourself.
+- **Before calling it done,** you open the real result (the running app, the deployed page, the
+  command's output), not a worker's report, mocks or screenshots, and compare it with the
+  request. A missing part goes back to a developer. If you can't open it, report it as not
+  verified, not as done.
 
 ## Moving a stopped worker
 
@@ -321,12 +337,14 @@ the step and the facts behind it. `--dry-run` only prints them.
 
 Under codemaxxing:
 
-- The human's goal approval covers the whole run: start the next waves without asking.
+- The human's goal approval covers the whole run: start the next waves without asking. It never
+  covers the look ([rule 1](#the-look-and-the-request-orchestrator)), the one exception to
+  everything below.
 - `spawn`/`handoff` record `autonomy: codemaxxing` on the worker, pass `--codemaxxing` to
   `workmux add` and add the line `Autonomy: codemaxxing` to its task; the worker then has no
-  human gates (`worker-rules.md`).
+  human gates except the look (`worker-rules.md`).
 - Every gate, permission dialog, question form, interrupted turn, and former hard stop is
-  auto-answered with the recommended option (no hard stops under codemaxxing) and logged to
+  auto-answered with the recommended option (no hard stops under codemaxxing except the look: rule 1) and logged to
   the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`).
 - Merge as each repo's profile merge policy says. To keep a PR unmerged, record a hold
   ([Running workers](#running-workers)); the worker still runs `fleet-merge`, which refuses it.
@@ -336,7 +354,8 @@ Under codemaxxing:
   `spawn developer --pr <n> --codemaxxing`; 7 → `wait --retry-rate-limit`; 5 → nudge (`send`). When a codemaxxing merge fails and its worker is
   gone, `fleet-merge` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
   `fixAttempts` in the merge entry), and notes it in the ledger.
-- No agent ends its turn with a question to the human. A denied or refused step is skipped,
+- No agent ends its turn with a question to the human (a rule 1 pick is asked by you, the
+  orchestrator). A denied or refused step is skipped,
   logged and named in the final report, never worked around; a finished PR doesn't wait for an
   optional step. A story that truly can't continue is parked and the next one starts.
 - After 2 failed attempts at the same fix, log the unresolved issue to the ledger and continue

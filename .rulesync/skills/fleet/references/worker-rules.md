@@ -33,12 +33,20 @@ that line while you wait on the human.
 
 ## Autonomy
 
-A task with the line `Autonomy: codemaxxing` is an unattended run: there are no human gates, and
+A task with the line `Autonomy: codemaxxing` is an unattended run: there are no human gates (one exception, the look, below), and
 "keep the human in the loop", plan approval, the push gate and any "ask the human" or "stop and
 ask" in your agent file do not apply. Never end your turn with a question to the human: not for a
 push, a merge, screenshots, a story gap or a "Needs discussion" verdict. Take your recommended
 option, log it in the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`)
-and in the PR body under "Decisions taken without the human", and go on. If a story truly can't
+and in the PR body under "Decisions taken without the human", and go on.
+
+**One exception: the human approves the look** (rule 1 of the fleet skill's SKILL.md, "The look and the request";
+`~/.claude/skills/fleet/SKILL.md`, agy `~/.gemini/config/plugins/dotagents/skills/fleet/SKILL.md`;
+reading that section isn't loading the skill). Don't pick for them and don't ask: finish your turn
+as done with a `Final report:` that says it waits on their pick, with the mocks, your
+recommendation and the differences from the request. The orchestrator asks them.
+
+If a story truly can't
 continue, park it (comment why, add `needs-decision`, `board release`) and start the next one;
 with no other work, end with the final report. The reviewer gate, local checks and the profile's
 merge policy still apply. Without the line, every gate stays as written.

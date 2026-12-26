@@ -203,4 +203,4 @@ dependency or architecture change, or when CI or the deploy needs rework.
 
 ## Autonomy: codemaxxing
 
-With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question; designer picks the design direction itself. Add that line to every subagent prompt. Without the line, every gate stays.
+With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question. The one exception is the look (rule 1 of the fleet skill's SKILL.md, "The look and the request"): neither you nor designer picks it; don't build those screens, and put the mocks in your report. Add that line to every subagent prompt. Without the line, every gate stays.
