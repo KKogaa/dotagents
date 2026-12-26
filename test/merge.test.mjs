@@ -3,6 +3,7 @@ import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readRows } from "../bin/lib/finding-kinds.mjs";
+import { addHold } from "../bin/lib/holds.mjs";
 import { merge, mergeWatch } from "../bin/lib/merge.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
@@ -74,9 +75,18 @@ for (const [what, head, code] of [["the PR's head", HEAD, 0], ["another commit",
 test("the worker told about a PR is the replacement that pushes to its branch, not the one it continues", (t) => {
   const old = { name: "old", project: "proj", branch: "feat", path: "/gone/old" };
   const f = github(t, { workers: [old, { ...old, name: "new", branch: "feat-handoff-1", pushTo: "feat", path: "/gone/new" }] });
-  writeState({ handoffs: { "proj:old": { to: "proj:new", step: "confirmed" } } });
+  writeState({ workers: { "proj:new": {} }, handoffs: { "proj:old": { to: "proj:new", step: "confirmed" } } });
   assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());
   assert.equal(readState().merges[KEY].worker, "proj:new");
+});
+
+test("a hold on the first worker's branch also holds a PR from its replacement's own branch", (t) => {
+  const f = github(t, { pr: { headRefName: "feat-handoff-1" },
+    workers: [{ name: "new", project: "proj", branch: "feat-handoff-1", pushTo: "feat", path: "/gone/new" }] });
+  addHold({ slug: SLUG, repo: f.dir, pr: null, branch: "feat", reason: "live job", until: "human" });
+  assert.equal(f.exit(() => merge("5", { repo: f.dir })), 1);
+  assert.match(f.text(), /held, not merged.*live job/);
+  assert.equal(f.ran(/run-shell/).length, 0);
 });
 
 test("auto-merge is pinned to the reviewed head and needs required checks", (t) => {

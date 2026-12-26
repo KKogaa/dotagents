@@ -114,7 +114,7 @@ function reviewerIsLive(w, pr, agents) {
 }
 
 const ownerOf = (w, pr) => Object.values(readWorkers()).findLast((other) => !isReviewer(other) && other.repo === w.repo && !other.pruned && !handedOffTo(targetOf(other)) &&
-  ((other.pushTo ?? other.branch) === pr.headRefName || other.pr === pr.number));
+  ([other.pushTo, other.branch].includes(pr.headRefName) || other.pr === pr.number));
 
 function readPr(w, slug, branch) {
   const gh = makeGhHelper();

@@ -80,7 +80,7 @@ function workerForPr(slug, number, branch) {
   const mine = listWorkers().filter((w) => w.role !== "reviewer" && !w.pruned && !handedOffTo(targetOf(w)) &&
     parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"])) === slug);
   return mine.find((w) => String(w.pr) === String(number)) ||
-    mine.find((w) => (w.pushTo || inspectWorktree(w.path, "main").branch || w.branch) === branch) || null;
+    mine.find((w) => [w.pushTo, inspectWorktree(w.path, "main").branch || w.branch].includes(branch)) || null;
 }
 
 function startWatcher(key, token, log, repo) {

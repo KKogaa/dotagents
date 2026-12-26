@@ -223,6 +223,40 @@ test("a replacement that asks the human first is kept with the old one, and a re
   assert.ok(!h.oldThere());
 });
 
+test("a handoff whose confirmed replacement is gone keeps the old worker until a new one is confirmed", (t) => {
+  const h = world(t);
+  h.run({ "keep-old": true });
+  const gone = h.entry().to;
+  const state = readState();
+  delete state.workers[gone];
+  writeState(state);
+  assert.equal(handedOffTo(h.target), null);
+  h.w.events.length = 0;
+  assert.equal(h.run(), 0, h.text());
+  assert.deepEqual(h.w.events, ["add", "remove old"]);
+  assert.ok(readState().workers[h.entry().to]);
+});
+
+test("a worker whose agent died while a command ran can be handed off", (t) => {
+  const h = world(t);
+  h.w.screens.old = "● Running command...\n\nesc to cancel                      some-model";
+  h.w.statuses.old = null;
+  assert.equal(h.run(), 0, h.text());
+  assert.equal(h.added().length, 1);
+});
+
+test("the saved last output outlives the old window, but not an earlier worker's", (t) => {
+  const h = world(t, { addFails: true, old: { spawnedAt: new Date(Date.now() - 3600e3).toISOString() } });
+  h.run();
+  h.w.screens.old = "";
+  h.run();
+  const log = path.join(STATE_DIR, "handoffs", `${h.project}-old-final.txt`);
+  assert.equal(fs.readFileSync(log, "utf8"), "Stopped here.");
+  fs.utimesSync(log, 1, 1);
+  h.run();
+  assert.ok(!fs.existsSync(log));
+});
+
 test("a handoff that died before its replacement existed starts over", (t) => {
   const h = world(t);
   const state = readState();

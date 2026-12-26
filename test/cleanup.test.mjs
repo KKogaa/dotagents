@@ -198,3 +198,18 @@ test("a replacement's open PR on the branch it pushes to is its own", (t) => {
   assert.deepEqual(own.run().killed, [], own.text());
   assert.deepEqual(own.removals(), []);
 });
+
+test("a replacement's open PR from its own branch is its own too", (t) => {
+  const pr = { ...merged, state: "OPEN", headRefName: "feat-handoff-1" };
+  const own = finishedWorker(t, { ahead: 1, onRemote: true, pr, local: "feat-handoff-1", record: { branch: "feat-handoff-1", pushTo: "feat" } });
+  assert.deepEqual(own.run().killed, [], own.text());
+});
+
+for (const [what, hours, kept] of [["just started", 1, true], ["was left unfinished for days", 72, false]]) {
+  test(`a merged worker whose handoff ${what} is ${kept ? "left alone" : "cleaned up"}`, (t) => {
+    const w = finishedWorker(t, { pr: merged });
+    writeState({ ...readState(), handoffs: { "proj:w": { to: "proj:w-handoff-1", step: "starting", at: new Date(w.now() - hours * 3600e3).toISOString() } } });
+    w.run();
+    assert.equal(w.removals().length, kept ? 0 : 1, w.text());
+  });
+}

@@ -199,7 +199,7 @@ export function saveHandoff(target, change) {
 export function handedOffTo(target, state = readState()) {
   const entry = state.handoffs?.[target];
   if (!entry) return null;
-  return entry.step === "confirmed" || entry.step === "closed" || state.workers?.[entry.to] ? entry.to : null;
+  return entry.step === "closed" || state.workers?.[entry.to] ? entry.to : null;
 }
 
 export function forgetWorker(w) {

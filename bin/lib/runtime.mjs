@@ -793,8 +793,8 @@ function stopAutoAnswer(w, kind, id, count) {
 const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(text) && Boolean(agyQuotaMenu(text));
 
 /** Whether its agent still has work running, which workmux can show as "done" for agy. */
-export const stillWorking = (w, agent, text) => !quotaMenuOpen(w, text) &&
-  (agent?.status === "working" || isRunningFooter(text) || Boolean(agyBackgroundTask(text, w.harness)) ||
+export const stillWorking = (w, agent, text) => Boolean(agent) && !quotaMenuOpen(w, text) &&
+  (agent.status === "working" || isRunningFooter(text) || Boolean(agyBackgroundTask(text, w.harness)) ||
     (w.harness === "agy" && awaitsSubagent(text)));
 
 function quotaMenuResult(w, agent, text) {
@@ -1801,7 +1801,7 @@ export function runCleanup(opts, only = null) {
     const agent = agentFor(w, agents);
     if (agent?.status === "working" && !["self", "rotated"].includes(mode) && !only?.atLimit) continue;
     const target = targetOf(w);
-    if (!only && handoffs[target]?.step === "starting") continue;
+    if (!only && handoffs[target]?.step === "starting" && now - Date.parse(handoffs[target].at) < CLEANUP_IDLE_HOURS * 3600e3) continue;
     if (!w.path || !fs.existsSync(w.path)) {
       // a self-pruned entry stays for a day so `wait` can still say what happened
       if (only || (w.pruned && now - Date.parse(w.pruned.at) < CLEANUP_IDLE_HOURS * 3600e3)) continue;
@@ -1845,8 +1845,8 @@ export function runCleanup(opts, only = null) {
     const pr = resolvePrForWorker(gh, slug, w, wt.branch);
     const prGhFailed = !pr && gh.failedCount() > failBeforePr;
     const nonPersonal = Boolean(slug && !isPersonalSlug(slug));
-    const ownBranch = w.pushTo ?? wt.branch;
-    const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && ownBranch && pr.headRefName && pr.headRefName !== ownBranch);
+    const ownBranches = [w.pushTo, wt.branch].filter(Boolean);
+    const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && ownBranches.length && pr.headRefName && !ownBranches.includes(pr.headRefName));
 
     const stoppedForCheck = agent?.status === "check";
     let reason = null;

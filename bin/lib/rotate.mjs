@@ -59,16 +59,20 @@ function saveChanges(w) {
   }
 }
 
+const savedSince = (file, since) => fs.existsSync(file) && fs.statSync(file).mtimeMs >= Date.parse(since);
+
 function saveScreen(w) {
   const file = finalLog(w);
   const text = capture(w, FINAL_LINES);
   if (text) fs.writeFileSync(file, text, { mode: 0o600 });
-  else fs.rmSync(file, { force: true });
-  return text ? file : null;
+  else if (!savedSince(file, w.spawnedAt)) fs.rmSync(file, { force: true });
+  return fs.existsSync(file) ? file : null;
 }
 
 function planHandoff(w, opts) {
-  const agent = agentFor(w, workmux.status());
+  const agents = workmux.status();
+  if (!agents && opts.spawn) throw new FleetError(`workmux status could not be read, so ${targetOf(w)} may still be working: try again`);
+  const agent = agentFor(w, agents);
   const screen = capture(w);
   if (stillWorking(w, agent, screen)) {
     throw new FleetError(`worker ${targetOf(w)} is still working; wait for its turn to end (\`fleet-worker wait ${targetOf(w)}\`) before handing off`);
@@ -153,17 +157,15 @@ function printablePlan(w, opts) {
 }
 
 function takeTurn(target) {
-  const deadline = Date.now() + TERMINAL.command_timeout_seconds * 1000;
-  for (;;) {
+  const polls = Math.ceil(TERMINAL.command_timeout_seconds * 1000 / TERMINAL.spawn_lock_poll_ms);
+  for (let poll = 0; poll < polls; poll++) {
     const release = workerLock(target);
     if (release) return release;
     const to = readState().handoffs?.[target]?.to;
     if (to) throw new FleetError(`${target} is already being handed off to ${to}`);
-    if (Date.now() >= deadline) {
-      throw new FleetError(`another fleet-worker command is working on ${target}; try again when it ends`);
-    }
     sleep(TERMINAL.spawn_lock_poll_ms);
   }
+  throw new FleetError(`another fleet-worker command is working on ${target}; try again when it ends`);
 }
 
 const unrecorded = (w, to) => ({ project: to.split(":")[0], name: to.slice(to.indexOf(":") + 1), repo: w.repo });
@@ -174,6 +176,7 @@ function openHandoff(w) {
   if (!entry) return null;
   const replacement = readWorkers()[entry.to];
   if (!entry.step) return replacement ? { ...entry, step: "closed" } : saveHandoff(target, () => null);
+  if (entry.step === "confirmed" && !replacement) return saveHandoff(target, () => null);
   if (entry.step !== "starting") return entry;
   if (replacement) return replacement.pruned ? { ...entry, step: "confirmed" } : entry;
   const ghost = unrecorded(w, entry.to);
@@ -297,6 +300,31 @@ function finishHandoff(w, entry, opts, failed) {
   return kept ? { removed: false, kept } : { removed: true };
 }
 
+function startOrPark(w, plan, failed) {
+  const skip = new Set([...plan.skip, ...failed.flatMap((f) => [...handoffSkip(f.harness, f.model)])]);
+  try {
+    return startReplacement(w, plan, skip);
+  } catch (e) {
+    if (e instanceof FleetError) park(w, [e.message, failed.map(describeFailed).join("; ")].filter(Boolean).join("\n"), e.code);
+    throw e;
+  }
+}
+
+function replace(w, opts, failed) {
+  const target = targetOf(w);
+  if ((w.rotations ?? 0) >= MAX_ROTATIONS) park(w, `${target} is the last of ${MAX_ROTATIONS} handoffs in a row: look at the story before another one`);
+  const shortage = diskShortage();
+  if (shortage) throw new FleetError(shortage, 3);
+  const plan = planHandoff(w, opts);
+  for (let tries = failed.length; tries < MAX_TRIES; tries++) {
+    const started = startOrPark(w, plan, failed);
+    const res = confirm(w, started.entry, opts);
+    if (res.entry) return { entry: res.entry, shown: started.shown };
+    failed.push(res.failed);
+  }
+  return park(w, `no replacement for ${target} after ${MAX_TRIES} tries: ${failed.map(describeFailed).join("; ")}`);
+}
+
 function rotate(w, opts) {
   const target = targetOf(w);
   const failed = [];
@@ -308,28 +336,7 @@ function rotate(w, opts) {
     entry = res.entry;
     if (res.failed) failed.push(res.failed);
   }
-  if (!entry) {
-    if ((w.rotations ?? 0) >= MAX_ROTATIONS) park(w, `${target} is the last of ${MAX_ROTATIONS} handoffs in a row: look at the story before another one`);
-    const shortage = diskShortage();
-    if (shortage) throw new FleetError(shortage, 3);
-    const plan = planHandoff(w, opts);
-    while (!entry) {
-      const tried = failed.map(describeFailed).join("; ");
-      if (failed.length >= MAX_TRIES) park(w, `no replacement for ${target} after ${MAX_TRIES} tries: ${tried}`);
-      const skip = new Set([...plan.skip, ...failed.flatMap((f) => [...handoffSkip(f.harness, f.model)])]);
-      let started;
-      try {
-        started = startReplacement(w, plan, skip);
-      } catch (e) {
-        if (e instanceof FleetError) park(w, `${e.message}${tried ? `\n${tried}` : ""}`, e.code);
-        throw e;
-      }
-      shown = started.shown;
-      const res = confirm(w, started.entry, opts);
-      entry = res.entry;
-      if (res.failed) failed.push(res.failed);
-    }
-  }
+  if (!entry) ({ entry, shown } = replace(w, opts, failed));
   const old = finishHandoff(w, entry, opts, failed);
   return { ...shown, spawned: entry.to, old, ...(failed.length ? { failed } : {}) };
 }
