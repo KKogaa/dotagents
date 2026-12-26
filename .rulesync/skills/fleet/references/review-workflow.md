@@ -407,6 +407,9 @@ already starts with that marker, update it instead of adding another
    **If a permission rule refuses the call**, it stays refused: no comment, no other form.
    Say so in your report and post nothing else.
 
+   **If it fails any other way** (a timeout, a 5xx), show the error and post nothing else:
+   GitHub may have saved the review already.
+
 On a re-review, also reply on each previous finding's thread with its classification
 (**Fixed**, **Open** or **Answered**) and one line of reason:
 `gh api -X POST repos/<owner>/<repo>/pulls/<n>/comments/<id>/replies -F body=@-`.
