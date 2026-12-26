@@ -1,7 +1,9 @@
 // fleet-merge never merges with failing or missing checks or a changed head commit, and never shows the token.
-import { fake, folder } from "./fakes.mjs";
+import { fake, folder, STATE_DIR } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { readRows } from "../bin/lib/finding-kinds.mjs";
 import { addHold } from "../bin/lib/holds.mjs";
 import { merge, mergeWatch } from "../bin/lib/merge.mjs";
@@ -17,12 +19,13 @@ const RUNNING = [{ name: "test", status: "IN_PROGRESS" }];
 const view = (over) => ({ number: 5, state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat", baseRefName: "main",
   mergeable: "MERGEABLE", autoMergeRequest: null, statusCheckRollup: GREEN, ...over });
 
-function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true, ref = HEAD, workers = [] } = {}) {
+function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true, ref = HEAD, workers = [], notify = 0 } = {}) {
   const dir = folder(t);
   const f = fake(t, (name, args) => {
     if (name === "git" && args.includes("--show-toplevel")) return dir;
     if (name === "git" && args.includes("--git-common-dir")) return `${dir}/.git`;
     if (name === "git" && args.includes("get-url")) return `https://github.com/${slug}.git`;
+    if (name === "worker-cli" && args[0] === "notify") return { status: notify };
     if (name === "worker-cli") return args[0] === "list" ? JSON.stringify(workers.map((w) => ({ repo: dir, ...w }))) : JSON.stringify({ autonomy: "attended" });
     if (name !== "gh") return;
     if (args[0] === "auth") return TOKEN;
@@ -192,3 +195,15 @@ test("the token travels in GH_TOKEN only, never in arguments, output or state", 
   assert.ok(!f.text().includes(TOKEN));
   assert.ok(!JSON.stringify(readState()).includes(TOKEN));
 });
+
+for (const [what, notify, next] of [
+  ["sends it to a live worker", 0, /Sent to proj:w\./],
+  ["says a live worker's open question comes first", 2, /proj:w can't take a message until its open question or menu is answered/],
+  ["says how to resume when the message fails", 1, /Resume with: fleet-worker spawn/],
+]) {
+  test(`red CI: the ledger ${what}`, (t) => {
+    const f = github(t, { pr: { statusCheckRollup: RED }, workers: [{ target: "proj:w", alive: true }], notify });
+    watch(f, { worker: "proj:w" });
+    assert.match(fs.readFileSync(path.join(STATE_DIR, "orchestrators", `${path.basename(f.dir)}.md`), "utf8"), next);
+  });
+}

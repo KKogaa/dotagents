@@ -154,9 +154,10 @@ function reportUnmerged(gh, m, why) {
   if (m.mode === "auto") ghCall(gh, ["pr", "merge", String(m.pr), "-R", m.slug, "--disable-auto"], m.slug, ghOpts);
   const fix = `PR #${m.pr} (${m.slug}) was not merged: ${why}.`;
   const alive = m.worker ? listWorkers(undefined, workerOpts).find((w) => w.target === m.worker)?.alive : false;
-  const sent = alive && fleetWorker(["notify", m.worker,
-    `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`], workerOpts).status === 0;
-  const next = sent ? `Sent to ${m.worker}.` :
+  const notified = alive ? fleetWorker(["notify", m.worker,
+    `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`], workerOpts).status : null;
+  const next = notified === 0 ? `Sent to ${m.worker}.` :
+    notified === 2 ? `${m.worker} can't take a message until its open question or menu is answered: do that, then send it this.` :
     `Resume with: fleet-worker spawn developer --pr ${m.pr} --repo ${shq(m.repo)} --prompt ${shq(fix)}`;
   const key = mergeKey(m.slug, m.pr);
   updateMerge(key, { status: "failed", note: why });
