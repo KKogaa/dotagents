@@ -522,7 +522,8 @@ function stringMap(value) {
     && Object.values(value).every((item) => typeof item === "string"));
 }
 
-// The installed copy is the one workmux's hook and the timer run, so it is the one checked.
+const copyRunByHookAndTimer = () => (fs.existsSync(AIGLOBAL) ? AIGLOBAL : ROOT);
+
 function checkFinishing({ wmv, ok, warn, fail, say }) {
   let fleet;
   try {
@@ -531,7 +532,7 @@ function checkFinishing({ wmv, ok, warn, fail, say }) {
     fail(`fleet-models.json is invalid: ${e.message}`);
     return;
   }
-  const installed = fs.existsSync(AIGLOBAL) ? AIGLOBAL : ROOT;
+  const installed = copyRunByHookAndTimer();
   const report = { ok, warn, fail, skip: (m) => say("skip", m) };
   for (const { level, message } of finishChecks(readFinishFacts({ installed, workmuxVersion: wmv }), fleet.config.finish, fleet.overlay.path)) {
     report[level](message);

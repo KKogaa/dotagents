@@ -1,5 +1,3 @@
-// What `dotagents doctor` says about finishing on this machine. Reads only: the owner turns finishing on
-// in the fleet-models override file and in workmux's global config, and this never edits either.
 import fs from "node:fs";
 import path from "node:path";
 import * as workmux from "./workmux.mjs";
@@ -12,7 +10,8 @@ export const INSTALL_WORKMUX = "cargo install --git https://github.com/KKogaa/wo
 
 const result = (level, message) => ({ level, message });
 
-/** What the installed dotagents and workmux can do, and whether finishing is configured. */
+const missingPieceLevel = (mode) => (mode === "off" ? "skip" : "warn");
+
 export function readFinishFacts({ installed, workmuxVersion }) {
   return {
     installed,
@@ -25,7 +24,6 @@ export function readFinishFacts({ installed, workmuxVersion }) {
   };
 }
 
-/** finish.mode and finish.rotate. Off is a choice, not a failure. */
 function settingCheck(name, value, overlayPath, does) {
   if (!MODES.includes(value)) return result("fail", `finish.${name} "${value}" is not off, dry-run or on: fix it in ${overlayPath}`);
   if (value === "on") return result("ok", `finish.${name} is on: ${does}`);
@@ -34,8 +32,7 @@ function settingCheck(name, value, overlayPath, does) {
 }
 
 function hookCheck({ command, enabled }, mode) {
-  // with finishing off nothing is missing yet, so it is only said
-  const level = mode === "off" ? "skip" : "warn";
+  const level = missingPieceLevel(mode);
   if (!command) return result(level, `workmux on_turn_end is not set, so no turn end runs finish. Add to ${WORKMUX_CONFIG}:\n${HOOK_BLOCK}`);
   if (!command.includes(HOOK)) return result(level, `workmux on_turn_end runs another command (${command}). Set it in ${WORKMUX_CONFIG}:\n${HOOK_BLOCK}`);
   if (!enabled) return result(level, `workmux on_turn_end is turned off: set on_turn_end.enabled: true in ${WORKMUX_CONFIG}`);
@@ -43,7 +40,7 @@ function hookCheck({ command, enabled }, mode) {
 }
 
 function workmuxChecks(wm, mode) {
-  if (!wm) return [result(mode === "off" ? "skip" : "warn", `finishing needs workmux, which is not installed: ${INSTALL_WORKMUX}`)];
+  if (!wm) return [result(missingPieceLevel(mode), `finishing needs workmux, which is not installed: ${INSTALL_WORKMUX}`)];
   const older = (command) => result("warn", `workmux ${wm.version} has no \`${command}\` command, which finishing needs: ${INSTALL_WORKMUX}`);
   return [
     wm.turnEnd ? hookCheck(wm.turnEnd, mode) : older("turn-end"),
@@ -51,7 +48,6 @@ function workmuxChecks(wm, mode) {
   ];
 }
 
-/** `finish` is that block of the merged fleet config. */
 export function finishChecks(facts, finish, overlayPath) {
   return [
     facts.dotagents
