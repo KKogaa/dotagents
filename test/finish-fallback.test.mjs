@@ -57,9 +57,13 @@ test("a window that is still open, or that can't be looked up, commits nothing",
   }
 });
 
-test("a commit hook that refuses fails the step", (t) => {
-  setup(t, { respond: (name, args) => (args.includes("commit") ? { status: 1, stderr: "lint failed" } : undefined) });
-  assert.deepEqual(commit(W, facts()), { ok: false, note: "git commit failed: lint failed" });
+test("a hook that refuses a commit or a push fails the step, and its output is not repeated", (t) => {
+  setup(t, { respond: (name, args) => (name === "git" && (args.includes("commit") || args[0] === "push") ? { status: 1, stderr: `a.js:1:${TOKEN}` } : undefined) });
+  for (const [r, how] of [[commit(W, facts()), "git commit"], [push(W, facts()), "git push"]]) {
+    assert.equal(r.ok, false);
+    assert.ok(r.note.startsWith(`${how} failed: `));
+    assert.ok(!r.note.includes(TOKEN));
+  }
 });
 
 test("a push names the worker's branch, with hooks on and no force", (t) => {
@@ -84,12 +88,19 @@ for (const [what, status, note] of [["refused", 2, /refused by git-push-rule$/],
 
 test("a push to an open PR first turns its auto-merge off, and makes it a draft when it adds saved work", (t) => {
   const f = setup(t, { commits: [SAVED_WORK] });
-  assert.equal(push(W, facts({ pr: { ...OPEN, autoMerge: true } })).ok, true);
+  const r = push(W, facts({ pr: { ...OPEN, autoMerge: true } }));
+  assert.deepEqual([r.ok, r.note], [true, "turned off the auto-merge of #7; made #7 a draft; pushed to feat/12-x"]);
+  assert.equal(f.ran(/codemaxxing check .*--disable-auto/).length, 1);
   assert.deepEqual(f.writes().map((c) => c.line.split(" ").slice(0, 3).join(" ")), ["gh pr merge", "gh pr ready", "git push origin"]);
   assert.match(f.writes()[1].line, /ready 7 .*--undo/);
   const plain = setup(t);
   push(W, facts({ pr: OPEN }));
   assert.equal(plain.writes().length, 1);
+});
+
+test("a push that fails still says what was done to the PR", (t) => {
+  setup(t, { respond: (name, args) => (name === "git" && args[0] === "push" ? { status: 1 } : undefined) });
+  assert.match(push(W, facts({ pr: { ...OPEN, autoMerge: true } })).note, /^turned off the auto-merge of #7; git push failed/);
 });
 
 test("a PR that can't be held back is not pushed to", (t) => {

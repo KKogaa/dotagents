@@ -21,6 +21,7 @@ for (const [what, line] of [
   ["a password in a URL", `db://user:${"x".repeat(8)}@host/db`],
   ["a quoted password", `password = "${"x".repeat(12)}"`],
   ["an env assignment", `API_TOKEN=${"x1".repeat(12)}`],
+  ...["AWS_SECRET_ACCESS_KEY=", "secretAccessKey: ", "SECRET_KEY = ", "secret_key_base: ", "PRIVATE_KEY="].map((name) => [`${name}…`, `${name}${"x1".repeat(12)}`]),
 ]) {
   test(`an added line with ${what} looks like a secret, a removed one does not`, (t) => {
     diffOf(t, `+${line}`);

@@ -6,6 +6,8 @@ const SECRET_PATHS = [
   /\.(pem|key|p12|pfx|jks|keystore)$/i,
 ];
 
+const SECRET_NAME = /(password|passwd|secret|token|api[-_]?key|private[-_]?key)[\w-]*["']?\s*[:=]\s*/.source;
+
 const SECRET_LINES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(AKIA|ASIA)[0-9A-Z]{16}\b/,
@@ -16,8 +18,8 @@ const SECRET_LINES = [
   /\bAIza[0-9A-Za-z_-]{35}/,
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/,
   /:\/\/[^\s:/@]+:[^\s:/@]{6,}@/,
-  /(password|passwd|secret|token|api[-_]?key)["']?\s*[:=]\s*["'][^"'\s]{12,}["']/i,
-  /(password|passwd|secret|token|api[-_]?key)["']?\s*[:=]\s*(?=[^\s"']*\d)[A-Za-z0-9+/=_-]{20,}/i,
+  new RegExp(`${SECRET_NAME}["'][^"'\\s]{12,}["']`, "i"),
+  new RegExp(`${SECRET_NAME}(?=[^\\s"']*\\d)[A-Za-z0-9+/=_-]{20,}`, "i"),
 ];
 
 const configured = () => CONFIG.finish.secret_patterns.map((pattern) => new RegExp(pattern, "i"));

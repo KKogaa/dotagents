@@ -331,10 +331,14 @@ test("a commit that keeps failing is tried twice, then parked", (t) => {
   assert.equal(w.ran(/^git .*commit /).length, 2);
 });
 
-test("a branch that would push to the default one is parked", (t) => {
-  const w = worker(t, { reads: [null], record: { pushTo: "main" }, remoteHead: null, pr: null });
-  assert.equal(w.finish().step, "park");
-  assert.deepEqual(w.ran(/^git push/), []);
+test("a branch that would push to a default one is parked, also when only origin says it is the default", (t) => {
+  const respond = (name, args) => (args.includes("symbolic-ref") ? "origin/trunk\n" : undefined);
+  for (const pushTo of ["main", "trunk"]) {
+    const w = worker(t, { reads: [null], record: { pushTo, base: "develop" }, remoteHead: null, pr: null, respond });
+    const r = w.finish();
+    assert.deepEqual([r.step, r.why], ["park", `it would push to the default branch ${pushTo}`]);
+    assert.deepEqual(w.ran(/^git push/), []);
+  }
 });
 
 test("the text finish sends does not read as the worker's own report", (t) => {

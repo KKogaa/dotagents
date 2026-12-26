@@ -12,7 +12,7 @@ import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, headOf, originSlug, originalBase, quotaMenuOpen, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendFinishLog, branchesOf, handedOffTo, isAhead, mergeArmed, quotaWait, quotaWaitText, readFinish, readWorkers, saveFinish, sleep, targetOf, unfinishedHandoff, workerLock,
@@ -66,7 +66,7 @@ function remoteBranchHead(worktree, branch) {
   return out === null ? { read: false } : { read: true, oid: out.split(/\s/)[0] || null };
 }
 
-const isDefaultBranch = (branch, base) => DEFAULT_BASE_BRANCHES.has(branch) || branch === base;
+const isDefaultBranch = (w, branch, base) => DEFAULT_BASE_BRANCHES.has(branch) || branch === base || branch === originDefault(w.repo);
 
 function readWorktree(w) {
   const base = String(originalBase(w) || defaultBase(w.repo)).replace(/^origin\//, "");
@@ -75,7 +75,7 @@ function readWorktree(w) {
   try {
     const { files, untracked } = uncommittedPaths(w.path, { throwOnError: true });
     return {
-      git: { branch, base: baseRef === "origin/HEAD" ? defaultBase(w.repo) : base, baseRef, isDefault: isDefaultBranch(branch, base), head, tracked: files.filter((f) => !untracked.includes(f)), untracked, ahead },
+      git: { branch, base: baseRef === "origin/HEAD" ? defaultBase(w.repo) : base, baseRef, isDefault: isDefaultBranch(w, branch, base), head, tracked: files.filter((f) => !untracked.includes(f)), untracked, ahead },
     };
   } catch (e) {
     return { unreadable: e.message };
@@ -95,7 +95,7 @@ function readRemote(w, { branch, base, head, ahead }, pr) {
   }
   return {
     pushTo,
-    pushesToDefault: isDefaultBranch(pushTo, base),
+    pushesToDefault: isDefaultBranch(w, pushTo, base),
     ownBranch: branch === w.branch || (isItsPr && branch === pr.headRefName),
     remoteHead: oid,
     unpushed: ahead > 0 && !behind && oid !== head && !isInPr(pr, head),
