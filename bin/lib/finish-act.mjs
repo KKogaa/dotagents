@@ -114,24 +114,21 @@ const ledger = (w, text, max = 400) => appendLedger(w.repo, `finish: ${targetOf(
 
 const UNCONFIRMED = "the handoff that started it is not confirmed yet";
 
-/**
- * The source's lock is held while its handoff is confirmed. A sweep finishes a handoff that closes its old worker; nothing
- * reruns one that keeps it, so that one is confirmed here, before a later handoff could start a second replacement.
- */
+const confirmHandoffNothingReruns = (source) =>
+  saveHandoff(source, (e) => (e?.step === "starting" && !e.closes ? { ...e, step: "confirmed" } : e));
+
 function holdForHandoff(target) {
   const source = unconfirmedSource(target);
   if (!source) return null;
   const release = workerLock(source);
   if (!release) return UNCONFIRMED;
   try {
-    const entry = saveHandoff(source, (e) => (e?.step === "starting" && !e.closes ? { ...e, step: "confirmed" } : e));
-    return entry?.step === "starting" ? UNCONFIRMED : null;
+    return confirmHandoffNothingReruns(source)?.step === "starting" ? UNCONFIRMED : null;
   } finally {
     release();
   }
 }
 
-/** Once per commit, not once per sweep. */
 function logHeld(w, head) {
   if (readFinish(targetOf(w), head).held) return;
   saveFinish(targetOf(w), head, (entry) => ({ ...entry, held: true }));
