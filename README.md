@@ -307,6 +307,7 @@ fleet-worker handoff <worker> [--spawn]    # move a stopped worker to the next h
 fleet-worker finish <worker> [--dry-run]   # take a stopped codemaxxing worker's next step towards a merged PR
 fleet-route foreman-digest [--days n] [--dry-run]   # weekly: one ntfy push ($NTFY_URL) grouping what foreman merged by source, with parked counts and quota used; an empty week says nothing ran and why
 fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story, else a red default branch or code-scanning alert, within its quota slice; with nothing left, up to 3 `needs-decision` proposals a week from product-explorer; beside work in flight only a story of another epic with disjoint "Boundaries:" files; labels parked stories needs-decision; answers `idle` while GitHub is unavailable (rate limit, 5xx, network); contract JSON on stdin
+fleet-worker finish --all [--dry-run]       # the same for every codemaxxing worker; `finish.mode` in fleet-models.json: off, dry-run (default) or on
 fleet-worker cleanup [--kill]              # list (or safely remove) finished workers
 ```
 

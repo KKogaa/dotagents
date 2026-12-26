@@ -312,6 +312,9 @@ and prints the state, the step and the facts behind it. `--dry-run` only prints 
   reason in the ledger. A new commit or `--retry` lets it go on.
 - For an agent that is gone or was asked twice, it only prints `commit`, `push` or `open-pr`: do that
   yourself or hand the worker off.
+- `finish --hook` (workmux's `on_turn_end`) and `finish --all` (every 10 minutes, before the timed cleanup) do
+  this without you, as `finish.mode` in `fleet-models.json` says: `off`, `dry-run` (the default: they only log
+  the step to `~/.local/state/dotagents/finish.jsonl`) or `on`. A `finish <worker>` you type always acts.
 
 Under codemaxxing:
 
@@ -404,7 +407,7 @@ armed by `fleet-merge`; non-personal: PR created, reviewer passed, clean) or aba
   Dirty worktrees are skipped unless `--kill-dirty` is passed; then `--kill` writes the uncommitted
   changes, untracked files included, to
   `~/.local/state/dotagents/handoffs/<project>-<name>-<date>.patch` just before removing.
-- Schedule: `dotagents setup` installs a 10-minute Linux systemd user timer
+- Schedule: `dotagents setup` installs a 10-minute Linux systemd user timer that runs `finish --all`, then `cleanup --kill`
   (`dotagents-cleanup.timer`, logs to `~/.local/state/dotagents/cleanup.log`; checked
   by `dotagents doctor`). Opt out: `--no-timer`, `DOTAGENTS_NO_CLEANUP_TIMER=1`, or
   `systemctl --user disable --now dotagents-cleanup.timer`. (macOS `launchd`: follow-up.)

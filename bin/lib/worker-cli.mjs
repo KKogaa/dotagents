@@ -19,7 +19,7 @@ const commands = {
   deny: () => answerCmd("deny", pos[0] || die("deny needs a worker name"), opts),
   autonomy: () => autonomyCmd(opts),
   handoff: () => handoff(pos[0] || die("handoff needs a worker name"), opts),
-  finish: () => finishCmd(pos[0] || die("finish needs a worker name"), opts),
+  finish: () => finishCmd(pos[0], opts),
   cleanup: () => {
     cleanup(opts);
     if (opts.kill && !opts.self) syncRecentBoards();

@@ -578,19 +578,21 @@ function cleanupUnits() {
     "/usr/bin",
     "/bin",
   ])].join(":");
+  const run = `"${process.execPath}" "${fleetWorker}"`;
   const service = [
     "[Unit]",
-    "Description=Clean up finished dotagents workmux workers",
+    "Description=Finish and clean up dotagents workmux workers",
     "",
     "[Service]",
     "Type=oneshot",
     `Environment="PATH=${pathDirs}"`,
-    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && echo "=== $(date -Iseconds) ===" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetWorker}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
+    'Environment="LC_CTYPE=C.UTF-8"',
+    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && { echo "=== $(date -Iseconds) ==="; ${run} finish --all; ${run} cleanup --kill; } >> "${CLEANUP_LOG}" 2>&1'`,
     "",
   ].join("\n");
   const timer = [
     "[Unit]",
-    "Description=Run dotagents fleet-worker cleanup every 10 minutes",
+    "Description=Run dotagents fleet-worker finish and cleanup every 10 minutes",
     "",
     "[Timer]",
     "OnCalendar=*:0/10",
