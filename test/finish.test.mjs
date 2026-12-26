@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { CONFIG } from "../bin/lib/config.mjs";
 import { finishCmd } from "../bin/lib/finish.mjs";
 import { addHold } from "../bin/lib/holds.mjs";
 import { blockedReason } from "../bin/lib/panes.mjs";
@@ -489,3 +490,152 @@ for (const [what, screen, step, sent] of [
     assert.match(w.sends()[0].line, sent);
   });
 }
+
+test("a finished reviewer whose PR's owner is locked by another command stays, and it costs no try", (t) => {
+  const w = finishedReviewer(t, removable);
+  const unlock = workerLock("proj:author");
+  for (let i = 0; i <= CONFIG.finish.max_tries; i++) {
+    const r = w.finish();
+    assert.deepEqual([r.code, r.step, r.taken], [0, "finish-owner", false]);
+    assert.match(r.note, /^proj:author: none \(another fleet-worker command is on it\)/);
+  }
+  unlock();
+  assert.deepEqual(w.ran(/^(workmux remove|fleet-merge)/), []);
+  assert.equal(w.finish().taken, true);
+});
+
+test("a question finish can't answer parks the worker", (t) => {
+  const w = worker(t, { screen: "Which one should I use, A or B?", respond: (name, args) => (name === "workmux" && args[0] === "send" ? { status: 1, stderr: "no pane" } : undefined) });
+  const r = w.finish();
+  assert.deepEqual([r.code, r.step, r.taken], [0, "park", true], JSON.stringify(r));
+  assert.equal(w.entry().parked.why, r.why);
+  assert.deepEqual([w.finish().state, w.sends().length], ["parked", 1]);
+});
+
+const logged = () => (fs.existsSync(FINISH_LOG) ? fs.readFileSync(FINISH_LOG, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
+
+function automatic(t, w, mode, opts, env = {}) {
+  const saved = CONFIG.finish.mode;
+  CONFIG.finish.mode = mode;
+  Object.assign(process.env, { WORKMUX_WORKTREE: readState().workers["proj:w"].path, WORKMUX_TURN: "tmux:default:%1:1", ...env });
+  t.after(() => {
+    CONFIG.finish.mode = saved;
+    delete process.env.WORKMUX_WORKTREE;
+    delete process.env.WORKMUX_TURN;
+  });
+  return w.exit(() => finishCmd(undefined, opts));
+}
+
+test("finish.mode is dry-run unless the config says otherwise", () => assert.equal(CONFIG.finish.mode, "dry-run"));
+
+for (const [flag, trigger] of [["hook", "hook"], ["all", "sweep"]]) {
+  test(`--${flag} in dry-run only reads, and logs the step it would take`, (t) => {
+    const w = worker(t, { pr: red });
+    const before = stateFiles();
+    assert.equal(automatic(t, w, "dry-run", { [flag]: true }), 0, w.text());
+    const { [FINISH_LOG]: log, ...after } = stateFiles();
+    assert.deepEqual(after, before);
+    assert.deepEqual(logged().map((r) => [r.worker, r.trigger, r.dryRun, r.step, r.taken]), [["proj:w", trigger, true, "rework", false]]);
+    assert.deepEqual(w.calls.map((c) => c.line).filter((line) => !READS.some((re) => re.test(line))), []);
+    assert.match(w.text(), /^finish proj:w: PR needs work: rework \(dry run, not taken\)/);
+  });
+
+  test(`--${flag} takes the step when finish.mode is on, and --dry-run still doesn't`, (t) => {
+    const w = worker(t, { pr: red });
+    automatic(t, w, "on", { [flag]: true, "dry-run": true });
+    assert.equal(w.sends().length, 0);
+    assert.equal(automatic(t, w, "on", { [flag]: true }), 0, w.text());
+    assert.equal(w.sends().length, 1);
+    assert.equal(logged().at(-1).taken, true);
+  });
+
+  test(`--${flag} does nothing when finish.mode is off or not a mode`, (t) => {
+    const w = worker(t, { pr: red });
+    assert.equal(automatic(t, w, "off", { [flag]: true }), 0);
+    assert.equal(automatic(t, w, "On", { [flag]: true }), 1);
+    assert.match(w.text(), /finish\.mode "On" is not off, dry-run or on/);
+    assert.deepEqual([w.calls, logged()], [[], []]);
+  });
+}
+
+test("a typed finish acts whatever finish.mode says", (t) => {
+  const w = worker(t, { pr: red });
+  CONFIG.finish.mode = "off";
+  t.after(() => { CONFIG.finish.mode = "dry-run"; });
+  assert.equal(w.finish().taken, true);
+});
+
+test("--hook finds the worker from a folder inside its worktree and logs workmux's turn", (t) => {
+  const w = worker(t);
+  const inside = path.join(readState().workers["proj:w"].path, "src");
+  automatic(t, w, "dry-run", { hook: true }, { WORKMUX_WORKTREE: inside });
+  assert.deepEqual(logged().map((r) => [r.worker, r.turn]), [["proj:w", "tmux:default:%1:1"]]);
+});
+
+test("--hook ignores a folder no current worker has, and fails outside workmux", (t) => {
+  const w = worker(t);
+  const { path: worktree } = readState().workers["proj:w"];
+  for (const folder of [`${worktree}-2`, "/elsewhere"]) {
+    assert.equal(automatic(t, w, "on", { hook: true }, { WORKMUX_WORKTREE: folder }), 0);
+  }
+  assert.deepEqual([w.calls, logged()], [[], []]);
+  assert.equal(automatic(t, w, "on", { hook: true }, { WORKMUX_WORKTREE: "" }), 1);
+});
+
+test("--hook exits 0 when another command has the worker", (t) => {
+  const w = worker(t);
+  const unlock = workerLock("proj:w");
+  assert.equal(automatic(t, w, "on", { hook: true }), 0);
+  unlock();
+  assert.deepEqual(logged().map((r) => r.state), ["busy"]);
+});
+
+test("--all with an unreadable workmux status does nothing, and says so in the log", (t) => {
+  const w = worker(t, { reads: ["fails"] });
+  assert.equal(automatic(t, w, "on", { all: true }), 0);
+  assert.deepEqual(w.calls.map((c) => c.line), ["workmux status --json --all"]);
+  assert.deepEqual(logged().map((r) => [r.worker, r.state, r.step]), [[null, "unreadable", "none"]]);
+});
+
+test("--all arms the passed PR of a worker whose agent is gone", (t) => {
+  const w = worker(t, { reads: [null], respond: removable });
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(w.ran(/^fleet-merge 7 --head/).length, 1);
+});
+
+test("--all skips a worker whose worktree is gone", (t) => {
+  const w = worker(t, { record: { path: "/gone/w" } });
+  assert.equal(automatic(t, w, "on", { all: true }), 0);
+  assert.deepEqual(logged(), []);
+});
+
+test("--all skips attended, pruned and handed-off workers", (t) => {
+  const attended = worker(t, { codemaxxing: OFF });
+  automatic(t, attended, "on", { all: true });
+  assert.deepEqual(logged(), []);
+  const w = worker(t, { record: { pruned: { at: "2026-01-01T00:00:00Z" } }, others: { "proj:old": { name: "old", project: "proj" } } });
+  writeState({ ...readState(), handoffs: { "proj:old": { to: "proj:w", step: "closed" } } });
+  automatic(t, w, "on", { all: true });
+  assert.deepEqual(logged(), []);
+});
+
+test("--all goes on after a worker that fails, and exits 1", (t) => {
+  const bad = { name: "bad", project: "proj", path: "/", role: "implement", branch: "other", harness: "claude-code" };
+  const w = worker(t, { pr: red, others: { "proj:bad": bad }, respond: (name, args) => {
+    if (name === "workmux" && args[0] === "capture" && args.includes("proj:bad")) throw new Error("no such pane");
+  }, live: [{ worktree: "bad", project: "proj", ...DONE }] });
+  const { "proj:w": good, ...rest } = readState().workers;
+  writeState({ ...readState(), workers: { ...rest, "proj:w": good } });
+  assert.equal(automatic(t, w, "on", { all: true }), 1);
+  assert.deepEqual(logged().map((r) => [r.worker, r.state, r.taken]), [["proj:bad", "error", false], ["proj:w", "PR needs work", true]]);
+  assert.match(logged()[0].why, /no such pane/);
+});
+
+test("finish takes one of a worker, --hook and --all, and --retry only with a worker", (t) => {
+  const w = worker(t);
+  assert.equal(w.exit(() => finishCmd(undefined, {})), 1);
+  assert.equal(w.exit(() => finishCmd("w", { all: true })), 1);
+  assert.equal(w.exit(() => finishCmd(undefined, { hook: true, all: true })), 1);
+  assert.equal(automatic(t, w, "on", { all: true, retry: true }), 1);
+  assert.deepEqual(w.calls, []);
+});

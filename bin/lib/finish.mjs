@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import path from "node:path";
+import { die } from "./cli.mjs";
 import { CONFIG } from "./config.mjs";
 import { takeStep } from "./finish-act.mjs";
 import { nextStep, outOfScope, turnIsOver, withLimits } from "./finish-step.mjs";
@@ -178,7 +180,7 @@ export function readFacts(w, { tries = {}, parked = null } = {}) {
   return { ...facts, personal: isPersonalSlug(slug), ...(isReviewer(w) ? readReviewerFacts(w, slug) : readWorkFacts(w, slug)) };
 }
 
-function runFinish(w, { dryRun, retry, unlock }) {
+function runFinish(w, { dryRun, retry, trigger, unlock }) {
   const target = targetOf(w);
   const head = headOf(w);
   if (retry && !dryRun) saveFinish(target, head, () => null);
@@ -186,16 +188,16 @@ function runFinish(w, { dryRun, retry, unlock }) {
   const facts = readFacts(w, saved);
   const next = withLimits(nextStep(facts, LIMITS), facts.turnId, saved, LIMITS);
   if (dryRun) return { ...next, taken: false, facts };
-  return { ...takeStep(w, next, facts, { head, unlock, finishOther: finishWorker }), facts };
+  return { ...takeStep(w, next, facts, { head, unlock, finishOther: (other) => finishWorker(other, { trigger }) }), facts };
 }
 
 const BUSY = { state: "busy", step: "none", why: "another fleet-worker command is on it", taken: false };
 
-export function finishWorker(w, { dryRun = false, retry = false } = {}) {
+export function finishWorker(w, { dryRun = false, retry = false, trigger = "typed", turn } = {}) {
   const worker = targetOf(w);
   const unlock = dryRun ? null : workerLock(worker);
   try {
-    const result = { worker, dryRun, ...(dryRun || unlock ? runFinish(w, { dryRun, retry, unlock }) : BUSY) };
+    const result = { worker, trigger, turn, dryRun, ...(dryRun || unlock ? runFinish(w, { dryRun, retry, trigger, unlock }) : BUSY) };
     appendFinishLog(result);
     return result;
   } finally {
@@ -205,16 +207,75 @@ export function finishWorker(w, { dryRun = false, retry = false } = {}) {
 
 const shown = (value) => (typeof value === "string" ? value : JSON.stringify(value));
 
+const MODES = ["off", "dry-run", "on"];
+
+function automaticMode() {
+  const { mode } = CONFIG.finish;
+  return MODES.includes(mode) ? mode : die(`finish.mode "${mode}" is not off, dry-run or on: nothing done`);
+}
+
+function finishUnasked(w, how) {
+  try {
+    return finishWorker(w, how);
+  } catch (e) {
+    const result = { worker: targetOf(w), ...how, state: "error", step: "none", why: e.message, taken: false, failed: true };
+    appendFinishLog(result);
+    return result;
+  }
+}
+
+const realPath = (p) => (fs.existsSync(p) ? fs.realpathSync(p) : p);
+
+/** workmux's on_turn_end names the agent only by its pane and its folder. */
+function hookedWorkers(folder) {
+  const dir = realPath(folder);
+  return Object.values(readWorkers()).filter((w) => isCurrent(w) && w.path && `${dir}${path.sep}`.startsWith(`${realPath(w.path)}${path.sep}`));
+}
+
+function finishHooked(dryRun) {
+  const { WORKMUX_WORKTREE: folder, WORKMUX_TURN: turn } = process.env;
+  if (!folder) die("finish --hook is for workmux's on_turn_end, which sets WORKMUX_WORKTREE");
+  return hookedWorkers(folder).map((w) => finishUnasked(w, { dryRun, trigger: "hook", turn }));
+}
+
+function sweep(dryRun) {
+  const trigger = "sweep";
+  if (!workmux.status()) {
+    const result = { worker: null, trigger, dryRun, state: "unreadable", step: "none", why: "workmux could not say what its agents are doing, so every worker would look gone", taken: false };
+    appendFinishLog(result);
+    return [result];
+  }
+  return Object.keys(readWorkers()).flatMap((target) => {
+    const w = readWorkers()[target];
+    return w && isCurrent(w) && fs.existsSync(w.path ?? "") && workerAutonomy(w) === "codemaxxing" ? [finishUnasked(w, { dryRun, trigger })] : [];
+  });
+}
+
+function finishAutomatic(opts) {
+  if (opts.retry) die("--retry needs a worker name");
+  const mode = automaticMode();
+  const dryRun = mode === "dry-run" || Boolean(opts["dry-run"]);
+  const results = mode === "off" ? [] : (opts.hook ? finishHooked : sweep)(dryRun);
+  if (opts.json) console.log(JSON.stringify(results, null, 2));
+  else results.forEach((result) => console.log(asLine(result)));
+  if (results.some((result) => result.failed)) process.exit(1);
+}
+
 export function finishCmd(sel, opts) {
+  if ([sel, opts.hook, opts.all].filter(Boolean).length !== 1) die("finish needs one of: a worker name, --hook, --all");
+  if (!sel) return finishAutomatic(opts);
   const result = finishWorker(resolveWorker(sel), { dryRun: Boolean(opts["dry-run"]), retry: Boolean(opts.retry) });
   console.log(opts.json ? JSON.stringify(result, null, 2) : asText(result));
   if (result.failed) process.exit(1);
 }
 
+const outcomeOf = ({ dryRun, taken }) => (dryRun ? "dry run, not taken" : taken ? "taken" : "not taken");
+
+const asLine = (result) => `finish ${result.worker ?? "--all"}: ${result.state}: ${result.step} (${outcomeOf(result)}): ${result.note ?? result.why}`;
+
 function asText({ worker, dryRun, state, step, why, taken, note, facts = {} }) {
-  const outcome = dryRun ? "dry run, not taken" : taken ? "taken" : "not taken";
   return [
-    worker, `state: ${state}`, `step: ${step} (${outcome})`, `why: ${why}`, ...(note ? [`note: ${note}`] : []), "facts:",
+    worker, `state: ${state}`, `step: ${step} (${outcomeOf({ dryRun, taken })})`, `why: ${why}`, ...(note ? [`note: ${note}`] : []), "facts:",
     ...Object.entries(facts).filter(([, value]) => value !== undefined).map(([name, value]) => `  ${name}: ${shown(value)}`),
   ].join("\n");
 }

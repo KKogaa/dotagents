@@ -90,7 +90,7 @@ function run(cmd, args, cwd = ROOT) {
   if (r.status !== 0) die(`${cmd} ${args.join(" ")} failed (exit ${r.status})`);
 }
 
-function token() {
+function readToken() {
   if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
   if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
   try {
@@ -100,11 +100,12 @@ function token() {
   }
 }
 
-const TOKEN = token();
+let savedToken;
+const token = () => (savedToken ??= readToken());
 
 async function gh(apiPath, accept = "application/vnd.github+json") {
   const headers = { Accept: accept, "User-Agent": "dotagents", "X-GitHub-Api-Version": "2022-11-28" };
-  if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
+  if (token()) headers.Authorization = `Bearer ${token()}`;
   const res = await fetch(`https://api.github.com/${apiPath}`, { headers });
   if (!res.ok) die(`GitHub ${apiPath}: ${res.status} ${res.statusText}`);
   return accept.includes("raw") ? res.text() : res.json();
@@ -578,19 +579,21 @@ function cleanupUnits() {
     "/usr/bin",
     "/bin",
   ])].join(":");
+  const run = `"${process.execPath}" "${fleetWorker}"`;
   const service = [
     "[Unit]",
-    "Description=Clean up finished dotagents workmux workers",
+    "Description=Finish and clean up dotagents workmux workers",
     "",
     "[Service]",
     "Type=oneshot",
     `Environment="PATH=${pathDirs}"`,
-    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && echo "=== $(date -Iseconds) ===" >> "${CLEANUP_LOG}" && "${process.execPath}" "${fleetWorker}" cleanup --kill >> "${CLEANUP_LOG}" 2>&1'`,
+    'Environment="LC_CTYPE=C.UTF-8"',
+    `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && { echo "=== $(date -Iseconds) ==="; ${run} finish --all; ${run} cleanup --kill; } >> "${CLEANUP_LOG}" 2>&1'`,
     "",
   ].join("\n");
   const timer = [
     "[Unit]",
-    "Description=Run dotagents fleet-worker cleanup every 10 minutes",
+    "Description=Run dotagents fleet-worker finish and cleanup every 10 minutes",
     "",
     "[Timer]",
     "OnCalendar=*:0/10",
