@@ -707,6 +707,25 @@ function skipReason(c, status, skip, refuse) {
   return refuse?.(c.harness) ?? null;
 }
 
+/** When a skipped candidate can be tried again: Infinity when nothing says so, 0 when only its worker cap is in the way. */
+function freeAtMs(c, status, marks, refuse) {
+  const s = status[c.harness];
+  if (!s?.installed || !s.authorized || refuse?.(c.harness)) return Infinity;
+  const rows = [...s.quota, ...(s.pools?.[poolOf(c.harness, c.model)]?.quota ?? [])];
+  const resets = [
+    ...markKeys(c.harness, c.model).map((key) => marks[key]).filter((mark) => markActive(mark)).map((mark) => mark.until),
+    ...rows.filter((q) => typeof q.used_pct === "number" && q.used_pct >= q.effective_cap_pct).map((q) => q.resets_at),
+  ].map((time) => Date.parse(time) || Infinity);
+  if (resets.length) return Math.max(...resets);
+  return s.max_concurrent !== null && s.live_workers >= s.max_concurrent ? 0 : Infinity;
+}
+
+export function soonestReset(candidates, status, refuse) {
+  const marks = readState().marks ?? {};
+  const soonest = Math.min(...candidates.map((c) => freeAtMs(c, status, marks, refuse)));
+  return soonest > 0 && Number.isFinite(soonest) ? new Date(soonest).toISOString() : null;
+}
+
 function resetTimeMs(q) {
   if (!q?.resets_at) return null;
   const ms = Date.parse(q.resets_at);
@@ -820,7 +839,7 @@ export function choose(target, skip, source, { withUsage = true, refuse } = {}) 
   const { pick: c, balanced } = allowed.length ? balance(allowed, status) : {};
   const ahead = c ? checked.slice(0, def.candidates.indexOf(c)) : checked;
   const tried = ahead.filter((x) => x.skipped).map((x) => ({ ...x.c, skipped: x.skipped }));
-  if (!c) return { role, choice: null, tried, status };
+  if (!c) return { role, choice: null, tried, status, resetsAt: soonestReset(def.candidates, status, refuse) };
   const pool = poolOf(c.harness, c.model);
   const s = status[c.harness];
   const pickInfo = candidateQuota(c, status);

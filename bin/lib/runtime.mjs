@@ -18,7 +18,7 @@ import { isPassed, reviewOnHead, reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
-  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed, readFinish, saveFinish,
+  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed, readFinish, saveFinish, isAhead, quotaWait, quotaWaitText,
 } from "./state.mjs";
 import { addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
 import {
@@ -48,9 +48,16 @@ export function listCmd(sel) {
     const target = { slug: originSlug(w.repo), pr: w.pr, branches: branchesOf(w) };
     return holds.filter((h) => holdMatches(h, target));
   };
+  const { finishes } = readState();
+  const waitOf = (w) => {
+    const { wait: saved, parked } = finishes?.[targetOf(w)] ?? {};
+    const wait = alive(w) && !parked && quotaWait(saved, agentAt(agentFor(w, agents)));
+    return wait && (!wait.until || isAhead(wait.until)) ? quotaWaitText(wait) : null;
+  };
   const rows = workers.map((w) => {
     const held = holdsOf(w);
-    return { ...w, target: targetOf(w), alive: alive(w), ...(held.length ? { holds: held } : {}) };
+    const waiting = waitOf(w);
+    return { ...w, target: targetOf(w), alive: alive(w), ...(waiting ? { waiting } : {}), ...(held.length ? { holds: held } : {}) };
   });
   console.log(JSON.stringify(rows, null, 2));
   // on stderr so the JSON array stays parseable; a hold can outlive its worker
@@ -463,12 +470,19 @@ export function pushBranch(w) {
 const baseIsContinuedBranch = (w) => Boolean(w.pushTo && !w.continues);
 export const originalBase = (w) => (baseIsContinuedBranch(w) ? null : w.base ?? null);
 
+/** Outside tmux (the timed sweep) workmux can only guess the session: a replacement opens where the worker it continues is. */
+function sessionArgs(source, savedSession) {
+  if (!source || process.env.TMUX_PANE || !workmux.addSupports("--parent-session")) return [];
+  const session = workmux.sessionOf(agentFor(source, workmux.status())?.pane_id) ?? savedSession;
+  return session ? ["--parent-session", session] : [];
+}
+
 /**
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
  */
 export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, why,
-  source = from ? readWorkers()[from] : null, reservation, autonomy, hold, givenParent = null }) {
+  source = from ? readWorkers()[from] : null, reservation, autonomy, hold, session, givenParent = null }) {
   const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
   const localBranch = branch || (pr ? `pr-${pr}` : null);
@@ -502,6 +516,7 @@ export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
     ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice, source, why)] : []),
     ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice, runId, parentRunId) : []),
+    ...sessionArgs(source, session),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   let trustDir;
   let trusted;
@@ -558,11 +573,18 @@ export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt,
   return worker;
 }
 
+export class NothingAvailable extends FleetError {
+  constructor(message, details) {
+    super(message, 3);
+    Object.assign(this, details);
+  }
+}
+
 export function chooseOrThrow(target, skip, refuse) {
-  const { role, choice, tried } = choose(target, skip, SOURCE, { refuse });
+  const { role, choice, tried, status, resetsAt } = choose(target, skip, SOURCE, { refuse });
   if (choice) return { role, choice };
   const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
-  throw new FleetError(`no harness available for ${role}\n${why}`, 3);
+  throw new NothingAvailable(`no harness available for ${role}\n${why}`, { status, resetsAt });
 }
 
 function spawnRefusal(branch, opts) {

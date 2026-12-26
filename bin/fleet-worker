@@ -105,11 +105,15 @@
 //       it off to hard, run fleet-merge, or remove it. --dry-run only prints the step. When the agent
 //       is gone or was asked finish.max_tries times, committing, pushing and opening the PR are
 //       only printed too: taking those is not built yet.
-//       The step is "none" while its turn, a subagent or a background task runs, at a usage
-//       limit, when another fleet-worker command is on the worker, or when codemaxxing is off now,
-//       whatever its prompt or record says: that is read from the switch of the orchestrator that
-//       spawned it, the project and the global setting. Reads a stopped worker twice,
-//       finish.settle_seconds apart, and its status once more right before the step.
+//       A worker at a usage limit is handed off with the code of `handoff --spawn`; a handoff that
+//       was cut short is finished. With no harness free it waits: the ledger names each candidate
+//       and the soonest reset once, and the first run after that reset starts a new worker. After
+//       handoff.max_rotations handoffs in a row it is parked.
+//       The step is "none" while its turn, a subagent or a background task runs, when another
+//       fleet-worker command is on the worker, or when codemaxxing is off now, whatever its
+//       prompt or record says: that is read from the switch of the orchestrator that spawned it,
+//       the project and the global setting. Reads a stopped worker twice, finish.settle_seconds
+//       apart, and its status once more right before the step.
 //       One step is taken once per turn, finish.max_tries times per commit, and a worker gets
 //       finish.max_actions steps in all; after that, or when only a person can go on, it is
 //       parked: a new commit or --retry (which clears the counts) lets it go on. Every run adds a
@@ -120,7 +124,9 @@
 //       --all goes through every codemaxxing worker, one after another, and does nothing when workmux
 //       can't say what its agents are doing; the cleanup timer runs it before cleanup. finish.mode in
 //       fleet-models.json governs these two and nothing else: off does nothing, dry-run (the default)
-//       only logs the step each worker would get, on takes it. Their lines in finish.jsonl have
+//       only logs the step each worker would get, on takes it. finish.rotate (off, dry-run by
+//       default, or on) does the same for the steps at a usage limit: a real rotation needs both
+//       to be on. Their lines in finish.jsonl have
 //       trigger "hook" (with workmux's turn) or "sweep".
 //   fleet-worker cleanup [--repo dir] [--kill] [--kill-dirty] [--idle 24h] [--json]
 //   fleet-worker cleanup --self [--json]
@@ -149,7 +155,8 @@
 //       `workmux send` with no wait; exit 1 when nothing was sent.
 //   fleet-worker list [<worker>] [--json]
 //       The recorded workers (or the one named, live ones included) as JSON, with target, alive and
-//       holds; without a name every hold is also printed on stderr.
+//       holds, and waiting ("waiting for quota until 05:50Z") when finish found no free harness;
+//       without a name every hold is also printed on stderr.
 //
 // <worker> is the workmux worktree name, or <project>:<name> when names repeat across repos.
 import "./lib/worker-cli.mjs";

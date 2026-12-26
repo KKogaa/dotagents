@@ -469,7 +469,7 @@ test("agy's open quota menu is a usage limit even while the status says working"
   const screen = ["● Working on demo-task", rule, "Quota limit reached", "Resets tomorrow at 12:50 AM.", "", "> Upgrade to Acme Pro", "  Not now", "",
     "Keyboard: ↑/↓ Navigate · Enter Select · Esc Cancel", rule, "? for shortcuts            auto · Some Model · high"].join("\n");
   const r = worker(t, { record: { harness: "agy" }, screen, reads: [{ ...DONE, status: "working" }] }).dryRun();
-  assert.deepEqual([r.facts.turn, r.step], ["limit", "none"]);
+  assert.deepEqual([r.facts.turn, r.step], ["limit", "rotate"]);
 });
 
 test("a worker that has not reported a turn yet is not finished", (t) => {
