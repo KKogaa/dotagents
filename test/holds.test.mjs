@@ -76,6 +76,14 @@ test("a human hold needs release --human, and can't be weakened by another hold"
   assert.deepEqual(listHolds(), []);
 });
 
+test("list shows a hold on the branch a replacement pushes to", (t) => {
+  const f = github(t);
+  held(f.dir, { pr: null, branch: "feat/x" });
+  writeState({ ...readState(), workers: { "proj:w": { name: "w", project: "proj", repo: f.dir, branch: "feat/x-handoff-1", pushTo: "feat/x" } } });
+  f.exit(() => listCmd());
+  assert.equal(JSON.parse(f.output.find((o) => o.startsWith("[")))[0].holds?.length, 1, f.text());
+});
+
 test("approve --human still takes a dialog id", () => {
   assert.equal(parseArgs(["approve", "w", "--human", "abc"]).opts.human, "abc");
 });

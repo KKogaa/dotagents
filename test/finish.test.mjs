@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { finishCmd } from "../bin/lib/finish.mjs";
+import { addHold } from "../bin/lib/holds.mjs";
 import { blockedReason } from "../bin/lib/panes.mjs";
-import { writeState } from "../bin/lib/state.mjs";
+import { readState, writeState } from "../bin/lib/state.mjs";
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -175,6 +176,15 @@ test("a handoff worker's PR is the one on the branch it pushes to", (t) => {
   assert.equal(unpushed.facts.git.pushTo, "feat");
 });
 
+test("a hold on the first worker's branch stops the merge of its replacement's PR", (t) => {
+  const record = { branch: "feat-handoff-1", base: "feat", pushTo: "feat" };
+  const w = worker(t, { record, local: "feat-handoff-1", pr: { ...PR, headRefName: "feat-handoff-1" }, prBranch: "feat-handoff-1" });
+  addHold({ slug: SLUG, repo: "/repo", pr: null, branch: "feat", reason: "live job", until: "human" });
+  const held = w.dryRun();
+  assert.notEqual(held.step, "merge");
+  assert.match(JSON.stringify(held.facts.holds), /live job/);
+});
+
 test("a PR merged with later commits on top still holds the worker's commit", (t) => {
   const pr = { ...PR, state: "MERGED", headRefOid: OTHER, commits: [{ oid: HEAD }, { oid: OTHER }] };
   assert.equal(worker(t, { pr, remoteHead: null }).dryRun().state, "merged");
@@ -194,9 +204,37 @@ test("a reviewer points at the worker that owns its PR, or is cleaned up when no
   assert.equal(worker(t, { record: REVIEWER, others: { "proj:author": elsewhere } }).dryRun().step, "cleanup");
 });
 
+test("a reviewer finds the replacement that opened the PR from its own branch", (t) => {
+  const replacement = { ...author, branch: "feat-handoff-1", pushTo: "feat" };
+  const pr = { ...PR, headRefName: "feat-handoff-1" };
+  assert.match(worker(t, { record: REVIEWER, pr, others: { "proj:author": replacement } }).dryRun().why, /finish for proj:author/);
+});
+
+test("a reviewer is not sent to a worker that was handed off", (t) => {
+  const others = { "proj:next": { ...author, name: "next", branch: "feat-handoff-1", pushTo: "feat" }, "proj:author": author };
+  const w = worker(t, { record: REVIEWER, others });
+  writeState({ ...readState(), handoffs: { "proj:author": { to: "proj:next", step: "confirmed" } } });
+  assert.match(w.dryRun().why, /finish for proj:next/);
+});
+
+test("a replacement is compared with the base of the worker it continues", (t) => {
+  const record = { branch: "feat-handoff-1", pushTo: "feat", continues: "proj:old", base: "origin/release" };
+  const w = worker(t, { record, local: "feat-handoff-1" });
+  w.dryRun();
+  assert.match(w.ran(/rev-list --count/)[0].line, /release/);
+});
+
 test("a live reviewer worker on the PR is waited for", (t) => {
   const step = (status) => worker(t, { pr: { ...PR, reviews: [] }, others: { "proj:r": { ...REVIEWER, name: "r", project: "proj" } },
     live: [{ worktree: "r", project: "proj", status }] }).dryRun().step;
   assert.equal(step("working"), "none");
   assert.equal(step("done"), "ask");
+});
+
+test("a worker already handed off gets no next step", (t) => {
+  const w = worker(t);
+  writeState({ ...readState(), handoffs: { "proj:w": { to: "proj:w-handoff-1", step: "closed" } } });
+  const r = w.dryRun();
+  assert.equal(r.step, "none");
+  assert.match(JSON.stringify(r), /handed off to proj:w-handoff-1/);
 });

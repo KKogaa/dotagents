@@ -3,6 +3,7 @@ import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readRows } from "../bin/lib/finding-kinds.mjs";
+import { addHold } from "../bin/lib/holds.mjs";
 import { merge, mergeWatch } from "../bin/lib/merge.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
@@ -16,13 +17,13 @@ const RUNNING = [{ name: "test", status: "IN_PROGRESS" }];
 const view = (over) => ({ number: 5, state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat", baseRefName: "main",
   mergeable: "MERGEABLE", autoMergeRequest: null, statusCheckRollup: GREEN, ...over });
 
-function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true, ref = HEAD } = {}) {
+function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true, ref = HEAD, workers = [] } = {}) {
   const dir = folder(t);
   const f = fake(t, (name, args) => {
     if (name === "git" && args.includes("--show-toplevel")) return dir;
     if (name === "git" && args.includes("--git-common-dir")) return `${dir}/.git`;
     if (name === "git" && args.includes("get-url")) return `https://github.com/${slug}.git`;
-    if (name === "worker-cli") return args[0] === "list" ? "[]" : JSON.stringify({ autonomy: "attended" });
+    if (name === "worker-cli") return args[0] === "list" ? JSON.stringify(workers.map((w) => ({ repo: dir, ...w }))) : JSON.stringify({ autonomy: "attended" });
     if (name !== "gh") return;
     if (args[0] === "auth") return TOKEN;
     if (args[1] === "view") return JSON.stringify(view(typeof pr === "function" ? pr() : pr));
@@ -70,6 +71,23 @@ for (const [what, head, code] of [["the PR's head", HEAD, 0], ["another commit",
     assert.equal(readState().merges?.[KEY]?.head, code ? undefined : HEAD);
   });
 }
+
+test("the worker told about a PR is the replacement that pushes to its branch, not the one it continues", (t) => {
+  const old = { name: "old", project: "proj", branch: "feat", path: "/gone/old" };
+  const f = github(t, { workers: [old, { ...old, name: "new", branch: "feat-handoff-1", pushTo: "feat", path: "/gone/new" }] });
+  writeState({ workers: { "proj:new": {} }, handoffs: { "proj:old": { to: "proj:new", step: "confirmed" } } });
+  assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());
+  assert.equal(readState().merges[KEY].worker, "proj:new");
+});
+
+test("a hold on the first worker's branch also holds a PR from its replacement's own branch", (t) => {
+  const f = github(t, { pr: { headRefName: "feat-handoff-1" },
+    workers: [{ name: "new", project: "proj", branch: "feat-handoff-1", pushTo: "feat", path: "/gone/new" }] });
+  addHold({ slug: SLUG, repo: f.dir, pr: null, branch: "feat", reason: "live job", until: "human" });
+  assert.equal(f.exit(() => merge("5", { repo: f.dir })), 1);
+  assert.match(f.text(), /held, not merged.*live job/);
+  assert.equal(f.ran(/run-shell/).length, 0);
+});
 
 test("auto-merge is pinned to the reviewed head and needs required checks", (t) => {
   const f = github(t, { repo: { allow_auto_merge: true }, required: ["test"] });

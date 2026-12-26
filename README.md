@@ -303,7 +303,7 @@ fleet-route pick developer --agent-cmd     # agy --dangerously-skip-permissions 
 fleet-route usage                          # quota left (toktop) and tokens per model, last 5h / 7d
 fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 hours
 fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors
-fleet-worker handoff <worker> [--spawn]    # move a stopped worker to the next harness or pool
+fleet-worker handoff <worker> [--spawn]    # move a stopped worker to the next harness or pool, then close it (--keep-old: don't)
 fleet-route foreman-digest [--days n] [--dry-run]   # weekly: one ntfy push ($NTFY_URL) grouping what foreman merged by source, with parked counts and quota used; an empty week says nothing ran and why
 fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story, else a red default branch or code-scanning alert, within its quota slice; with nothing left, up to 3 `needs-decision` proposals a week from product-explorer; beside work in flight only a story of another epic with disjoint "Boundaries:" files; labels parked stories needs-decision; answers `idle` while GitHub is unavailable (rate limit, 5xx, network); contract JSON on stdin
 fleet-worker cleanup [--kill]              # list (or safely remove) finished workers

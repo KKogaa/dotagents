@@ -2,7 +2,8 @@
 import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerCmd, handoff, waitFor } from "../bin/lib/runtime.mjs";
+import { handoff } from "../bin/lib/rotate.mjs";
+import { answerCmd, waitFor } from "../bin/lib/runtime.mjs";
 import { claudeDialog } from "../bin/lib/claude-dialog.mjs";
 import { writeState } from "../bin/lib/state.mjs";
 

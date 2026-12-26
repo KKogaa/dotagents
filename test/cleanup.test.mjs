@@ -9,7 +9,7 @@ import { readState, writeState } from "../bin/lib/state.mjs";
 const HEAD = "a".repeat(40);
 
 function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr = null, ghFails = false, onRemote = false,
-  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj" } = {}) {
+  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj", record = {}, local = "feat", board } = {}) {
   const repo = folder(t, "repo-");
   const worktree = folder(t);
   const f = fake(t, (name, args) => {
@@ -20,6 +20,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
     }
     if (name === "workmux" && args[0] === "capture") return screen;
     if (name === "sh") return "state";
+    if (name === "board" && args[0] === "status") return JSON.stringify(board ?? {});
     if (name === "workmux" && args[0] === "list") {
       return "[]";
     }
@@ -27,7 +28,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
       if (line.includes("get-url")) return `https://github.com/${slug}.git`;
       if (line.includes("--show-toplevel")) return args.includes(process.cwd()) ? worktree : repo;
       if (line.includes("read-tree")) return patchFails ? { status: 128 } : "";
-      if (line.includes("--abbrev-ref")) return "feat";
+      if (line.includes("--abbrev-ref")) return local;
       if (line.endsWith("rev-parse HEAD")) return HEAD;
       if (line.includes(" status --porcelain")) return gitStatusFails ? { status: 128 } : status;
       if (line.includes("rev-list --count")) return String(ahead);
@@ -45,7 +46,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
     }
   });
   writeState({ workers: { "proj:w": { name: "w", project: "proj", repo, path: worktree, branch: "feat", base: "origin/main",
-    harness: "claude-code", role: "implement" } } });
+    harness: "claude-code", role: "implement", ...record } } });
   const run = () => {
     f.exit(() => cleanup({ kill: true, idle: "0s", json: true }));
     return JSON.parse(f.output.find((o) => o.startsWith("{")));
@@ -189,5 +190,40 @@ for (const [what, rows, options] of [
     const w = offScreen(t, rows, options);
     assert.deepEqual(sweep(w).killed, [], w.text());
     assert.deepEqual(w.removals(), []);
+  });
+}
+
+test("a replacement's open PR on the branch it pushes to is its own", (t) => {
+  const pr = { ...merged, state: "OPEN" };
+  const own = finishedWorker(t, { ahead: 1, onRemote: true, pr, local: "feat-handoff-1", record: { branch: "feat-handoff-1", pushTo: "feat" } });
+  assert.deepEqual(own.run().killed, [], own.text());
+  assert.deepEqual(own.removals(), []);
+  assert.ok(own.ran(/^gh pr list .*--head feat /).length);
+});
+
+for (const [what, others, released] of [["is still recorded", { "proj:old": { name: "old", project: "proj", branch: "feat/12-x" } }, false], ["is gone", {}, true]]) {
+  test(`a dead replacement ${released ? "releases" : "does not release"} the story when the worker it continues ${what}`, (t) => {
+    const w = finishedWorker(t, { agents: false, local: "feat/12-x-handoff-1", record: { branch: "feat/12-x-handoff-1", continues: "proj:old" },
+      board: { columns: { "In Progress": [{ number: 12 }] } } });
+    const state = readState();
+    writeState({ ...state, workers: { ...state.workers, ...others } });
+    w.run();
+    assert.equal(w.removals().length, 1, w.text());
+    assert.equal(w.ran(/^board release 12/).length, released ? 1 : 0);
+  });
+}
+
+test("a replacement's open PR from its own branch is its own too", (t) => {
+  const pr = { ...merged, state: "OPEN", headRefName: "feat-handoff-1" };
+  const own = finishedWorker(t, { ahead: 1, onRemote: true, pr, local: "feat-handoff-1", record: { branch: "feat-handoff-1", pushTo: "feat" } });
+  assert.deepEqual(own.run().killed, [], own.text());
+});
+
+for (const [what, hours, kept] of [["just started", 1, true], ["was left unfinished for days", 72, false]]) {
+  test(`a merged worker whose handoff ${what} is ${kept ? "left alone" : "cleaned up"}`, (t) => {
+    const w = finishedWorker(t, { pr: merged });
+    writeState({ ...readState(), handoffs: { "proj:w": { to: "proj:w-handoff-1", step: "starting", at: new Date(w.now() - hours * 3600e3).toISOString() } } });
+    w.run();
+    assert.equal(w.removals().length, kept ? 0 : 1, w.text());
   });
 }

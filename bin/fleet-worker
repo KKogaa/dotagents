@@ -2,7 +2,7 @@
 // fleet-worker: run fleet workers in workmux (git worktree + tmux window per worker).
 //
 //   fleet-worker spawn <role|agent> [<branch>] (--prompt-file f | --prompt text) [--repo dir]
-//                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker]
+//                     [--base branch] [--pr n] [--name n] [--skip h1,h2] [--from worker [--why reason]]
 //                     [--difficulty hard|standard|light] [--codemaxxing] [--hold reason --until pr|human] [--json]
 //       Start a worker: picks the harness, writes the prompt (worker rules + task) and runs
 //       `workmux add <branch> -b -a <cmd> -P <prompt>` in the repo (default: the current one).
@@ -15,7 +15,7 @@
 //       is skipped, and with no other left the spawn fails saying so. The worker is recorded
 //       so wait, send, handoff and cleanup know its repo, harness and model. Prints its
 //       target (<project>:<name>). --from records it as the handoff of that worker (the
-//       spawn `handoff` prints passes it). Says when it balanced, as pick does, and records
+//       spawn `handoff` prints passes it, with its --why). Says when it balanced, as pick does, and records
 //       it on the worker. Exit 3 when no harness is available. A developer on an issue's
 //       branch runs as `hard` when the issue has the hard label or 2 failed review rounds
 //       (`routing` in fleet-models.json); --difficulty sets it and skips that lookup.
@@ -81,11 +81,18 @@
 //       handoff then record autonomy
 //       "codemaxxing" on the worker, pass --codemaxxing to `workmux add` and add the line
 //       "Autonomy: codemaxxing" to its task; --codemaxxing on either forces it.
-//   fleet-worker handoff <worker> [--agent developer] [--from-model <model>] [--why quota|stuck|wrong-model|other] [--spawn] [--codemaxxing] [--json]
+//   fleet-worker handoff <worker> [--agent developer] [--from-model <model>] [--why quota|stuck|wrong-model|other] [--spawn] [--keep-old]
+//                       [--codemaxxing] [--json]
 //       Move a stopped worker's work to a new worker on the next available harness or
 //       quota pool: saves its uncommitted changes as a patch, writes a handoff prompt and
 //       prints (or with --spawn runs) the spawn, branched from the old branch. Says when it
-//       balanced, as pick does. The old worker is left untouched.
+//       balanced, as pick does. With --spawn it waits for the replacement's first turn and then
+//       removes the old worker (never its branch), if its commits are in the new branch, its
+//       uncommitted work was handed over and it is not working; else, or with --keep-old, the
+//       old worker stays and the reason is printed. A replacement that can't start is removed
+//       when it did nothing, and one other candidate is tried (handoff.max_tries); then the old
+//       worker stays. A worker gets one replacement: a second handoff names it, and one that
+//       was interrupted goes on where it stopped. After handoff.max_rotations in a row it stops.
 //   fleet-worker finish <worker> --dry-run [--json]
 //       Print the one next step that takes the worker's work to a merged PR (reviewed, in someone
 //       else's repo), the state it is in and the facts read from its window, git and GitHub.

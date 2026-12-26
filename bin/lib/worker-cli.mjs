@@ -4,8 +4,9 @@ import { syncRecentBoards } from "./board-sync.mjs";
 import { ROOT } from "./config.mjs";
 import { finishCmd } from "./finish.mjs";
 import {
-  answerCmd, autonomyCmd, cleanup, handoff, holdCmd, listCmd, releaseCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
+  answerCmd, autonomyCmd, cleanup, holdCmd, listCmd, releaseCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
 } from "./runtime.mjs";
+import { handoff } from "./rotate.mjs";
 
 setProgram("fleet-worker");
 const { pos, opts } = parseArgs(process.argv.slice(2));
