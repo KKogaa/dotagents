@@ -67,6 +67,14 @@ for (const [what, text, rows] of [
   });
 }
 
+test("a check turn that is waiting on a subagent is waited on like a done one", (t) => {
+  const pane = agyPane("Waiting for the reviewer subagent.", [REVIEWER_ROW]);
+  const { code, report } = wait(t, () => "check", { pane, harness: "agy", opts: { any: true } });
+  assert.equal(code, 5, report.outcome);
+  assert.match(report.outcome, /waiting on a subagent/);
+  assert.ok(report.waitedSeconds > 0, report.outcome);
+});
+
 test("done: agy's subagent row is gone", (t) => {
   const { code, report } = wait(t, () => "done", { pane: agyPane("The review passed."), harness: "agy", opts: { any: true } });
   assert.equal(code, 0, report.outcome);

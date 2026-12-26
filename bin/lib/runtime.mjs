@@ -1127,7 +1127,7 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
       }
       return null;
     }
-    if (agent?.status === "done" && awaitsSubagent(text)) {
+    if (endedOnItsOwn(agent?.status) && awaitsSubagent(text)) {
       const settled = settle(w, agent, text);
       if (!settled.subagent) {
         return resolveExit2(settled, agent, text);
@@ -1137,7 +1137,7 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
       if (failed) return { ...failed, agent };
       return null;
     }
-    if (agent?.status === "done" && agyBackgroundTask(text, w.harness)) {
+    if (endedOnItsOwn(agent?.status) && agyBackgroundTask(text, w.harness)) {
       const settled = settle(w, agent, text);
       if (!settled.backgroundTask) {
         return resolveExit2(settled, agent, text);
@@ -1917,7 +1917,7 @@ export function runCleanup(opts, only = null) {
     const ownBranches = branchesOf(w, wt.branch);
     const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && ownBranches.length && pr.headRefName && !ownBranches.includes(pr.headRefName));
 
-    const stoppedForCheck = agent?.status === "check";
+    const stoppedForCheck = agent?.status === "check" && !finished;
     let reason = null;
     let resumeCommand = null;
     if (reviewer) {

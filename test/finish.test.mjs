@@ -372,6 +372,13 @@ test("a passed PR is handed to fleet-merge at its reviewed head and the worker i
   assert.match(w.ran(/^workmux remove/)[0].line, /--keep-branch/);
 });
 
+test("a check worker with a passed PR is merged and removed like a done one", (t) => {
+  const w = worker(t, { respond: removable, reads: [CHECK], screen: QUOTING });
+  const r = w.finish();
+  assert.deepEqual([r.step, r.taken], ["merge", true], JSON.stringify(r));
+  assert.equal(w.ran(/^workmux remove/).length, 1, r.note);
+});
+
 test("a fleet-merge that refuses keeps the worker and says why", (t) => {
   const w = worker(t, { respond: (name) => (name === "fleet-merge" ? { status: 1, stderr: "#7 is held\nmore" } : undefined) });
   const r = w.finish();
