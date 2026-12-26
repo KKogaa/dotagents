@@ -3,6 +3,7 @@ import { fake, folder, STATE_DIR } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { CONFIG } from "../bin/lib/config.mjs";
 import { finishCmd } from "../bin/lib/finish.mjs";
@@ -718,6 +719,51 @@ test("a typed finish acts whatever finish.mode says", (t) => {
   t.after(() => { CONFIG.finish.mode = "dry-run"; });
   assert.equal(w.finish().taken, true);
 });
+
+function exclude(t, value) {
+  const saved = CONFIG.finish.exclude;
+  CONFIG.finish.exclude = value;
+  t.after(() => { CONFIG.finish.exclude = saved; });
+}
+
+const worktreeOf = () => readState().workers["proj:w"].path;
+
+test("finish.exclude is empty unless the config says otherwise", () => assert.deepEqual(CONFIG.finish.exclude, []));
+
+for (const [name, opts] of [["typed", null], ["--hook", { hook: true }], ["--all", { all: true }]]) {
+  test(`a ${name} finish leaves an excluded worktree alone and reads nothing for it`, (t) => {
+    const w = worker(t, { pr: red });
+    exclude(t, [worktreeOf()]);
+    const result = opts ? (automatic(t, w, "on", opts), logged().at(-1)) : w.finish({ retry: true });
+    assert.deepEqual([result.state, result.step, result.taken], ["out of scope", "none", false]);
+    assert.match(result.why, /finish\.exclude/);
+    assert.equal(w.entry(), undefined);
+    assert.deepEqual(w.calls.map((c) => c.line).filter((line) => !/^workmux (status|codemaxxing status)/.test(line)), []);
+  });
+}
+
+test("finish.exclude compares real paths and allows a leading ~", (t) => {
+  const w = worker(t, { pr: red });
+  const link = path.join(os.homedir(), "excluded-link");
+  fs.symlinkSync(worktreeOf(), link);
+  t.after(() => fs.rmSync(link));
+  exclude(t, ["~/excluded-link/"]);
+  assert.equal(w.dryRun().state, "out of scope");
+  exclude(t, [`${worktreeOf()}-2`, path.dirname(worktreeOf())]);
+  w.output.length = 0;
+  assert.equal(w.dryRun().step, "rework");
+});
+
+for (const value of [null, "/a", [1]]) {
+  test(`finish.exclude set to ${JSON.stringify(value)} does nothing`, (t) => {
+    const w = worker(t, { pr: red });
+    exclude(t, value);
+    for (const opts of [{ hook: true }, { all: true }]) assert.equal(automatic(t, w, "on", opts), 1);
+    assert.equal(w.exit(() => finishCmd("w", {})), 1);
+    assert.match(w.text(), /finish\.exclude is not an array/);
+    assert.deepEqual([w.calls, logged()], [[], []]);
+  });
+}
 
 test("--hook finds the worker from a folder inside its worktree and logs workmux's turn", (t) => {
   const w = worker(t);
