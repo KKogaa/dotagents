@@ -7,6 +7,7 @@ import {
   GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, blockedReason, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, messageReportsFinished, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog, showsReportLine,
 } from "./panes.mjs";
 import { lastAssistantMessage } from "./claude-transcript.mjs";
+import { agyQuotaMenu } from "./quota-screen.mjs";
 import * as workmux from "./workmux.mjs";
 import { createPacer, lastSeqs, openWaiter } from "./events.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
@@ -162,6 +163,22 @@ function refuseDuplicate(story) {
 }
 
 export function notifyCmd(sel, text) {
+  const workers = readWorkers();
+  const known = workers[sel] || Object.values(workers).find((w) => w.name === sel);
+  if (!known || known.harness === "agy") {
+    const agent = known ? agentFor(known, workmux.status()) : workmux.status()?.find((a) => `${a.project}:${a.worktree}` === sel || a.worktree === sel);
+    const harness = known?.harness || (agent ? KIND_HARNESS[agent.agent_kind] : null);
+    if (harness === "agy") {
+      const w = known || { name: agent.worktree, project: agent.project, harness, model: null };
+      const screen = workmux.capture(sel, TERMINAL.capture_lines);
+      if (agyQuotaMenu(screen)) {
+        const res = quotaMenuResult(w, agent, screen);
+        console.error(`${program}: ${sel}: ${res.outcome}`);
+        process.exitCode = res.code;
+        return;
+      }
+    }
+  }
   process.exitCode = workmux.send(sel, text).code === 0 ? 0 : 1;
 }
 
@@ -174,15 +191,11 @@ export const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
 const toWholeSeconds = (ms) => Math.floor(ms / 1000) * 1000;
 
-function reserveChoice(target, skip, story) {
+function reserveChoice(target, skip, story, refuse) {
   const releaseLock = acquireSpawnLock();
   try {
     if (story) refuseDuplicate(story);
-    const { role, choice, tried } = choose(target, skip, SOURCE);
-    if (!choice) {
-      const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
-      throw new FleetError(`no harness available for ${role}\n${why}`, 3);
-    }
+    const { role, choice } = chooseOrThrow(target, skip, refuse);
     return { role, choice, reservation: createSpawnReservation(choice, story) };
   } finally {
     releaseLock();
@@ -386,6 +399,38 @@ function plannedWorktree(args, repo) {
   return line.slice("Worktree:".length).trim();
 }
 
+const WOULD_ASK_TRUST = "would ask to trust the folder";
+
+function trustRefusal({ repo, branch, name, pr, base }) {
+  const top = gitTry(repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
+  if (!top) return undefined;
+  const args = [branch, "--name", name, ...(pr ? ["--pr", String(pr)] : ["--base", base])];
+  let worktree = null;
+  if (Object.values(CONFIG.harnesses).some((h) => h.trust_file)) {
+    try {
+      worktree = plannedWorktree(args, top);
+    } catch (e) {
+      if (!(e instanceof FleetError)) throw e;
+      console.error(`${program}: warning: ${e.message}`);
+    }
+  }
+  const root = mainRoot(top);
+  return (harness) => {
+    const { trust_file: list, project_trust_file: projects } = CONFIG.harnesses[harness] || {};
+    if (!list && !projects) return null;
+    try {
+      const settings = readSettings(homeFile(list || projects), "can't read the trust list");
+      const trusted = list
+        ? Array.isArray(settings.trustedWorkspaces) && settings.trustedWorkspaces.includes(worktree)
+        : settings.projects?.[root]?.hasTrustDialogAccepted === true;
+      return trusted ? null : WOULD_ASK_TRUST;
+    } catch (e) {
+      if (!(e instanceof FleetError)) throw e;
+      return `${WOULD_ASK_TRUST} (${e.message})`;
+    }
+  };
+}
+
 const removeReplacedWorkerTmp = (project, name, repo) => {
   const old = readWorkers()[`${project}:${name}`];
   if (old && mainRoot(old.repo) === mainRoot(repo)) removeWorkerTmp(old.tmpDir);
@@ -449,7 +494,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     if (hold) held = addHold({ ...hold, repo: mainRoot(repo), ...(pr ? { pr: Number(pr) } : { branch: localBranch }) });
     const problem = held && pr ? stopAutoMerge(makeGhHelper(), hold.slug, Number(pr), repo) : null;
     if (problem) console.error(`${program}: warning: ${problem}`);
-    trustDir = !pr && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
+    trustDir = !foreign && CONFIG.harnesses[choice.harness]?.trust_file ? plannedWorktree(args, repo) : null;
     trusted = trustDir ? setTrust(choice.harness, trustDir, true) : false;
     if (!foreign) trustProject(choice.harness, repo);
     addedAt = Math.floor(Date.now() / 1000);
@@ -496,11 +541,20 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   return worker;
 }
 
-function chooseOrThrow(target, skip) {
-  const { role, choice, tried } = choose(target, skip, SOURCE);
+function chooseOrThrow(target, skip, refuse) {
+  const { role, choice, tried } = choose(target, skip, SOURCE, { refuse });
   if (choice) return { role, choice };
   const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
   throw new FleetError(`no harness available for ${role}\n${why}`, 3);
+}
+
+function spawnRefusal(branch, opts) {
+  const source = opts.from ? readWorkers()[opts.from] : null;
+  if (!(opts.pr || source?.pr || source?.foreign)) return undefined;
+  const local = branch || (opts.pr ? `pr-${opts.pr}` : null);
+  if (!local) return undefined;
+  return trustRefusal({ repo: opts.repo, branch: local, name: opts.name || local.replace(/[/\\]/g, "-"),
+    pr: opts.pr, base: opts.pr ? null : opts.base || defaultBase(opts.repo || process.cwd()) });
 }
 
 export function spawnCmd(requested, branch, opts) {
@@ -554,7 +608,8 @@ export function spawnCmd(requested, branch, opts) {
   let w;
   let reservation;
   try {
-    const selected = reserveChoice(target, new Set(splitList(opts.skip)), story);
+    const refuse = spawnRefusal(branch, opts);
+    const selected = reserveChoice(target, new Set(splitList(opts.skip)), story, refuse);
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
       repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
@@ -719,7 +774,22 @@ function stopAutoAnswer(w, kind, id, count) {
   return { answered: false, outcome: `codemaxxing auto-answer stopped for ${kind} ${id} after ${count} attempts`, code: 1 };
 }
 
+const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(text) && Boolean(agyQuotaMenu(text));
+
+function quotaMenuResult(w, agent, text) {
+  const f = classifyWorker(w, agent && asSnapshot(agent), text);
+  if (f?.kind === "quota") {
+    recordFinding(w, f);
+    return { outcome: `not sent: agy's quota menu is open (resets by ${f.until}); Enter picks a paid option; ${handoffHint(w)}`, code: 4 };
+  }
+  return { outcome: `not sent: agy's quota menu is open; Enter picks a paid option; ${handoffHint(w)}`, code: 4 };
+}
+
 function autoAnswer(w, agent, text, attempts = new Map()) {
+  if (quotaMenuOpen(w, text)) {
+    const res = quotaMenuResult(w, agent, text);
+    return { answered: false, outcome: res.outcome, code: res.code };
+  }
   const sel = targetOf(w);
   const dialog = agent ? openAnyDialog(text, w.harness) : null;
   if (dialog) {
@@ -951,6 +1021,9 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
     if (agent) seen = true;
     const text = agent ? capture(w) : null;
     const runningFooter = isRunningFooter(text);
+    if (agent && quotaMenuOpen(w, text)) {
+      return { ...settle(w, agent, text), agent };
+    }
     if (agent?.status === "working" || runningFooter || agyBackgroundTask(text, w.harness)) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
@@ -1024,6 +1097,7 @@ function nudgeStalledSubagentWait(w, agent) {
 
 function sendContinue(w, prompt = RETRY_PROMPT) {
   const screen = capture(w);
+  if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
     if (!isCodemaxxing(w)) return dialogResult(w, dialog);
@@ -1116,6 +1190,7 @@ const SEND_EXITS = {
   0: sent,
   3: (w, window) => {
     const screen = capture(w);
+    if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
     const dialog = openAnyDialog(screen, w.harness);
     if (isCodemaxxing(w)) {
       const answered = autoAnswer(w, agentFor(w, workmux.status()), screen);
@@ -1134,6 +1209,9 @@ export function sendCmd(sel, text, opts) {
   if (!text && !opts.file) die("send needs text or --file");
   const window = { start: Date.now(), timeout: turnTimeout(opts), ...pacing(opts) };
   const screen = capture(w);
+  if (quotaMenuOpen(w, screen)) {
+    report(w, quotaMenuResult(w, agentFor(w, workmux.status()), screen), window.start, opts);
+  }
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
     if (!isCodemaxxing(w)) {
@@ -1192,7 +1270,12 @@ export function answerCmd(verb, sel, opts) {
   const codemaxxing = isCodemaxxing(w);
   const window = { start: Date.now(), timeout: turnTimeout(opts), ...pacing(opts) };
   const agent = agentFor(w, workmux.status());
-  const dialog = agent ? openAnyDialog(capture(w), w.harness) : null;
+  const screen = agent ? capture(w) : null;
+  if (screen && quotaMenuOpen(w, screen)) {
+    const res = quotaMenuResult(w, agent, screen);
+    die(`${targetOf(w)}: ${res.outcome}`, res.code);
+  }
+  const dialog = screen ? openAnyDialog(screen, w.harness) : null;
   if (!dialog) die(`${targetOf(w)}: no ${codemaxxing ? "" : "Claude Code "}permission dialog is open; nothing sent`);
   if (verb === "approve" && !codemaxxing && dialog.unreadable) {
     die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
@@ -1283,17 +1366,18 @@ function planHandoff(sel, opts) {
   const target = targetByDifficulty(requested, { branch: w.branch, repo: w.repo, pr: w.pr });
   const autonomy = opts.codemaxxing || isCodemaxxing(w) ? "codemaxxing" : null;
   const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
-  const { role, choice } = chooseOrThrow(target, skip);
+  const suffix = Date.now().toString(36).slice(-5);
+  const branch = `${w.branch}-handoff-${suffix}`;
+  const name = `${w.name}-handoff-${suffix}`;
+  const refuse = w.pr || w.foreign ? trustRefusal({ repo: w.repo, branch, name, base: w.branch }) : undefined;
+  const { role, choice } = chooseOrThrow(target, skip, refuse);
 
   const dir = path.join(path.dirname(STATE), "handoffs");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stamp = stampNow();
   const changes = w.path && fs.existsSync(path.join(w.path, ".git"))
     ? exportChanges(w.path, path.join(dir, `${w.project}-${w.name}-${stamp}.patch`)) : null;
-  const suffix = Date.now().toString(36).slice(-5);
   const pushTo = pushBranch(w);
-  const branch = `${w.branch}-handoff-${suffix}`;
-  const name = `${w.name}-handoff-${suffix}`;
   const why = finding?.kind === "quota"
     ? `${w.harness} hit its quota (resets by ${finding.until})`
     : finding?.kind === "suspected" ? `${w.harness} showed a quota-like error with no reset time`
@@ -1327,7 +1411,7 @@ function planHandoff(sel, opts) {
     why: whyCode, reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
     ...(autonomy ? { autonomy } : {}),
-    role, choice, target, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
+    role, choice, target, refuse, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
     spawn: ["fleet-worker", "spawn", ...spawnArgs].map(shq).join(" "),
   };
 }
@@ -1340,7 +1424,7 @@ export function handoff(sel, opts) {
     if (shortage) throw new FleetError(shortage, 3);
     plan = planHandoff(sel, opts);
     if (opts.spawn) {
-      const selected = reserveChoice(plan.target, new Set(plan.skip));
+      const selected = reserveChoice(plan.target, new Set(plan.skip), null, plan.refuse);
       reservation = selected.reservation;
       plan.role = selected.role;
       plan.choice = selected.choice;
@@ -1371,7 +1455,7 @@ export function handoff(sel, opts) {
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
-  const { choice, role, target, skip, fromRunId, ...shown } = plan;
+  const { choice, role, target, refuse, skip, fromRunId, ...shown } = plan;
   if (opts.json) {
     console.log(JSON.stringify(shown, null, 2));
     return;
