@@ -18,7 +18,7 @@ import { reviewOnHead, reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
-  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed,
+  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed,
 } from "./state.mjs";
 import { addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
 import {
@@ -45,7 +45,7 @@ export function listCmd(sel) {
   const holds = listHolds();
   const holdsOf = (w) => {
     if (!holds.length || !w.repo) return [];
-    const target = { slug: originSlug(w.repo), pr: w.pr, branches: [w.pushTo, w.branch].filter(Boolean) };
+    const target = { slug: originSlug(w.repo), pr: w.pr, branches: branchesOf(w) };
     return holds.filter((h) => holdMatches(h, target));
   };
   const rows = workers.map((w) => {
@@ -1845,7 +1845,7 @@ export function runCleanup(opts, only = null) {
     const pr = resolvePrForWorker(gh, slug, w, wt.branch);
     const prGhFailed = !pr && gh.failedCount() > failBeforePr;
     const nonPersonal = Boolean(slug && !isPersonalSlug(slug));
-    const ownBranches = [w.pushTo, wt.branch].filter(Boolean);
+    const ownBranches = branchesOf(w, wt.branch);
     const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && ownBranches.length && pr.headRefName && !ownBranches.includes(pr.headRefName));
 
     const stoppedForCheck = agent?.status === "check";
@@ -1882,7 +1882,7 @@ export function runCleanup(opts, only = null) {
       reason = "dead-spawn";
       const text = capture(w);
       if (commitsAhead !== 0 || (pr && !reviewer && !w.continues)) skipReasons.push("it has commits or a PR");
-      if (isRunningFooter(text) || (openHumanPrompt(text, w.harness) && !only.atLimit)) skipReasons.push("its window shows it running or asking");
+      if (isRunningFooter(text) || openHumanPrompt(text, w.harness)) skipReasons.push("its window shows it running or asking");
     }
     if (!reason) continue;
     if ((only || finished) && prGhFailed && mode !== "rotated") skipReasons.push("could not check for a PR");

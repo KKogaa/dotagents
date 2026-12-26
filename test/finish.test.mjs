@@ -204,6 +204,26 @@ test("a reviewer points at the worker that owns its PR, or is cleaned up when no
   assert.equal(worker(t, { record: REVIEWER, others: { "proj:author": elsewhere } }).dryRun().step, "cleanup");
 });
 
+test("a reviewer finds the replacement that opened the PR from its own branch", (t) => {
+  const replacement = { ...author, branch: "feat-handoff-1", pushTo: "feat" };
+  const pr = { ...PR, headRefName: "feat-handoff-1" };
+  assert.match(worker(t, { record: REVIEWER, pr, others: { "proj:author": replacement } }).dryRun().why, /finish for proj:author/);
+});
+
+test("a reviewer is not sent to a worker that was handed off", (t) => {
+  const others = { "proj:next": { ...author, name: "next", branch: "feat-handoff-1", pushTo: "feat" }, "proj:author": author };
+  const w = worker(t, { record: REVIEWER, others });
+  writeState({ ...readState(), handoffs: { "proj:author": { to: "proj:next", step: "confirmed" } } });
+  assert.match(w.dryRun().why, /finish for proj:next/);
+});
+
+test("a replacement is compared with the base of the worker it continues", (t) => {
+  const record = { branch: "feat-handoff-1", pushTo: "feat", continues: "proj:old", base: "origin/release" };
+  const w = worker(t, { record, local: "feat-handoff-1" });
+  w.dryRun();
+  assert.match(w.ran(/rev-list --count/)[0].line, /release/);
+});
+
 test("a live reviewer worker on the PR is waited for", (t) => {
   const step = (status) => worker(t, { pr: { ...PR, reviews: [] }, others: { "proj:r": { ...REVIEWER, name: "r", project: "proj" } },
     live: [{ worktree: "r", project: "proj", status }] }).dryRun().step;

@@ -79,6 +79,14 @@ test("a handoff keeps the orchestrator and pushes to the branch of the worker it
   assert.equal(next({ branch: "pr-7", pr: 7 }, "someone").pushTo, "pr-7");
 });
 
+test("a second handoff does not take the first worker's branch for the base", (t) => {
+  const f = fleet(t);
+  const old = { name: "w", project: "old", repo: f.repo, harness: "claude-code", branch: "feat-handoff-1", pushTo: "feat", base: "feat" };
+  writeState({ workers: { "old:w": old } });
+  assert.equal(f.spawn({ from: "old:w", base: "feat-handoff-1" }), 0, f.text());
+  assert.equal(Object.values(readState().workers).find((w) => w.project !== "old").base, null);
+});
+
 const AGY_LIST = path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
 const WORKTREE = "/work/proj__worktrees/pr-5";
 

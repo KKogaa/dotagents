@@ -180,6 +180,9 @@ export function saveWorker(w) {
   }
 }
 
+/** The branches its PR can come from: a replacement pushes to the branch it continues, or to its own. */
+export const branchesOf = (w, branch = w.branch) => [w.pushTo, branch].filter(Boolean);
+
 export function saveHandoff(target, change) {
   const releaseLock = acquireSpawnLock();
   try {

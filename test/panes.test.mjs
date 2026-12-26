@@ -14,6 +14,7 @@ for (const [what, text, running] of [
   ["Claude Code's working line", "✻ Working (12s · esc to interrupt)", true],
   ["a finished agy turn", `● Ran 2 commands\n\n  All done.\n${RULE}\n> \n${RULE}\n${MODE}`, false],
   ["an open permission dialog", DIALOG, false],
+  ["an open agy dialog", ["Run this command?", "> 1. Yes", "  2. No", "esc to cancel"].join("\n"), false],
   ["a subagent's row", `  ● Agent(reviewer: PR Reviewer) · Gemini Helium  Running command · 6s\n${MODE}`, false],
   ["text about a command", "I was running command line checks and they passed.", false],
 ]) {

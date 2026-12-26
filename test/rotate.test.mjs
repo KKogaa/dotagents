@@ -17,8 +17,12 @@ const LIMIT = "You've hit your weekly limit · resets 2030-01-02T03:04:05Z";
 const WORKING = { status: "working", screen: "✻ Working (esc to interrupt)" };
 const GONE = { status: null, screen: "" };
 const AT_LIMIT = { status: "done", screen: LIMIT };
+const ASKS = { status: "done", screen: "Should I push the branch?" };
+const RULE = "─".repeat(60);
+const QUOTA_MENU = ["● Working on demo-task", RULE, "Quota limit reached", "Resets tomorrow at 12:50 AM.", "", "> Upgrade to Acme Pro", "  Not now", "",
+  "Keyboard: ↑/↓ Navigate · Enter Select · Esc Cancel", RULE, "? for shortcuts            auto · Some Model · high"].join("\n");
 
-function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, sendFails = false, onAdd = () => {}, addFails = false, installed = ["claude"] } = {}) {
+function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, sendFails = false, onAdd = () => {}, addFails = false, installed = ["claude"], slug, pr = null, freeGb } = {}) {
   const w = { screens: { old: "Stopped here." }, statuses: { old: "done" }, heads: { old: OLD_HEAD }, dirty: { old: dirty },
     patch: "first patch", missing, paths: { old: folder(t) }, open: new Set(["old"]), sent: [], events: [], later: {} };
   const settle = () => {
@@ -30,16 +34,18 @@ function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, se
     }
   };
   const nameAt = (dir) => Object.keys(w.paths).find((name) => w.paths[name] === dir);
-  const f = fleet(t, { respond: (name, args) => {
+  const f = fleet(t, { freeGb, respond: (name, args) => {
     const line = args.join(" ");
     if (name === "sh") return { status: installed.includes(args.at(-1)) ? 0 : 1 };
-    if (name === "gh") return args[1] === "list" ? "[]" : { status: 1 };
+    if (name === "gh" && args[0] === "auth") return "token";
+    if (name === "gh") return w.ghFails ? { status: 1 } : args[1] === "list" ? "[]" : pr ? JSON.stringify(pr) : { status: 1 };
     if (name === "workmux") {
       const target = args[1]?.split(":").at(-1);
       settle();
       if (args[0] === "status") {
+        if (w.unreadable) return { status: 1 };
         return JSON.stringify({ agents: Object.keys(w.statuses).filter((n) => w.statuses[n]).map((n) =>
-          ({ worktree: n, project: path.basename(f.repo), status: w.statuses[n], updated_ts: 1, pane_id: `%${n}` })) });
+          ({ worktree: n, project: path.basename(f.repo), project_path: f.repo, workdir: w.paths[n], branch: "feat", status: w.statuses[n], updated_ts: 1, pane_id: `%${n}` })) });
       }
       if (args[0] === "list") return JSON.stringify([...w.open].map((handle) => ({ handle, is_open: true })));
       if (args[0] === "capture") return w.screens[target] ?? "";
@@ -78,10 +84,12 @@ function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, se
       const at = nameAt(args[1]);
       if (line.endsWith("rev-parse HEAD")) return w.heads[at] ?? OLD_HEAD;
       if (line.includes("^{commit}")) return OLD_HEAD;
-      if (line.includes("--is-ancestor")) return { status: w.missing ? 1 : 0 };
+      if (line.includes("--is-ancestor")) return { status: [true, args.at(-2)].includes(w.missing) ? 1 : 0 };
+      if (line.includes("get-url")) return slug && `https://github.com/${slug}.git`;
       if (line.includes("--abbrev-ref")) return "feat";
       if (line.includes(" status --porcelain")) return w.dirty[at] ?? "";
-      if (line.includes("rev-list --count")) return "1";
+      if (line.includes("rev-list --count")) return w.uncountable ? { status: 1 } : "1";
+      if (line.includes("rev-list")) return "c0";
       if (line.includes("diff --cached --binary")) return w.patch;
     }
   } });
@@ -163,6 +171,61 @@ for (const [what, options, change, why] of [
   });
 }
 
+for (const [what, change, why] of [
+  ["workmux status can't be read", (h) => { h.w.unreadable = true; }, /status could not be read/],
+  ["the commits it had at the handoff are not in the replacement's branch",
+    (h) => Object.assign(h.w, { missing: OLD_HEAD, heads: { ...h.w.heads, old: NEW_HEAD } }), /commits are not all in/],
+  ["it committed again", (h) => Object.assign(h.w, { missing: NEW_HEAD, heads: { ...h.w.heads, old: NEW_HEAD } }), /commits are not all in/],
+  ["it changed files and its replacement is gone", (h) => {
+    h.w.dirty.old = " M src/a.js\0";
+    const state = readState();
+    state.workers[h.entry().to].pruned = { at: new Date().toISOString() };
+    writeState(state);
+  }, /files changed after the handoff and .* is gone/],
+]) {
+  test(`a rerun keeps the old worker when ${what}`, (t) => {
+    const h = world(t);
+    h.run({ "keep-old": true });
+    change(h);
+    assert.equal(h.run(), 0, h.text());
+    assert.ok(h.oldThere());
+    assert.match(h.result().old.kept, why);
+    assert.equal(h.entry().step, "confirmed");
+  });
+}
+
+test("an old worker fleet-worker did not start is replaced but never removed", (t) => {
+  const h = world(t);
+  writeState({ workers: {} });
+  assert.equal(h.run(), 0, h.text());
+  assert.equal(h.added().length, 1);
+  assert.ok(h.oldThere());
+  assert.match(h.result().old.kept, /did not start it/);
+});
+
+for (const [what, options, change] of [
+  ["it waits for an answer", {}, (w) => { w.statuses.old = "waiting"; }],
+  ["GitHub can't be read", { slug: "KKogaa/proj" }, (w) => { w.ghFails = true; }],
+  ["its commits can't be counted against the base", {}, (w) => { w.uncountable = true; }],
+  ["agy's quota menu is open and workmux says working", { old: { harness: "agy" } },
+    (w) => { w.statuses.old = "working"; w.screens.old = QUOTA_MENU; }],
+]) {
+  test(`the old worker is removed even when ${what}`, (t) => {
+    const h = world(t, options);
+    change(h.w);
+    assert.equal(h.run(), 0, h.text());
+    assert.equal(h.result().old.removed, true, h.text());
+    assert.ok(!h.oldThere());
+  });
+}
+
+test("the output saved at the handoff is not overwritten when the old window has lost it", (t) => {
+  const h = world(t, { onAdd: () => { h.w.screens.old = ""; } });
+  assert.equal(h.run(), 0, h.text());
+  assert.ok(!h.oldThere());
+  assert.equal(fs.readFileSync(h.entry().log, "utf8"), "Stopped here.");
+});
+
 test("work the old worker changed after the patch reaches the replacement before the removal", (t) => {
   const h = world(t, { dirty: " M src/a.js\0", onAdd: () => { h.w.patch = "second patch"; } });
   assert.equal(h.run(), 0, h.text());
@@ -175,6 +238,7 @@ for (const [what, turn, removed] of [
   ["never starts", GONE, true],
   ["shows a limit", AT_LIMIT, true],
   ["starts, then shows a limit seconds later", { ...WORKING, later: AT_LIMIT }, true],
+  ["shows a limit while workmux still says working", { ...AT_LIMIT, status: "working" }, true],
   ["shows a limit after it committed", { ...AT_LIMIT, head: NEW_HEAD }, false],
   ["shows a limit after it changed files", { ...AT_LIMIT, dirty: " M src/a.js\0" }, false],
 ]) {
@@ -189,6 +253,66 @@ for (const [what, turn, removed] of [
     assert.match(h.ledger(), /failed \(/);
   });
 }
+
+test("an agy replacement stopped at its quota menu is removed", (t) => {
+  const h = world(t, { turns: [{ status: "done", screen: QUOTA_MENU }, WORKING], installed: ["agy"] });
+  assert.equal(h.run(), 0, h.text());
+  assert.equal(h.result().failed[0].removed, true, h.text());
+  assert.equal(h.added().length, 2);
+});
+
+test("a failed replacement is removed although it continues an open PR", (t) => {
+  const pr = { number: 7, state: "OPEN", headRefOid: OLD_HEAD, headRefName: "feat" };
+  const h = world(t, { turns: [AT_LIMIT, WORKING], installed: ["agy", "claude"], slug: "KKogaa/proj", pr, old: { pr: 7 } });
+  assert.equal(h.run(), 0, h.text());
+  assert.equal(h.result().failed[0].removed, true, h.text());
+});
+
+test("a replacement that fails on a rerun counts as a try", (t) => {
+  const h = world(t, { turns: [ASKS, AT_LIMIT, WORKING], installed: ["agy", "claude", "copilot"] });
+  assert.equal(h.run(), 2, h.text());
+  const name = h.entry().to.split(":")[1];
+  h.w.screens[name] = LIMIT;
+  assert.notEqual(h.run(), 0);
+  assert.equal(h.added().length, 2);
+  assert.match(h.ledger(), /handoff parked/);
+});
+
+test("low disk space stops a handoff before anything is saved or started", (t) => {
+  const h = world(t, { freeGb: 2, dirty: " M src/a.js\0" });
+  assert.equal(h.run(), 3);
+  assert.match(h.text(), /low disk space/);
+  assert.deepEqual(h.added(), []);
+  assert.ok(!fs.existsSync(path.join(STATE_DIR, "handoffs")));
+});
+
+test("a replacement whose window opened before its start failed is not started twice", (t) => {
+  const h = world(t, { addFails: true, onAdd: (name) => h.w.open.add(name) });
+  assert.equal(h.run(), 1);
+  assert.equal(h.entry().step, "starting");
+  assert.equal(h.run(), 1);
+  assert.match(h.text(), /which may be open/);
+  assert.equal(h.added().length, 1);
+});
+
+test("a rerun closes the old worker of a replacement that already finished and was cleaned up", (t) => {
+  const h = world(t, { turns: [ASKS] });
+  assert.equal(h.run(), 2, h.text());
+  const state = readState();
+  state.workers[h.entry().to].pruned = { at: new Date().toISOString() };
+  writeState(state);
+  assert.equal(h.run(), 0, h.text());
+  assert.equal(h.added().length, 1);
+  assert.ok(!h.oldThere());
+});
+
+test("a new worker that reuses the name is not taken for the one handed off", (t) => {
+  const h = world(t);
+  h.run();
+  assert.ok(handedOffTo(h.target));
+  assert.equal(h.exit(() => spawnCmd("developer", "feat-2", { prompt: "go on", repo: h.repo, name: "old", "no-sync": true, json: true })), 0, h.text());
+  assert.equal(handedOffTo(h.target), null);
+});
 
 test("after two failed replacements the old worker stays and the handoff is parked", (t) => {
   const h = world(t, { turns: [GONE, AT_LIMIT], installed: ["agy", "claude"] });
@@ -208,7 +332,7 @@ test("a worktree that can't be added leaves the old worker free for another hand
 });
 
 test("a replacement that asks the human first is kept with the old one, and a rerun finishes the handoff", (t) => {
-  const h = world(t, { turns: [{ status: "done", screen: "Should I push the branch?" }] });
+  const h = world(t, { turns: [ASKS] });
   assert.equal(h.run(), 2, h.text());
   assert.equal(h.entry().step, "starting");
   assert.ok(h.oldThere());
@@ -235,6 +359,14 @@ test("a handoff whose confirmed replacement is gone keeps the old worker until a
   assert.equal(h.run(), 0, h.text());
   assert.deepEqual(h.w.events, ["add", "remove old"]);
   assert.ok(readState().workers[h.entry().to]);
+});
+
+test("a worker is not handed off when workmux status can't be read", (t) => {
+  const h = world(t);
+  h.w.unreadable = true;
+  assert.equal(h.run(), 1);
+  assert.match(h.text(), /status could not be read/);
+  assert.deepEqual(h.added(), []);
 });
 
 test("a worker whose agent died while a command ran can be handed off", (t) => {
@@ -296,13 +428,19 @@ test("the handoff after the last one allowed in a row is parked", (t) => {
   assert.match(h.ledger(), /handoff parked/);
 });
 
-test("a worker whose screen still runs a command is not handed off", (t) => {
-  const h = world(t);
-  h.w.screens.old = "● Running command...\n\nesc to cancel                      some-model";
-  assert.equal(h.run(), 1);
-  assert.match(h.text(), /still working/);
-  assert.deepEqual(h.added(), []);
-});
+for (const [what, screen] of [
+  ["runs a command", "● Running command...\n\nesc to cancel                      some-model"],
+  ["has a background task", "● [10:15] tests running\n? for shortcuts            auto · Some Model · high"],
+  ["waits for a subagent", "● Agent(reviewer: PR Reviewer) · Some Model\n? for shortcuts            auto · Some Model · high"],
+]) {
+  test(`an agy worker whose screen still ${what} is not handed off`, (t) => {
+    const h = world(t, { old: { harness: "agy" } });
+    h.w.screens.old = screen;
+    assert.equal(h.run(), 1);
+    assert.match(h.text(), /still working/);
+    assert.deepEqual(h.added(), []);
+  });
+}
 
 test("spawn --from refuses a worker that already has a replacement", (t) => {
   const h = world(t);

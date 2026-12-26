@@ -11,7 +11,7 @@ import { reviewOnHead } from "./reviews.mjs";
 import {
   agentAt, agentFor, capture, defaultBase, originSlug, originalBase, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
-import { handedOffTo, mergeArmed, readWorkers, sleep, targetOf } from "./state.mjs";
+import { branchesOf, handedOffTo, mergeArmed, readWorkers, sleep, targetOf } from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
 const SETTLE_MS = CONFIG.finish.settle_seconds * 1000;
@@ -114,7 +114,7 @@ function reviewerIsLive(w, pr, agents) {
 }
 
 const ownerOf = (w, pr) => Object.values(readWorkers()).findLast((other) => !isReviewer(other) && other.repo === w.repo && !other.pruned && !handedOffTo(targetOf(other)) &&
-  ([other.pushTo, other.branch].includes(pr.headRefName) || other.pr === pr.number));
+  (branchesOf(other).includes(pr.headRefName) || other.pr === pr.number));
 
 function readPr(w, slug, branch) {
   const gh = makeGhHelper();
@@ -131,7 +131,7 @@ function readReviewerFacts(w, slug) {
 
 function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
   const { number, state, isDraft, headRefOid, headRefName, mergeable } = pr;
-  const { active } = holdsOn(gh, { slug, pr: number, branches: [headRefName, w.pushTo, w.branch].filter(Boolean) }, w.repo);
+  const { active } = holdsOn(gh, { slug, pr: number, branches: [headRefName, ...branchesOf(w)] }, w.repo);
   return {
     pr: {
       number, state, isDraft, head: headRefOid, mergeable, checks: checksOf(pr),

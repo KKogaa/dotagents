@@ -4,7 +4,7 @@ import path from "node:path";
 import { die, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG } from "./config.mjs";
 import {
-  STATE, sleep, targetOf, acquireSpawnLock, readState, writeState, appendLedger, handedOffTo, mergeKey, watcherAlive,
+  STATE, sleep, targetOf, acquireSpawnLock, readState, writeState, appendLedger, branchesOf, handedOffTo, mergeKey, watcherAlive,
 } from "./state.mjs";
 import {
   gitTry, PERSONAL_OWNER, isPersonalSlug, parseRepoSlug, makeGhHelper, inspectWorktree, checkResults, ghCall, resolvePrForWorker,
@@ -80,7 +80,7 @@ function workerForPr(slug, number, branch) {
   const mine = listWorkers().filter((w) => w.role !== "reviewer" && !w.pruned && !handedOffTo(targetOf(w)) &&
     parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"])) === slug);
   return mine.find((w) => String(w.pr) === String(number)) ||
-    mine.find((w) => [w.pushTo, inspectWorktree(w.path, "main").branch || w.branch].includes(branch)) || null;
+    mine.find((w) => branchesOf(w, inspectWorktree(w.path, "main").branch || w.branch).includes(branch)) || null;
 }
 
 function startWatcher(key, token, log, repo) {
@@ -103,7 +103,7 @@ export function merge(sel, opts) {
   if (pr.state !== "OPEN") die(`${key} is ${pr.state.toLowerCase()}`);
   if (pr.isDraft) die(`${key} is a draft`);
   const worker = target.worker || workerForPr(slug, number, pr.headRefName);
-  const holds = activeHolds(gh, { slug, pr: number, branches: [pr.headRefName, worker?.pushTo, worker?.branch].filter(Boolean) }, target.repo);
+  const holds = activeHolds(gh, { slug, pr: number, branches: [pr.headRefName, ...(worker ? branchesOf(worker) : [])] }, target.repo);
   if (holds.length) {
     const problem = pr.autoMergeRequest ? disableAutoMerge(gh, slug, number, target.repo) : null;
     die(`${key} is held, not merged: ${holds.map(describeHold).join("; ")}${problem ? `; ${problem}` : ""}`);

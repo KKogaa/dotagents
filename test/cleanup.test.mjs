@@ -9,7 +9,7 @@ import { readState, writeState } from "../bin/lib/state.mjs";
 const HEAD = "a".repeat(40);
 
 function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr = null, ghFails = false, onRemote = false,
-  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj", record = {}, local = "feat" } = {}) {
+  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj", record = {}, local = "feat", board } = {}) {
   const repo = folder(t, "repo-");
   const worktree = folder(t);
   const f = fake(t, (name, args) => {
@@ -20,6 +20,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
     }
     if (name === "workmux" && args[0] === "capture") return screen;
     if (name === "sh") return "state";
+    if (name === "board" && args[0] === "status") return JSON.stringify(board ?? {});
     if (name === "workmux" && args[0] === "list") {
       return "[]";
     }
@@ -197,7 +198,20 @@ test("a replacement's open PR on the branch it pushes to is its own", (t) => {
   const own = finishedWorker(t, { ahead: 1, onRemote: true, pr, local: "feat-handoff-1", record: { branch: "feat-handoff-1", pushTo: "feat" } });
   assert.deepEqual(own.run().killed, [], own.text());
   assert.deepEqual(own.removals(), []);
+  assert.ok(own.ran(/^gh pr list .*--head feat /).length);
 });
+
+for (const [what, others, released] of [["is still recorded", { "proj:old": { name: "old", project: "proj", branch: "feat/12-x" } }, false], ["is gone", {}, true]]) {
+  test(`a dead replacement ${released ? "releases" : "does not release"} the story when the worker it continues ${what}`, (t) => {
+    const w = finishedWorker(t, { agents: false, local: "feat/12-x-handoff-1", record: { branch: "feat/12-x-handoff-1", continues: "proj:old" },
+      board: { columns: { "In Progress": [{ number: 12 }] } } });
+    const state = readState();
+    writeState({ ...state, workers: { ...state.workers, ...others } });
+    w.run();
+    assert.equal(w.removals().length, 1, w.text());
+    assert.equal(w.ran(/^board release 12/).length, released ? 1 : 0);
+  });
+}
 
 test("a replacement's open PR from its own branch is its own too", (t) => {
   const pr = { ...merged, state: "OPEN", headRefName: "feat-handoff-1" };
