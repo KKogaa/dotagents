@@ -8,7 +8,6 @@ import { spawnCmd } from "../bin/lib/runtime.mjs";
 // respond(name, args) answers first; what it returns nothing for gets the usual answer
 export function fleet(t, { live = 0, toktop, freeGb = 500, codemaxxing, trusted = true, respond = () => {} } = {}) {
   const repo = folder(t, "repo-");
-  // the throwaway HOME: a --pr worker only gets a harness that already trusts its folder
   fs.writeFileSync(path.join(os.homedir(), ".claude.json"),
     JSON.stringify({ projects: trusted ? { [repo]: { hasTrustDialogAccepted: true } } : {} }));
   const names = Array.from({ length: live }, (_, i) => `w${i}`);

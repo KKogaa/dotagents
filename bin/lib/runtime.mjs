@@ -370,12 +370,6 @@ function plannedWorktree(args, repo) {
 
 const WOULD_ASK_TRUST = "would ask to trust the folder";
 
-/**
- * For a worker on someone else's code, which gets no trust entry: why a harness would stop at
- * its folder-trust dialog in the planned worktree, or null. agy (`trust_file`) needs the exact
- * worktree path listed, Claude Code (`project_trust_file`) the main checkout trusted. Only reads
- * the lists; one that can't be read counts as not trusted.
- */
 function trustRefusal({ repo, branch, name, pr, base }) {
   const top = gitTry(repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!top) return undefined;

@@ -53,7 +53,6 @@ test("a harness marked exhausted gets no worker", (t) => {
 const AGY_LIST = path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
 const WORKTREE = "/work/proj__worktrees/pr-5";
 
-/** agy and Claude Code installed; agy trusts the listed folders. */
 function foreignFleet(t, { agyTrusts = [], claudeTrusts = true } = {}) {
   fs.mkdirSync(path.dirname(AGY_LIST), { recursive: true });
   fs.writeFileSync(AGY_LIST, JSON.stringify({ trustedWorkspaces: agyTrusts }));
