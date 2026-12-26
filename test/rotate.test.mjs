@@ -610,6 +610,52 @@ test("a replacement at its limit is not rotated before its handoff is confirmed"
   assert.deepEqual(h.w.events, []);
 });
 
+function unconfirmedAtLimit(t, handoffAs) {
+  const h = interrupted(t, { step: "starting", installed: ["claude", "agy"], ...handoffAs });
+  Object.assign(h.w.statuses, { next: "done", old: "working" });
+  h.w.screens.next = LIMIT;
+  Object.assign(CONFIG.finish, { mode: "on", rotate: "on" });
+  const next = `${h.project}:next`;
+  const hook = () => {
+    process.env.WORKMUX_WORKTREE = h.w.paths.next;
+    h.output.length = 0;
+    h.exit(() => finishCmd(undefined, { hook: true, json: true }));
+    return JSON.parse(h.output[0]).find((r) => r.worker === next);
+  };
+  const heldLines = () => (fs.existsSync(path.join(STATE_DIR, "orchestrators")) ? h.ledger().split("\n").filter((l) => l.includes(`${next} held: `)) : []);
+  return { ...h, next, hook, heldLines };
+}
+
+test("an unconfirmed replacement that nothing reruns is rotated at its limit and the kept old worker stays", (t) => {
+  const h = unconfirmedAtLimit(t, { closes: false });
+  const r = h.hook();
+  assert.deepEqual([r.step, r.taken], ["rotate", true], JSON.stringify(r));
+  assert.equal(h.added().length, 1);
+  assert.ok(!h.w.events.includes("remove old"));
+  assert.ok(h.oldThere());
+  assert.deepEqual([h.entry().step, h.entry().closes, h.entry().to], ["confirmed", false, h.next]);
+  assert.equal(h.run({ "keep-old": true }), 0, h.text());
+  assert.equal(h.added().length, 1);
+});
+
+test("a replacement is not rotated while its handoff is being confirmed, and the ledger says so once", (t) => {
+  const h = unconfirmedAtLimit(t, { closes: false });
+  const confirming = workerLock(h.target);
+  for (let i = 0; i < 3; i++) assert.deepEqual([h.hook().step, h.entry().step], ["none", "starting"]);
+  assert.deepEqual([h.w.events, h.heldLines().length], [[], 1]);
+  assert.match(h.heldLines()[0], /handoff that started it is not confirmed yet/);
+  confirming();
+  assert.equal(h.hook().taken, true, h.text());
+  assert.equal(h.added().length, 1);
+});
+
+test("a replacement left to the sweep of its old worker is held with one ledger line", (t) => {
+  const h = unconfirmedAtLimit(t, { closes: true });
+  for (let i = 0; i < 3; i++) assert.equal(h.hook().step, "none");
+  assert.deepEqual([h.w.events, h.heldLines().length, h.entry().step], [[], 1, "starting"]);
+  workerLock(h.target)();
+});
+
 test("a worker whose agent is gone after the reset is continued in the session it was in", (t) => {
   const h = limited(t, { ...noneFree, session: "team" });
   h.finish();
@@ -627,8 +673,8 @@ test("when every replacement fails the worker is parked with one ledger line", (
   assert.equal(h.lines().length, 1);
 });
 
-function interrupted(t, { closes = true, step = "confirmed" } = {}) {
-  const h = limited(t);
+function interrupted(t, { closes = true, step = "confirmed", ...options } = {}) {
+  const h = limited(t, options);
   const to = `${h.project}:next`;
   h.w.paths.next = folder(t);
   h.w.statuses.next = "working";

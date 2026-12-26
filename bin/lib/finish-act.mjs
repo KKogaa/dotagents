@@ -7,7 +7,9 @@ import { HandoffParked, rotate } from "./rotate.mjs";
 import {
   NothingAvailable, agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, runCleanup, sendContinue, workerAutonomy,
 } from "./runtime.mjs";
-import { appendLedger, isUnconfirmed, quotaWaitText, readFinish, readWorkers, saveFinish, targetOf } from "./state.mjs";
+import {
+  appendLedger, quotaWaitText, readFinish, readWorkers, saveFinish, saveHandoff, targetOf, unconfirmedSource, workerLock,
+} from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
 const NOBODY = "Nobody will answer you, so don't end your turn with a question or an offer.";
@@ -110,10 +112,40 @@ const ACTIONS = {
 
 const ledger = (w, text, max = 400) => appendLedger(w.repo, `finish: ${targetOf(w)} ${oneLine(text, max)}`);
 
+const UNCONFIRMED = "the handoff that started it is not confirmed yet";
+
+/**
+ * The source's lock is held while its handoff is confirmed. A sweep finishes a handoff that closes its old worker; nothing
+ * reruns one that keeps it, so that one is confirmed here, before a later handoff could start a second replacement.
+ */
+function holdForHandoff(target) {
+  const source = unconfirmedSource(target);
+  if (!source) return null;
+  const release = workerLock(source);
+  if (!release) return UNCONFIRMED;
+  try {
+    const entry = saveHandoff(source, (e) => (e?.step === "starting" && !e.closes ? { ...e, step: "confirmed" } : e));
+    return entry?.step === "starting" ? UNCONFIRMED : null;
+  } finally {
+    release();
+  }
+}
+
+/** Once per commit, not once per sweep. */
+function logHeld(w, head) {
+  if (readFinish(targetOf(w), head).held) return;
+  saveFinish(targetOf(w), head, (entry) => ({ ...entry, held: true }));
+  appendLedger(w.repo, `finish: ${targetOf(w)} held: ${UNCONFIRMED}`);
+}
+
 /** The facts took a while to read: what makes the step wrong is read again right before it. */
 function changedSince(w, facts, head) {
+  const held = facts.turn === "limit" ? holdForHandoff(targetOf(w)) : null;
+  if (held) {
+    logHeld(w, head);
+    return held;
+  }
   if (readFinish(targetOf(w), head).parked) return "it was parked while the facts were read";
-  if (facts.turn === "limit" && isUnconfirmed(targetOf(w))) return "the handoff that started it is not confirmed yet";
   if (workerAutonomy(w) !== "codemaxxing") return "codemaxxing was turned off";
   const agents = workmux.status();
   if (!agents) return "workmux could not say what it is doing";
