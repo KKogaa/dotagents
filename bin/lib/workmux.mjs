@@ -102,6 +102,11 @@ export function sessionId(paneId, workdir) {
   return null;
 }
 
+/** workmux's global on_turn_end setting as {command, enabled}, or null when this workmux has no `turn-end`. */
+export const turnEndStatus = () => json(run(["turn-end", "status", "--json"]));
+
+export const supportsDenyCheck = () => run(["codemaxxing", "check", "--help"]).code === 0;
+
 const BOARD_SCHEMA = 1;
 
 export const supportsBoard = () => json(run(["board", "schema"]))?.v === BOARD_SCHEMA;
