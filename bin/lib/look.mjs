@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
+import { TERMINAL } from "./config.mjs";
 import { UI_LINE, asksHuman, copilotQuestionForm, openAnyDialog, permissionDialog, screenLines } from "./panes.mjs";
 
-const TAIL_LINES = 12;
 const BULLET = String.raw`^(?:(?:[-*•●⏺✦]|#+)\s+)*`;
 const MARKER = new RegExp(`${BULLET}(?:\\*\\*)?(?:Final report:(?:\\*\\*)?\\s*(?:\\*\\*)?)?NEEDS DIRECTION\\b(?!\\W*(?:none|no|n/a)\\W*$)`);
 const FINAL_REPORT = new RegExp(`${BULLET}(?:\\*\\*)?Final report:`);
@@ -63,7 +63,7 @@ function askedIn(lines) {
   const waits = report < 0 ? null : paragraphs(shown.slice(report)).flatMap((p) => p.split(/(?<=[.!?])\s+/))
     .find((s) => WAITS.test(s) && !WAITS_NOT.test(s) && LOOK.test(s));
   if (waits) return waits;
-  const from = shown.map((l, i) => (l ? i : -1)).filter((i) => i >= 0).at(-TAIL_LINES) ?? 0;
+  const from = shown.map((l, i) => (l ? i : -1)).filter((i) => i >= 0).at(-TERMINAL.gate_lines) ?? 0;
   const tail = shown.slice(from);
   const asking = report < 0 ? paragraphs(tail) : paragraphs(tail).slice(-1);
   const questions = asking.flatMap(questionsIn);
@@ -78,7 +78,7 @@ export function lookOnScreen(text, harness) {
   if (dialog) return lookInDialog(dialog, harness);
   if (permissionDialog(text)) return null;
   const form = harness === "copilot" ? copilotQuestionForm(text) : null;
-  if (form && (LOOK.test(form.question) || LOOK_CONTEXT.test(trimmed(text).slice(-2 * TAIL_LINES).join(" ")))) return form.question;
+  if (form && (LOOK.test(form.question) || LOOK_CONTEXT.test(trimmed(text).slice(-2 * TERMINAL.gate_lines).join(" ")))) return form.question;
   return askedIn(turnLines(text));
 }
 

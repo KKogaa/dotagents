@@ -822,13 +822,14 @@ function lookAsked(w, agent, text) {
 }
 
 export function readLookFacts(w, agent, text) {
-  const asked = agent && text ? lookAsked(w, agent, text) : null;
+  const isAsking = Boolean(agent && text) && (endedTurn(agent) || openHumanPrompt(text, w.harness));
+  const asked = isAsking ? lookAsked(w, agent, text) : null;
   const hold = lookHoldOn(w);
   const saved = readLastLook(targetOf(w));
   const isSaved = Boolean(saved) && saved.runId === (w.runId ?? null);
   if (asked) return { question: asked, hold, isNew: !isSaved || saved.key !== lookKey(w, asked) };
   if (!hold) return null;
-  const question = isSaved ? saved.question : (agent && text && asksSomething(text, w.harness) ? gateQuestion(text) : null);
+  const question = isSaved ? saved.question : (isAsking && asksSomething(text, w.harness) ? gateQuestion(text) : null);
   return { question, hold, isNew: false };
 }
 
@@ -839,6 +840,8 @@ export function recordLook(w, { question, hold, isNew }) {
   }).hold;
   saveLastLook(targetOf(w), { key: lookKey(w, question), question, runId: w.runId ?? null });
   appendLedger(w.repo, `waiting on the human (codemaxxing): ${targetOf(w)} asks about the look: ${oneLine(question, 300)}`);
+  const problem = !hold && w.pr ? stopAutoMerge(makeGhHelper(), on.slug, w.pr, w.repo) : null;
+  if (problem) appendLedger(w.repo, `${targetOf(w)} is held for the look, but ${problem}`);
   return on;
 }
 

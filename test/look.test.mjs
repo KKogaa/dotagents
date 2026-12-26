@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { claudeDialog } from "../bin/lib/claude-dialog.mjs";
 import { parseArgs } from "../bin/lib/cli.mjs";
+import { workerState } from "../bin/lib/foreman.mjs";
 import { addHold, listHolds } from "../bin/lib/holds.mjs";
 import { lookInMessage, lookOnScreen } from "../bin/lib/look.mjs";
 import { handoff } from "../bin/lib/rotate.mjs";
@@ -58,7 +59,7 @@ test("a message is read whole, without a screen's prompt", () => {
   assert.equal(lookInMessage(null), null);
 });
 
-function session(t, { screen, status = "done", codemaxxing = true, closes = true, ...record }) {
+function session(t, { screen, status = "done", codemaxxing = true, closes = true, autoMerge = false, ...record }) {
   const worktree = folder(t);
   const state = { screen, status, at: null };
   const f = fake(t, (name, args) => {
@@ -75,7 +76,7 @@ function session(t, { screen, status = "done", codemaxxing = true, closes = true
     if (name === "git" && args.includes("--show-toplevel")) return worktree;
     if (name === "git" && args.includes("--git-common-dir")) return path.join(worktree, ".git");
     if (name === "git" && args.includes("status")) return "";
-    if (name === "gh" && args[1] === "view") return JSON.stringify({ headRefName: "feat", autoMergeRequest: null });
+    if (name === "gh" && args[1] === "view") return JSON.stringify({ headRefName: "feat", autoMergeRequest: autoMerge ? {} : null });
     if (name === "gh" || name === "git") return { status: 1 };
   });
   writeState({ workers: { "proj:w": { name: "w", project: "proj", repo: worktree, path: worktree, branch: "feat", runId: "r1",
@@ -246,3 +247,36 @@ test("a hold on the look and another human hold on the same PR are released apar
   assert.equal(release("--human", "--look"), 1, "the password hold is still there");
   assert.deepEqual(listHolds().map((h) => h.reason), ["needs a password"]);
 });
+
+for (const [what, screen] of [
+  ["the task's own text", "❯ Can you also change the button color on the home page?"],
+  ["a question it asks itself", "● Which layout fits best here?"],
+]) {
+  test(`a working agent isn't held for ${what}`, (t) => {
+    const s = session(t, { screen, status: "working" });
+    s.run(() => notifyCmd("proj:w", "Rebase on main"));
+    assert.ok(s.ran(/^workmux send/).length, s.text());
+    assert.deepEqual(listHolds(), []);
+  });
+}
+
+test("a new look hold turns off an armed auto-merge", (t) => {
+  const s = session(t, { screen: PLAIN, pr: 7, autoMerge: true });
+  assert.equal(wait(s), 2, s.text());
+  assert.equal(s.ran(/^gh pr merge 7 .*--disable-auto/).length, 1);
+  assert.match(s.ledger(), /held for the look, but could not turn auto-merge off/);
+  wait(s);
+  assert.equal(s.ran(/^gh pr merge 7 .*--disable-auto/).length, 1);
+});
+
+for (const [what, screen, status, expected] of [
+  ["a report that needs a direction", MARKED, "done", "gated"],
+  ["a finished report", "Final report: done", "done", "ended"],
+  ["a working agent", "● Which layout fits best here?", "working", "running"],
+]) {
+  test(`foreman sees ${what} as ${expected}`, (t) => {
+    const s = session(t, { screen, status });
+    const agents = [{ worktree: "w", project: "proj", status, pane_id: "%1", workdir: s.worktree, updated_ts: Math.ceil(s.now() / 1000) + 1 }];
+    assert.equal(workerState(readWorkers()["proj:w"], agents).state, expected);
+  });
+}
