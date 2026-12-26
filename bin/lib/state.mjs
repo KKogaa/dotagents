@@ -210,6 +210,9 @@ export function unfinishedHandoff(target, state = readState()) {
   return entry?.closes && entry.step !== "closed" && state.workers?.[entry.to] ? entry.to : null;
 }
 
+export const isUnconfirmed = (target, state = readState()) =>
+  Object.values(state.handoffs ?? {}).some((entry) => entry.to === target && entry.step === "starting");
+
 const newFinish = (head) => ({ head, turnId: null, step: null, tries: {}, actions: 0, parked: null });
 
 /** What `finish` did for a worker. Its tries and its parking hold for one commit; only `actions` outlives it. */

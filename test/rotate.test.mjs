@@ -587,6 +587,39 @@ test("after its last handoff in a row a limited worker is parked with one ledger
   assert.match(h.lines()[0], /parked: .*4 handoffs in a row/);
 });
 
+test("a failed replacement that is kept is parked, not rotated into a third worker", (t) => {
+  const h = limited(t, { turns: [{ ...WORKING, dirty: " M src/a.js\0", later: AT_LIMIT }, WORKING], installed: ["agy", "claude"] });
+  assert.equal(h.finish().taken, true, h.text());
+  assert.equal(h.added().length, 2);
+  h.finish();
+  const rows = JSON.parse(h.output[0]);
+  assert.deepEqual(rows.map((r) => r.state).sort(), ["parked", "working"], h.text());
+  assert.equal(h.added().length, 2);
+});
+
+test("a replacement at its limit is not rotated before its handoff is confirmed", (t) => {
+  const h = interrupted(t, { step: "starting" });
+  Object.assign(h.w.statuses, { next: "done", old: "working" });
+  h.w.screens.next = LIMIT;
+  process.env.WORKMUX_WORKTREE = h.w.paths.next;
+  Object.assign(CONFIG.finish, { mode: "on", rotate: "on" });
+  h.output.length = 0;
+  h.exit(() => finishCmd(undefined, { hook: true, json: true }));
+  const [r] = JSON.parse(h.output[0]);
+  assert.deepEqual([r.worker, r.step, r.why], [`${h.project}:next`, "none", "the handoff that started it is not confirmed yet"]);
+  assert.deepEqual(h.w.events, []);
+});
+
+test("a worker whose agent is gone after the reset is continued in the session it was in", (t) => {
+  const h = limited(t, { ...noneFree, session: "team" });
+  h.finish();
+  h.w.statuses.old = null;
+  sleep(3 * HOUR);
+  assert.equal(h.finish().taken, true, h.text());
+  const { args } = h.added()[0];
+  assert.equal(args[args.indexOf("--parent-session") + 1], "team");
+});
+
 test("when every replacement fails the worker is parked with one ledger line", (t) => {
   const h = limited(t, { turns: [GONE, GONE], installed: ["claude", "agy", "copilot", "codex"] });
   assert.equal(h.finish().step, "park", h.text());

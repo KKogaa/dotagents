@@ -10,7 +10,7 @@ import {
   AUTONOMY_LINE, FIRST_TURN_TIMEOUT, NothingAvailable, agentFor, asSnapshot, capture, chooseOrThrow, exportChanges, finalLog, hasQuotaMark, isCodemaxxing, oneLine, pacing, pollTurn, pushBranch, reserveChoice, resolveWorker, runCleanup, sendContinue, spawnWorker, stampNow, stillWorking, targetByDifficulty, trustRefusal, workerWindowOpen,
 } from "./runtime.mjs";
 import {
-  STATE, FleetError, appendLedger, handedOffTo, isAhead, readState, readWorkers, releaseSpawnReservation, saveHandoff, sleep, targetOf, workerLock,
+  STATE, FleetError, appendLedger, handedOffTo, isAhead, readState, readWorkers, releaseSpawnReservation, saveFinish, saveHandoff, sleep, targetOf, workerLock,
 } from "./state.mjs";
 import { diskShortage } from "./worker-disk.mjs";
 import * as workmux from "./workmux.mjs";
@@ -95,6 +95,7 @@ function planHandoff(w, opts) {
     reason,
     target: targetByDifficulty(requested, { branch: w.branch, repo: w.repo, pr: w.pr }),
     autonomy: opts.codemaxxing || isCodemaxxing(w) ? "codemaxxing" : undefined,
+    session: opts.session,
     skip: resetPassed ? new Set() : handoffSkip(w.harness, fromModel),
     log: saveScreen(w),
     changes: saveChanges(w),
@@ -200,7 +201,7 @@ function startReplacement(w, plan, skip) {
       files: plan.changes?.files.length ?? 0, oldHead: plan.oldHead, log: plan.log, branch: names.branch,
     }));
     spawnWorker({ role, choice, target: plan.target, branch: names.branch, task: fs.readFileSync(taskFile, "utf8"),
-      repo: w.repo, base: w.branch, name: names.name, from: target, why: plan.why, source: w, reservation, autonomy: plan.autonomy });
+      repo: w.repo, base: w.branch, name: names.name, from: target, why: plan.why, source: w, reservation, autonomy: plan.autonomy, session: plan.session });
     return { entry: readState().handoffs[target], shown: shownPlan(w, plan, names, choice, taskFile) };
   } catch (e) {
     if (!reservation.created) releaseSpawnReservation(reservation);
@@ -243,10 +244,15 @@ function discard(w, replacement, turn) {
   } catch (e) {
     problem = e.message;
   }
+  const kept = item?.action === "killed" ? null : item?.skipReasons.join("; ") || problem;
+  if (kept) {
+    const head = headOf(replacement);
+    saveFinish(targetOf(replacement), head, (e) => ({ ...e, parked: { why: `it failed as the replacement of ${targetOf(w)}`, head } }));
+  }
   saveHandoff(targetOf(w), () => null);
   return {
     worker: targetOf(replacement), harness: replacement.harness, model: replacement.model, outcome: turn.outcome,
-    removed: item?.action === "killed", ...(item?.action === "killed" ? {} : { kept: item?.skipReasons.join("; ") || problem }),
+    removed: !kept, ...(kept ? { kept } : {}),
   };
 }
 

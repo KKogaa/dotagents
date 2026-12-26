@@ -6,7 +6,7 @@ import { HandoffParked, rotate } from "./rotate.mjs";
 import {
   NothingAvailable, agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, runCleanup, sendContinue, workerAutonomy,
 } from "./runtime.mjs";
-import { appendLedger, quotaWaitText, readWorkers, saveFinish, targetOf } from "./state.mjs";
+import { appendLedger, isUnconfirmed, quotaWaitText, readFinish, readWorkers, saveFinish, targetOf } from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
 const NOBODY = "Nobody will answer you, so don't end your turn with a question or an offer.";
@@ -71,13 +71,14 @@ function handoff(w, facts, { unlock }) {
 }
 
 function rotateWorker(w, facts, why) {
+  const { stoppedUntil, session } = facts.wait ?? {};
   try {
-    const { spawned, old } = rotate(w, { spawn: true, codemaxxing: true, why, stoppedUntil: facts.wait?.stoppedUntil });
+    const { spawned, old } = rotate(w, { spawn: true, codemaxxing: true, why, stoppedUntil, session });
     return old?.kept ? { ok: false, note: `handed off to ${spawned}, but the old worker is kept: ${old.kept}` } : { ok: true, note: `handed off to ${spawned}` };
   } catch (e) {
     if (e instanceof HandoffParked) return { ok: false, park: !e.mayRetry, note: e.message };
     if (!(e instanceof NothingAvailable)) throw e;
-    const wait = { until: e.resetsAt, stoppedUntil: e.stoppedUntil };
+    const wait = { until: e.resetsAt, stoppedUntil: e.stoppedUntil, session: workmux.sessionOf(agentFor(w, workmux.status())?.pane_id) ?? session };
     return { ok: false, wait, started: e.started, note: `${quotaWaitText(wait)}: ${e.message}` };
   }
 }
@@ -113,7 +114,9 @@ const ACTIONS = {
 const ledger = (w, text, max = 400) => appendLedger(w.repo, `finish: ${targetOf(w)} ${oneLine(text, max)}`);
 
 /** The facts took a while to read: what makes the step wrong is read again right before it. */
-function changedSince(w, facts) {
+function changedSince(w, facts, head) {
+  if (readFinish(targetOf(w), head).parked) return "it was parked while the facts were read";
+  if (facts.turn === "limit" && isUnconfirmed(targetOf(w))) return "the handoff that started it is not confirmed yet";
   if (workerAutonomy(w) !== "codemaxxing") return "codemaxxing was turned off";
   const agents = workmux.status();
   if (!agents) return "workmux could not say what it is doing";
@@ -157,7 +160,7 @@ function waitForReset(w, next, { wait, started, note }, { turnId, wait: before }
 export function takeStep(w, next, facts, ctx) {
   const { step, why } = next;
   if (isReportOnly(step) && facts.turn !== "subagent") return { ...next, taken: false };
-  const changed = changedSince(w, facts);
+  const changed = changedSince(w, facts, ctx.head);
   if (changed) return { ...next, step: "none", why: changed, taken: false };
   if (facts.turn === "subagent") return nudgeSubagent(w, next);
   if (step === "park") return park(w, next, ctx.head);

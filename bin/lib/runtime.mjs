@@ -471,9 +471,9 @@ const baseIsContinuedBranch = (w) => Boolean(w.pushTo && !w.continues);
 export const originalBase = (w) => (baseIsContinuedBranch(w) ? null : w.base ?? null);
 
 /** Outside tmux (the timed sweep) workmux can only guess the session: a replacement opens where the worker it continues is. */
-function sessionArgs(source) {
+function sessionArgs(source, savedSession) {
   if (!source || process.env.TMUX_PANE || !workmux.addSupports("--parent-session")) return [];
-  const session = workmux.sessionOf(agentFor(source, workmux.status())?.pane_id);
+  const session = workmux.sessionOf(agentFor(source, workmux.status())?.pane_id) ?? savedSession;
   return session ? ["--parent-session", session] : [];
 }
 
@@ -482,7 +482,7 @@ function sessionArgs(source) {
  * fleet worker rules followed by the task. Throws FleetError.
  */
 export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, why,
-  source = from ? readWorkers()[from] : null, reservation, autonomy, hold, givenParent = null }) {
+  source = from ? readWorkers()[from] : null, reservation, autonomy, hold, session, givenParent = null }) {
   const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
   const localBranch = branch || (pr ? `pr-${pr}` : null);
@@ -516,7 +516,7 @@ export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
     ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice, source, why)] : []),
     ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice, runId, parentRunId) : []),
-    ...sessionArgs(source),
+    ...sessionArgs(source, session),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   let trustDir;
   let trusted;
