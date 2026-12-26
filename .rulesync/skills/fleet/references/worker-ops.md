@@ -116,8 +116,19 @@ on `fleet-worker wait` or `fleet-worker send` and reading its output.
   the old branch, where any PR lives) for the next available candidate. For agy it uses
   the model the worker was spawned with, so it can move from Gemini to agy Claude;
   `--from-model <model>` overrides it, and a worker `spawn` didn't start skips all of agy
-  unless one pool is marked. Show the human the plan, then run it or pass `--spawn`.
-  Leave the old worker alone; the human decides whether to remove it.
+  unless one pool is marked. Show the human the plan, then pass `--spawn`.
+- With `--spawn` the handoff also closes the old worker. It waits for the replacement's first
+  turn, then removes the old window and worktree if the old commits are in the new branch, the
+  uncommitted work was handed over (work changed since the patch is sent as a second one) and
+  the old worker is not working. The old local branch always stays. Otherwise the old worker is
+  kept and the output and ledger say why; run the same command again to finish. `--keep-old`
+  never removes it.
+- A worker gets one replacement: a second `handoff` starts nothing and names it.
+- A replacement that never starts or is at a limit is removed only if it did nothing; one other
+  candidate is tried (`handoff.max_tries`), then the old worker stays and the ledger says so.
+  After `handoff.max_rotations` (4) handoffs in a row the next one is refused.
+- The replacement keeps the old worker's PR, remote branch, holds, base and orchestrator. Its
+  label ends in `· continues <old> (<why>)`, and `fleet-worker list` shows `continues` and `why`.
 
 ## Token budget and compaction
 
@@ -334,7 +345,7 @@ Between stories run `~/.aiglobal/bin/finding-kinds repeated`. For a listed kind,
   `~/.aiglobal/bin/finding-kinds record <owner/repo> <pr>`.
 
 A worker that ends with "Needs a stronger model" (3 reviews not passed) is continued with
-`fleet-worker handoff <worker> --agent hard --why stuck`; keep its window until then.
+`fleet-worker handoff <worker> --agent hard --why stuck --spawn`; keep its window until then.
 
 ## Worker cleanup
 
@@ -394,7 +405,7 @@ armed by `fleet-merge`; non-personal: PR created, reviewer passed, clean) or aba
 
 ## Dashboard label
 
-`spawn` and `handoff` pass `--label "<agent> · <model>/<effort>"` (e.g. `developer · sonnet/medium`; no `/effort` when there is none) to `workmux add`, so the dashboard shows who runs there. Support is detected once per run from `workmux add --help`; older workmux gets no flag.
+`spawn` and `handoff` pass `--label "<agent> · <model>/<effort>"` (e.g. `developer · sonnet/medium`; no `/effort` when there is none; a replacement adds `· continues <old> (<why>)`) to `workmux add`, so the dashboard shows who runs there. Support is detected once per run from `workmux add --help`; older workmux gets no flag.
 
 ## Caps ramp up toward the reset (`quota.ramp`)
 

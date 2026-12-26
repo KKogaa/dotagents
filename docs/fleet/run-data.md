@@ -190,7 +190,8 @@ Written once `workmux add` succeeds. No row if it fails.
 
 ### `handoff`
 
-Written on the parent run. No row when the handoff is skipped.
+Written on the parent run once the replacement's first turn is confirmed. No row when the handoff is
+skipped or for a replacement that failed.
 
 | Field | Type | Meaning |
 |---|---|---|
