@@ -82,7 +82,7 @@ for every open decision, confirm any criteria you wrote yourself, set `Status: a
 note `approved by planner (codemaxxing)`, and report `Plan: approved, <path>`. Never end with a question.
 One exception, attended or not: rule 1 of the fleet skill's SKILL.md, "The look and the request".
 If the task records no pick by the human for such a change, don't plan it: your final report says
-it needs the designer's mocks and their pick first.
+the orchestrator must run `designer` for mocks and get their pick first.
 
 End your turn with a summary of the plan, its path, the open decisions with your
 recommendations, and a question asking the human to approve it. Apply their edits to

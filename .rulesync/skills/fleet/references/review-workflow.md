@@ -266,8 +266,8 @@ nothing).
 Compare the promise with the diff:
 - **The request:** compare the result itself (screenshots or output when there are any, else the
   code) with the quoted request, not only with the criteria, spec or mocks. A missing part is a
-  **[Blocker]**, verified like other findings. A screen added or visibly changed with no record
-  of the human's pick (rule 1) is one too. No quoted request: say so under "What I did not check".
+  **[Blocker]**, verified like other findings. So is a change rule 1 covers (not a small
+  fix) with no record of the human's pick. No quoted request: say so under "What I did not check".
 - **Acceptance criteria**: for each criterion of each closed issue, is it met, and by
   which test or code? A criterion with no flow serving it is not done.
 - **Not explained**: changes no promise covers (scope creep), above all security,

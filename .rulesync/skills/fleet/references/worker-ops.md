@@ -113,7 +113,8 @@ Your part of the two rules in [SKILL.md](../SKILL.md#the-look-and-the-request):
 - **Hold rule 1 work.** A report with mocks isn't finished work, codemaxxing or not. Show the
   human the mock paths, the recommendation and the differences, and end your turn with the
   question. Until they answer, spawn nothing for that change, and don't `send`, `finish` or
-  merge it along. Note it in the ledger as waiting on the human; other work goes on. Then hand
+  merge it along. If it already has a PR, `fleet-worker hold <pr> --reason "look not approved" --until human`
+  (it blocks the merge, not a push). Note it in the ledger as waiting on the human; other work goes on. Then hand
   off with their pick, quoted.
 - **Differences.** For each one the designer lists, send it back or ask the human. You never
   approve one yourself.

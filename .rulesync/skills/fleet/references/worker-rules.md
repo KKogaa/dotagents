@@ -44,7 +44,8 @@ and in the PR body under "Decisions taken without the human", and go on.
 `~/.claude/skills/fleet/SKILL.md`, agy `~/.gemini/config/plugins/dotagents/skills/fleet/SKILL.md`;
 reading that section isn't loading the skill). Don't pick for them and don't ask: finish your turn
 as done with a `Final report:` that says it waits on their pick, with the mocks, your
-recommendation and the differences from the request. The orchestrator asks them.
+recommendation and the differences from the request. The orchestrator asks them. This report is
+the one exception to "never write that line while you wait on the human".
 
 If a story truly can't
 continue, park it (comment why, add `needs-decision`, `board release`) and start the next one;
