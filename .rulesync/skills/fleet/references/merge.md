@@ -17,8 +17,9 @@ A hold keeps a PR from merging ([worker-ops](worker-ops.md#running-workers) says
 ## Merging without waiting for CI
 
 When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only; arguments
-`<pr|worker> [--repo <dir>]`) returns at once:
+`<pr|worker> [--repo <dir>] [--head <full sha>]`) returns at once:
 
+- With `--head`, it refuses when the PR's head is another commit, so only the reviewed one merges.
 - It enables GitHub auto-merge when the repo allows it **and** the base branch has required
   checks (without any, GitHub would merge with CI still pending). Otherwise its watcher
   squash-merges once every check passed.
