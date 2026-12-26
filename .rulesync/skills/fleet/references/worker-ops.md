@@ -302,30 +302,22 @@ yourself. A window can't be turned off while the project is on. Run it at start 
 gate; attended changes nothing.
 
 `spawn` records the orchestrator window that started a worker. When a codemaxxing worker stopped short
-of a merged PR, run `fleet-worker finish <worker>`: it takes the one next step (tell the worker to go on,
-answer it, start a reviewer or a developer on its PR, hand it off to `hard`, `fleet-merge`, or remove it)
-and prints the state, the step and the facts behind it. `--dry-run` only prints them.
+of a merged PR, run `fleet-worker finish <worker>`: it takes the one next step (tell or answer the worker,
+push and open the PR, start a reviewer or developer, hand it off, `fleet-merge`, or remove it) and prints
+the step and the facts behind it. `--dry-run` only prints them.
 
-- It reads the worker's autonomy from that window's switch, the project and the global setting as they
-  are now, not from its prompt or record, and does nothing when none is on or can be read.
+- It does nothing unless codemaxxing is on **now** (that window's switch, the project or the global setting),
+  whatever the prompt or record says.
 - It takes a step once per turn and `finish.max_tries` times per commit, then parks the worker with the
   reason in the ledger. A new commit or `--retry` lets it go on.
-- For an agent that is gone or was asked twice, it pushes the worker's own branch and opens the PR itself. It
-  commits only when the agent is gone and its window is closed: tracked files only, and the ledger names the
-  untracked ones. Such a PR is a draft, and one developer is started to finish it. Nobody ran the project's
-  fast checks then: the repo's git hooks, the review and CI are its checks. It parks the worker instead when
-  a file looks like it holds a secret, or when `workmux codemaxxing check` refuses the command or can't be
-  asked: read the reason in the ledger.
-- A worker at a usage limit is handed off to the next harness, by the same code as `handoff --spawn`, and a
-  handoff that was cut short is finished. With no harness free it waits: the ledger gets one line with each
-  candidate's reason and the soonest reset, `fleet-worker list` shows `waiting for quota until 05:50Z`, and
-  the first run after that reset starts a new worker. It never picks a paid option. After
-  `handoff.max_rotations` (4) handoffs in a row it is parked. A transient rate limit is not rotated.
-- `finish --hook` (workmux's `on_turn_end`) and `finish --all` (every 10 minutes, before the timed cleanup) do
-  this without you, as `finish.mode` in `fleet-models.json` says: `off`, `dry-run` (the default: they only log
-  the step to `~/.local/state/dotagents/finish.jsonl`) or `on`. `finish.rotate` takes
-  the same values for what happens at a usage limit: a real rotation needs `finish.mode` and `finish.rotate`
-  both `on`, and any other pair only logs it or does nothing. A `finish <worker>` you type always acts.
+- It commits for a worker only when the agent is gone and its window closed: tracked files only, into a draft
+  PR that one developer finishes. It parks instead on a possible secret or a command the deny rules refuse.
+- At a usage limit it hands the worker off (never to a paid option) or, with no harness free, waits for the
+  soonest reset; after `handoff.max_rotations` handoffs in a row it parks it.
+- Run unasked (workmux's `on_turn_end`, and a sweep every 10 minutes), it follows `finish.mode`: `off`,
+  `dry-run` (default: only logs to `~/.local/state/dotagents/finish.jsonl`, nothing acts) or `on`; a
+  rotation also needs `finish.rotate` `on`. A typed `finish <worker>` always acts. Setup: the README's
+  "Finishing stopped workers".
 
 Under codemaxxing:
 
@@ -338,10 +330,10 @@ Under codemaxxing:
   the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`).
 - Merge as each repo's profile merge policy says. To keep a PR unmerged, record a hold
   ([Running workers](#running-workers)); the worker still runs `fleet-merge`, which refuses it.
-- Fix errors yourself: exit 4 or 6 → `fleet-worker handoff <worker> --spawn` (exit 4 is rotated for you
-  while `finish.mode` and `finish.rotate` are both `on`); 7 → `wait
-  --retry-rate-limit`; 5 → nudge (`send`); red CI or conflicts → the worker, or a fixer
-  (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is
+- Fix errors yourself: a worker that stopped short (exit 4 or 6, red CI, conflicts) →
+  `fleet-worker finish <worker>`, but one gone before it made anything →
+  `fleet-worker handoff <worker> --spawn` (`finish` would only remove it); a removed worker's PR →
+  `spawn developer --pr <n> --codemaxxing`; 7 → `wait --retry-rate-limit`; 5 → nudge (`send`). When a codemaxxing merge fails and its worker is
   gone, `fleet-merge` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,
   `fixAttempts` in the merge entry), and notes it in the ledger.
 - No agent ends its turn with a question to the human. A denied or refused step is skipped,
@@ -366,7 +358,8 @@ Between stories run `~/.aiglobal/bin/finding-kinds repeated`. For a listed kind,
   `~/.aiglobal/bin/finding-kinds record <owner/repo> <pr>`.
 
 A worker that ends with "Needs a stronger model" (3 reviews not passed) is continued with
-`fleet-worker handoff <worker> --agent hard --why stuck --spawn`; keep its window until then.
+`fleet-worker finish <worker>` (attended: `handoff <worker> --agent hard --why stuck --spawn`); keep
+its window until then.
 
 ## Worker cleanup
 

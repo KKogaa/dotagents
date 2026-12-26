@@ -408,7 +408,7 @@ changes small, root-cause focused, and backed by behavioral tests.
     **still open**: stop
     patching, find the cause and rethink the design, then push. **3 reviews** with findings
     left: stop fixing. Below Opus, end your turn (no `Final report:`) with "Needs a stronger
-    model": the orchestrator runs `fleet-worker handoff <worker> --agent hard --why stuck`.
+    model": the orchestrator continues it on a stronger one.
     On Opus already, split the PR into smaller ones (attended: propose the split first).
   - **Resolve fixed threads after the second review**: after the re-review completes,
     resolve every PR review thread whose finding was confirmed

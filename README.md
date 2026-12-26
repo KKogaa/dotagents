@@ -106,7 +106,8 @@ Everything runs inside WSL; Windows only hosts it. Work through this list in ord
    In Claude Code, add its marketplace and install
    `inic-pr-review@inic-pr-review-marketplace` (`/plugin`); in agy, put it in
    `~/.gemini/config/plugins/inic-pr-review/`.
-8. **workmux** (runs fleet workers). Install it and tmux, then run
+8. **workmux** (runs fleet workers). Install it
+   (`cargo install --git https://github.com/KKogaa/workmux --locked`) and tmux, then run
    `workmux setup --hooks` in a terminal so workmux can see each harness's status
    (`doctor` checks both). `fleet-worker spawn` trusts each agy worker's worktree for you
    (it adds the exact path to `trustedWorkspaces` in
@@ -274,6 +275,38 @@ The fleet ran in ao until the `fleet-pre-workmux` tag. Moving to workmux lost:
   status through the hooks `workmux setup --hooks` installs, and `workmux capture` only
   works for an agent it tracks.
 
+## Finishing stopped workers
+
+`fleet-worker finish` takes a codemaxxing worker that stopped short on to a merged PR (`KKogaa`
+repos) or a reviewed one (other owners); attended work is never touched. Turned on, it runs at each
+turn end and in a sweep every 10 minutes. It is off on a new machine until you turn it on.
+
+1. **Install both tools:** first the workmux fork
+   (`cargo install --git https://github.com/KKogaa/workmux --locked`, then `workmux setup --hooks`),
+   then this repo (`./setup.sh`, or `git pull` and `bin/dotagents setup`): setup writes the sweep
+   timer only when workmux is on `PATH`. The sweep needs Linux with systemd; elsewhere run
+   `fleet-worker finish --all` from a scheduler.
+2. **Turn on.** In `~/.config/dotagents/fleet-models.local.json` (under `$XDG_CONFIG_HOME` if set), merge:
+
+   ```json
+   {"finish": {"mode": "on", "rotate": "on"}}
+   ```
+
+   and in `~/.config/workmux/config.yaml` (neither setup nor doctor edits it):
+
+   ```yaml
+   on_turn_end:
+     command: "~/.aiglobal/bin/fleet-worker finish --hook"
+   ```
+
+   `mode` is `off`, `dry-run` (the default: only logs to `~/.local/state/dotagents/finish.jsonl`) or
+   `on`. `rotate` is the same for a worker at a usage limit, and needs `mode` on too. Codemaxxing
+   itself is a separate switch, also off until you turn it on.
+3. **Check:** `bin/dotagents doctor`, section "Finishing stopped workers", names whatever is missing.
+   `fleet-worker finish <worker> --dry-run` shows the next step for one worker.
+4. **Turn off:** set `"mode": "off"` (and `"rotate": "off"`). That stops both the turn-end hook and the
+   sweep; a `finish <worker>` you type still acts.
+
 ## Models: which harness runs what
 
 The fleet runs on **Claude Code** and **agy** (Antigravity CLI). rulesync has no agy
@@ -305,7 +338,7 @@ fleet-route mark agy exhausted --for 5h    # agy hit its quota: skip it for 5 ho
 fleet-route sync                           # mark quotas from workers' output, agy logs, repeated errors
 fleet-worker handoff <worker> [--spawn]    # move a stopped worker to the next harness or pool, then close it (--keep-old: don't)
 fleet-worker finish <worker> [--dry-run]   # take a stopped codemaxxing worker's next step towards a merged PR
-fleet-worker finish --all [--dry-run]      # the same for every codemaxxing worker; `finish.mode` in fleet-models.json: off, dry-run (default) or on; `finish.rotate` likewise for workers at a usage limit (a rotation needs both on)
+fleet-worker finish --all [--dry-run]      # the same for every codemaxxing worker (see "Finishing stopped workers"); `finish.mode` in fleet-models.json: off, dry-run (default) or on; `finish.rotate` likewise for workers at a usage limit (a rotation needs both on)
 fleet-route foreman-digest [--days n] [--dry-run]   # weekly: one ntfy push ($NTFY_URL) grouping what foreman merged by source, with parked counts and quota used; an empty week says nothing ran and why
 fleet-route foreman-cycle [--project o/n]   # foreman's policy command: next approved board story, else a red default branch or code-scanning alert, within its quota slice; with nothing left, up to 3 `needs-decision` proposals a week from product-explorer; beside work in flight only a story of another epic with disjoint "Boundaries:" files; labels parked stories needs-decision; answers `idle` while GitHub is unavailable (rate limit, 5xx, network); contract JSON on stdin
 fleet-worker cleanup [--kill]              # list (or safely remove) finished workers

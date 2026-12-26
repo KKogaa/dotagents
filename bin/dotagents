@@ -17,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadFleetConfig } from "./lib/config-loader.mjs";
 import * as workmux from "./lib/workmux.mjs";
+import { INSTALL_WORKMUX, finishChecks, readFinishFacts } from "./lib/finish-doctor.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MANIFEST = path.join(ROOT, "external-agents.json");
@@ -368,7 +369,7 @@ function doctor(json = false) {
 
   log("\nWorkers (workmux, optional)");
   const wmv = onPath("workmux") ? version("workmux", workmux.version()) : null;
-  if (!wmv) say("skip", "workmux not installed (skipped): the fleet then runs agents in the current session (cargo install workmux)");
+  if (!wmv) say("skip", `workmux not installed (skipped): the fleet then runs agents in the current session (${INSTALL_WORKMUX})`);
   else {
     satisfies(wmv, REQ.workmux) ? ok(`workmux ${wmv} (${REQ.workmux})`) : warn(`workmux ${wmv}, want ${REQ.workmux}`);
     onPath("tmux") ? ok("tmux on PATH") : fail("tmux not installed: workmux runs every worker in a tmux window");
@@ -385,9 +386,11 @@ function doctor(json = false) {
         ? ok(`${tool} on PATH`)
         : warn(`${tool} not on PATH: bin/dotagents setup (links it into ~/.local/bin)`);
     }
-    checkCleanupTimer({ ok, warn, say });
     checkWatchdogTimer({ ok, warn, say });
   }
+
+  log("\nFinishing stopped workers");
+  checkFinishing({ wmv, ok, warn, fail, say });
 
   log("\nFleet worker context");
   checkWorkerCompaction({ ok, fail });
@@ -519,25 +522,46 @@ function stringMap(value) {
     && Object.values(value).every((item) => typeof item === "string"));
 }
 
+const copyRunByHookAndTimer = () => (fs.existsSync(AIGLOBAL) ? AIGLOBAL : ROOT);
+
+function checkFinishing({ wmv, ok, warn, fail, say }) {
+  let fleet;
+  try {
+    fleet = loadFleetConfig();
+  } catch (e) {
+    fail(`fleet-models.json is invalid: ${e.message}`);
+    return;
+  }
+  const installed = copyRunByHookAndTimer();
+  const report = { ok, warn, fail, skip: (m) => say("skip", m) };
+  for (const { level, message } of finishChecks(readFinishFacts({ installed, workmuxVersion: wmv }), fleet.config.finish, fleet.overlay.path)) {
+    report[level](message);
+  }
+  if (wmv) checkCleanupTimer({ ok, warn, say });
+}
+
 function checkCleanupTimer({ ok, warn, say }) {
   if (process.env.DOTAGENTS_NO_CLEANUP_TIMER === "1") {
-    say("skip", "worker cleanup timer disabled (DOTAGENTS_NO_CLEANUP_TIMER=1)");
+    say("skip", "worker cleanup timer disabled (DOTAGENTS_NO_CLEANUP_TIMER=1), so no finish sweep: unset it and run bin/dotagents setup");
     return;
   }
   if (process.platform === "darwin") {
-    say("skip", "worker cleanup timer: launchd not yet supported on macOS (run fleet-worker cleanup --kill manually or via cron)");
+    say("skip", "worker cleanup timer: launchd not yet supported on macOS, so no finish sweep (run fleet-worker finish --all, then fleet-worker cleanup --kill, manually or via cron)");
     return;
   }
-  if (process.platform !== "linux") return;
+  if (process.platform !== "linux") {
+    say("skip", `no worker cleanup timer on ${process.platform}, so no finish sweep: run fleet-worker finish --all from a scheduler`);
+    return;
+  }
   const timerPath = path.join(SYSTEMD_USER_DIR, CLEANUP_TIMER);
   if (!fs.existsSync(timerPath)) {
-    warn("worker cleanup timer not installed: bin/dotagents setup (opt out: --no-timer or DOTAGENTS_NO_CLEANUP_TIMER=1)");
+    warn("worker cleanup timer (the finish sweep) not installed: bin/dotagents setup (opt out: --no-timer or DOTAGENTS_NO_CLEANUP_TIMER=1)");
     return;
   }
   const units = cleanupUnits();
   const stale = units ? staleCleanupUnits(units) : [];
   if (stale.length) {
-    warn(`worker cleanup timer is stale (${stale.join(", ")} differs from what setup writes): bin/dotagents setup`);
+    warn(`worker cleanup timer (the finish sweep) is stale (${stale.join(", ")} differs from what setup writes): bin/dotagents setup`);
     return;
   }
   const sh = spawnSync("systemctl", [
