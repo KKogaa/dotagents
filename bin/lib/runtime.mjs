@@ -7,6 +7,7 @@ import {
   GATE, agyBackgroundTask, agyDialog, asksHuman, awaitsSubagent, classifyDialog, copilotQuestionForm, finalReport, interrupted, isRunningFooter, messageReportsFinished, openAnyDialog, openClaudeDialog, openHumanPrompt, outputTail, permissionDialog, showsReportLine,
 } from "./panes.mjs";
 import { lastAssistantMessage } from "./claude-transcript.mjs";
+import { agyQuotaMenu } from "./quota-screen.mjs";
 import * as workmux from "./workmux.mjs";
 import { createPacer, lastSeqs, openWaiter } from "./events.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
@@ -162,6 +163,22 @@ function refuseDuplicate(story) {
 }
 
 export function notifyCmd(sel, text) {
+  const workers = readWorkers();
+  const known = workers[sel] || Object.values(workers).find((w) => w.name === sel);
+  if (!known || known.harness === "agy") {
+    const agent = known ? agentFor(known, workmux.status()) : workmux.status()?.find((a) => `${a.project}:${a.worktree}` === sel || a.worktree === sel);
+    const harness = known?.harness || (agent ? KIND_HARNESS[agent.agent_kind] : null);
+    if (harness === "agy") {
+      const w = known || { name: agent.worktree, project: agent.project, harness, model: null };
+      const screen = workmux.capture(sel, TERMINAL.capture_lines);
+      if (agyQuotaMenu(screen)) {
+        const res = quotaMenuResult(w, agent, screen);
+        console.error(`${program}: ${sel}: ${res.outcome}`);
+        process.exitCode = res.code;
+        return;
+      }
+    }
+  }
   process.exitCode = workmux.send(sel, text).code === 0 ? 0 : 1;
 }
 
@@ -732,7 +749,22 @@ function stopAutoAnswer(w, kind, id, count) {
   return { answered: false, outcome: `codemaxxing auto-answer stopped for ${kind} ${id} after ${count} attempts`, code: 1 };
 }
 
+const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(text) && Boolean(agyQuotaMenu(text));
+
+function quotaMenuResult(w, agent, text) {
+  const f = classifyWorker(w, agent && asSnapshot(agent), text);
+  if (f?.kind === "quota") {
+    recordFinding(w, f);
+    return { outcome: `not sent: agy's quota menu is open (resets by ${f.until}); Enter picks a paid option; ${handoffHint(w)}`, code: 4 };
+  }
+  return { outcome: `not sent: agy's quota menu is open; Enter picks a paid option; ${handoffHint(w)}`, code: 4 };
+}
+
 function autoAnswer(w, agent, text, attempts = new Map()) {
+  if (quotaMenuOpen(w, text)) {
+    const res = quotaMenuResult(w, agent, text);
+    return { answered: false, outcome: res.outcome, code: res.code };
+  }
   const sel = targetOf(w);
   const dialog = agent ? openAnyDialog(text, w.harness) : null;
   if (dialog) {
@@ -956,6 +988,9 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
     if (agent) seen = true;
     const text = agent ? capture(w) : null;
     const runningFooter = isRunningFooter(text);
+    if (agent && quotaMenuOpen(w, text)) {
+      return { ...settle(w, agent, text), agent };
+    }
     if (agent?.status === "working" || runningFooter || agyBackgroundTask(text, w.harness)) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;
@@ -1029,6 +1064,7 @@ function nudgeStalledSubagentWait(w, agent) {
 
 function sendContinue(w, prompt = RETRY_PROMPT) {
   const screen = capture(w);
+  if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
     if (!isCodemaxxing(w)) return dialogResult(w, dialog);
@@ -1121,6 +1157,7 @@ const SEND_EXITS = {
   0: sent,
   3: (w, window) => {
     const screen = capture(w);
+    if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
     const dialog = openAnyDialog(screen, w.harness);
     if (isCodemaxxing(w)) {
       const answered = autoAnswer(w, agentFor(w, workmux.status()), screen);
@@ -1139,6 +1176,9 @@ export function sendCmd(sel, text, opts) {
   if (!text && !opts.file) die("send needs text or --file");
   const window = { start: Date.now(), timeout: turnTimeout(opts), ...pacing(opts) };
   const screen = capture(w);
+  if (quotaMenuOpen(w, screen)) {
+    report(w, quotaMenuResult(w, agentFor(w, workmux.status()), screen), window.start, opts);
+  }
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
     if (!isCodemaxxing(w)) {
@@ -1197,7 +1237,12 @@ export function answerCmd(verb, sel, opts) {
   const codemaxxing = isCodemaxxing(w);
   const window = { start: Date.now(), timeout: turnTimeout(opts), ...pacing(opts) };
   const agent = agentFor(w, workmux.status());
-  const dialog = agent ? openAnyDialog(capture(w), w.harness) : null;
+  const screen = agent ? capture(w) : null;
+  if (screen && quotaMenuOpen(w, screen)) {
+    const res = quotaMenuResult(w, agent, screen);
+    die(`${targetOf(w)}: ${res.outcome}`, res.code);
+  }
+  const dialog = screen ? openAnyDialog(screen, w.harness) : null;
   if (!dialog) die(`${targetOf(w)}: no ${codemaxxing ? "" : "Claude Code "}permission dialog is open; nothing sent`);
   if (verb === "approve" && !codemaxxing && dialog.unreadable) {
     die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);

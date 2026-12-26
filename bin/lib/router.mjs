@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   UI_LINE, aboveInputBox,
 } from "./panes.mjs";
+import { agyQuotaMenu, parseLocalReset } from "./quota-screen.mjs";
 import { die, parseDuration, parseUntil, shq } from "./cli.mjs";
 import { CONFIG, OVERLAY, TERMINAL } from "./config.mjs";
 import { targetOf, readSpawnReservations, readState, writeState, readWorkers } from "./state.mjs";
@@ -924,8 +925,8 @@ function quotaFromText(harness, text, atMs, model = null, now = Date.now()) {
   if (isStatedResetPast(t, now)) return null;
   let pool = null;
   if (harness === "agy") {
-    if (/Individual quota reached/i.test(t)) pool = "gemini";
-    else if (/Third-party quota reached/i.test(t)) pool = "claude";
+    if (/Individual (?:quota|usage limit) reached/i.test(t)) pool = "gemini";
+    else if (/Third-party (?:quota|usage limit) reached/i.test(t)) pool = "claude";
   }
   if (!pool && model) pool = poolOf(harness, model);
   const rel = t.match(/resets? in\s*((?:\d+\s*[dhms]\s*)+)/i);
@@ -949,6 +950,8 @@ function quotaFromText(harness, text, atMs, model = null, now = Date.now()) {
  * so the real error may only reach its glog files. Their lines carry local time and month/day; the year comes from the file name.
  * Returns the newest finding per pool.
  */
+const AGY_LOG_QUOTA = /(?:quota|(?:third-party|individual) usage limit) reached/i;
+
 function agyLogFindings(now = Date.now()) {
   const since = now - WINDOWS["7d"];
   const latest = {};
@@ -970,10 +973,10 @@ function agyLogFindings(now = Date.now()) {
       } catch {
         continue;
       }
-      if (!text.includes("quota reached")) continue;
+      if (!AGY_LOG_QUOTA.test(text)) continue;
       for (const line of text.split("\n")) {
         const m = line.match(/^[EW](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
-        if (!m || !line.includes("quota reached")) continue;
+        if (!m || !AGY_LOG_QUOTA.test(line)) continue;
         let year = Number(fm[1]);
         if (Number(m[1]) < Number(fm[2])) year += 1;
         const at = new Date(year, Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])).getTime();
@@ -1078,9 +1081,52 @@ function classifyText(harness, text, atMs, model = null) {
   return null;
 }
 
-export function classifyWorker(w, agent, text) {
-  const atMs = agent?.atMs || Date.now();
+function pickExhaustedRow(rows, key, now) {
+  const cap = blockAtFor(key);
+  const blocked = rows.filter((r) => r.key === key && r.resets_at && Date.parse(r.resets_at) > now &&
+    typeof r.used_pct === "number" && r.used_pct >= cap);
+  return blocked.sort((a, b) => Date.parse(b.resets_at) - Date.parse(a.resets_at))[0] ?? null;
+}
+
+function menuQuotaFinding(w, menu, atMs, now, { logFindings, quotaRows } = {}) {
   const at = new Date(atMs).toISOString();
+  const pool = (w.model ? poolOf(w.harness, w.model) : null) || menu.pool || null;
+  const logs = pool ? (logFindings ?? agyLogFindings(now)) : [];
+  const logMatch = pool
+    ? logs.filter((f) => f.until && Date.parse(f.until) > now && f.pool === pool)
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]
+    : null;
+  if (logMatch) {
+    return {
+      kind: "quota",
+      pool,
+      until: logMatch.until,
+      reason: `${logMatch.reason} (from agy log)`,
+      source: logMatch.source || "agy-log",
+      at: logMatch.at,
+    };
+  }
+  const key = pool ? `${w.harness}:${pool}` : w.harness;
+  const rows = quotaRows ?? toktopQuota(now).rows;
+  const toktopRow = pickExhaustedRow(rows, key, now);
+  if (toktopRow) {
+    return { kind: "quota", pool, until: toktopRow.resets_at, reason: `quota menu: resets ${toktopRow.resets_at} (from toktop)`, source: "capture", at };
+  }
+  const screenUntil = parseLocalReset(menu.resetText, now);
+  if (screenUntil) {
+    return { kind: "quota", pool, until: screenUntil, reason: `quota menu: ${menu.resetText}`, source: "capture", at };
+  }
+  return { kind: "suspected", pool, at };
+}
+
+export function classifyWorker(w, agent, text, opts = {}) {
+  const now = Date.now();
+  const atMs = agent?.atMs || now;
+  const at = new Date(atMs).toISOString();
+  if (w.harness === "agy" && text) {
+    const menu = agyQuotaMenu(text, now);
+    if (menu) return menuQuotaFinding(w, menu, atMs, now, opts);
+  }
   const detail = agent?.detail ? String(agent.detail) : "";
   const fromDetail = detail ? classifyText(w.harness, detail, atMs, w.model) : null;
   if (fromDetail?.kind === "rate-limit" || fromDetail?.kind === "quota") return { ...fromDetail, at };
@@ -1106,15 +1152,20 @@ export function sync({ dryRun = false, quiet = false, json = false }, source) {
   const known = readWorkers();
   const findings = [];
   const suspected = [];
+  const logFindings = CONFIG.harnesses.agy ? agyLogFindings() : [];
   for (const a of agents || []) {
-    if (!a.harness || a.status === "working") continue;
+    if (!a.harness) continue;
+    const isWorkingAgy = a.status === "working" && a.harness === "agy";
+    if (a.status === "working" && !isWorkingAgy) continue;
     const w = known[a.target] || { name: a.name, project: a.project, harness: a.harness, model: null };
+    const text = a.text;
+    if (isWorkingAgy && !agyQuotaMenu(text)) continue;
     result.scanned++;
-    const f = classifyWorker(w, a, a.text);
+    const f = classifyWorker(w, a, text, { logFindings });
     if (!f || f.kind === "rate-limit") continue;
     (f.kind === "suspected" ? suspected : findings).push({ ...f, harness: w.harness, session: targetOf(w) });
   }
-  if (CONFIG.harnesses.agy) findings.push(...agyLogFindings());
+  findings.push(...logFindings);
   findings.push(...breakerFindings(suspected));
   const state = readState();
   state.marks ||= {};
