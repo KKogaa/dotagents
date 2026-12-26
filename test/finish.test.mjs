@@ -250,7 +250,7 @@ const PUSH_IT = 'Both commits are done.\n\nJust tell me "push it" and I\'ll open
 const unpushed = () => ({ screen: PUSH_IT, remoteHead: null, reads: [DONE], pr: { ...PR, state: "MERGED", headRefOid: OTHER } });
 const nextTurn = (options, at) => options.reads.push({ ...DONE, updated_ts: at });
 
-test("a worker that waits for \"push it\" is told once per turn, and after two turns the push is only reported", (t) => {
+test("a worker that waits for \"push it\" is told once per turn, and after two turns finish pushes it", (t) => {
   const options = unpushed();
   const w = worker(t, options);
   const first = w.finish();
@@ -262,9 +262,83 @@ test("a worker that waits for \"push it\" is told once per turn, and after two t
   assert.equal(w.finish().step, "ask");
   nextTurn(options, 3);
   const third = w.finish();
-  assert.deepEqual([third.code, third.step, third.taken], [0, "push", false]);
+  assert.deepEqual([third.code, third.step, third.taken], [0, "push", true]);
   assert.equal(w.sends().length, 2);
-  assert.deepEqual(w.ran(/^git .* (push|commit) /), []);
+  assert.equal(w.finish().step, "none");
+  assert.deepEqual(w.ran(/^git (push|.* commit )/).map((c) => c.line), ["git push origin HEAD:refs/heads/feat"]);
+});
+
+function abandoned(t, options = {}) {
+  const now = { head: HEAD, status: " M a.js\0?? notes.md\0", remote: null, pr: null, subjects: ["feat: x"] };
+  const w = worker(t, { reads: [null], ...options, respond: (name, args) => {
+    const line = args.join(" ");
+    if (name === "workmux" && args[0] === "list") return "[]";
+    if (name === "git") {
+      if (line.endsWith("rev-parse HEAD")) return now.head;
+      if (line.includes(" status --porcelain")) return now.status;
+      if (line.includes("ls-remote")) return now.remote ? `${now.remote}\tref\n` : "";
+      if (line.includes(" log ")) return now.subjects.join("\n");
+      if (line.includes(" commit ")) {
+        Object.assign(now, { head: OTHER, status: "?? notes.md\0" });
+        now.subjects.push(args[args.indexOf("-m") + 1]);
+      }
+      if (line.startsWith("push ")) now.remote = now.head;
+    }
+    if (name === "gh" && args[1] === "list") return JSON.stringify(now.pr ? [now.pr] : []);
+    if (name === "gh" && args[1] === "view") return JSON.stringify(now.pr);
+    if (name === "gh" && args[1] === "create") now.pr = { ...PR, headRefOid: now.head, isDraft: args.includes("--draft"), reviews: [] };
+  } });
+  return { ...w, now, writes: () => w.ran(/^git (push|.*commit )|^gh pr create|^worker-cli/).map((c) => c.line) };
+}
+
+const developer = { name: "pr-7-rework-abc", project: "proj", role: "implement", branch: "pr-7", pr: 7 };
+const start = (others) => writeState({ ...readState(), workers: { ...readState().workers, ...others } });
+
+test("a gone agent's work is committed, pushed and opened as a draft that one developer is started on", (t) => {
+  const w = abandoned(t);
+  assert.deepEqual([1, 2, 3, 4].map(() => w.finish()).map((r) => [r.step, r.taken]), [["commit", true], ["push", true], ["open-pr", true], ["rework", true]], w.text());
+  assert.equal(w.writes().length, 4);
+  assert.equal(w.now.pr.isDraft, true);
+  assert.match(w.started()[0].line, /^worker-cli spawn developer --pr 7 .*--name pr-7-rework-.*mark it ready/);
+  start({ "proj:pr-7-rework-abc": { ...developer, repo: readState().workers["proj:w"].repo } });
+  assert.deepEqual([w.finish().state, w.finish().step], ["replaced", "none"]);
+  assert.equal(w.writes().length, 4);
+});
+
+test("a dry run of a fallback, or codemaxxing off, changes nothing", (t) => {
+  const dry = abandoned(t);
+  const before = stateFiles();
+  assert.equal(dry.dryRun().step, "commit");
+  const { [FINISH_LOG]: _, ...after } = stateFiles();
+  assert.deepEqual([dry.writes(), after], [[], before]);
+  const off = abandoned(t, { codemaxxing: OFF });
+  assert.equal(off.finish().step, "none");
+  assert.deepEqual(off.writes(), []);
+});
+
+test("an agent that is back before the commit keeps its work", (t) => {
+  const w = abandoned(t, { reads: [null, null, null, { status: null }] });
+  assert.match(w.finish().why, /its agent is back/);
+  assert.deepEqual(w.writes(), []);
+});
+
+test("a commit that keeps failing is tried twice, then parked", (t) => {
+  const w = worker(t, { reads: [null], status: " M a.js\0", respond: (name, args) => {
+    if (name === "workmux" && args[0] === "list") return "[]";
+    if (name === "git" && args.includes("commit")) return { status: 1, stderr: "lint failed" };
+  } });
+  assert.deepEqual([1, 2, 3].map(() => w.finish()).map((r) => [r.code, r.step]), [[1, "commit"], [1, "commit"], [0, "park"]]);
+  assert.equal(w.ran(/^git .*commit /).length, 2);
+});
+
+test("a branch that would push to a default one is parked, also when only origin says it is the default", (t) => {
+  const respond = (name, args) => (args.includes("symbolic-ref") ? "origin/trunk\n" : undefined);
+  for (const pushTo of ["main", "trunk"]) {
+    const w = worker(t, { reads: [null], record: { pushTo, base: "develop" }, remoteHead: null, pr: null, respond });
+    const r = w.finish();
+    assert.deepEqual([r.step, r.why], ["park", `it would push to the default branch ${pushTo}`]);
+    assert.deepEqual(w.ran(/^git push/), []);
+  }
 });
 
 test("the text finish sends does not read as the worker's own report", (t) => {

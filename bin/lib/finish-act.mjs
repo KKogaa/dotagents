@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { MERGE_CLI, fleetWorker, parentArgs } from "./merge.mjs";
-import { isReportOnly, nothingMade, reworkReason } from "./finish-step.mjs";
+import { commit, firstLine, openPr, push, run } from "./finish-fallback.mjs";
+import { nothingMade, reworkNamePrefix, reworkReason } from "./finish-step.mjs";
 import { makeGhHelper } from "./git.mjs";
 import { HandoffParked, rotate } from "./rotate.mjs";
 import {
@@ -18,15 +19,8 @@ const askText = (facts) => (facts.planner || nothingMade(facts)
   : `${NOBODY} Finish the work yourself: commit it, run the project's fast checks, push this branch to ${facts.git.pushTo}, ` +
     `open the PR, get the review, then ${REPORT}. ${REFUSED}`);
 
-const reworkText = (facts) => `${reworkReason(facts)}. ${NOBODY} Fix it, run the project's fast checks, push, get the review again, ` +
-  `then ${REPORT}. ${REFUSED}`;
-
-const firstLine = (text) => String(text || "").trim().split("\n")[0];
-
-function run(cli, how) {
-  const r = cli();
-  return r.status === 0 ? { ok: true, out: r.stdout } : { ok: false, note: `${how} failed: ${firstLine(r.stderr) || `exit ${r.status}`}` };
-}
+const reworkText = (facts) => `${reworkReason(facts)}. ${NOBODY} ${facts.pr.isDraft ? "Finish it and mark it ready" : "Fix it"}, ` +
+  `run the project's fast checks, push, get the review again, then ${REPORT}. ${REFUSED}`;
 
 /** With the login of the repo's owner: a worker on a PR is checked out with gh. */
 const runWorkerCli = (w, args, how) =>
@@ -57,7 +51,7 @@ function answer(w) {
 
 function rework(w, facts) {
   if (facts.turn !== "gone") return tell(w, reworkText(facts));
-  return spawnOnPr(w, "developer", `pr-${facts.pr.number}-rework`, facts, reworkText(facts));
+  return spawnOnPr(w, "developer", reworkNamePrefix(facts.pr.number), facts, reworkText(facts));
 }
 
 const review = (w, facts) => spawnOnPr(w, "reviewer", `review-pr-${facts.pr.number}`, facts,
@@ -100,6 +94,9 @@ const ACTIONS = {
   continue: (w) => tell(w),
   ask: (w, facts) => tell(w, askText(facts)),
   answer,
+  commit,
+  push,
+  "open-pr": openPr,
   rework,
   review,
   handoff,
@@ -120,7 +117,9 @@ function changedSince(w, facts, head) {
   if (workerAutonomy(w) !== "codemaxxing") return "codemaxxing was turned off";
   const agents = workmux.status();
   if (!agents) return "workmux could not say what it is doing";
-  return agentAt(agentFor(w, agents)) === facts.turnId ? null : "its turn changed while the facts were read";
+  const agent = agentFor(w, agents);
+  if (facts.turn === "gone" && agent) return "its agent is back";
+  return agentAt(agent) === facts.turnId ? null : "its turn changed while the facts were read";
 }
 
 function park(w, next, head) {
@@ -159,7 +158,7 @@ function waitForReset(w, next, { wait, started, note }, { turnId, wait: before }
 
 export function takeStep(w, next, facts, ctx) {
   const { step, why } = next;
-  if (isReportOnly(step) && facts.turn !== "subagent") return { ...next, taken: false };
+  if (step === "none" && facts.turn !== "subagent") return { ...next, taken: false };
   const changed = changedSince(w, facts, ctx.head);
   if (changed) return { ...next, step: "none", why: changed, taken: false };
   if (facts.turn === "subagent") return nudgeSubagent(w, next);

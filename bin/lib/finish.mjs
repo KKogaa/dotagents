@@ -3,7 +3,7 @@ import path from "node:path";
 import { die } from "./cli.mjs";
 import { CONFIG } from "./config.mjs";
 import { takeStep } from "./finish-act.mjs";
-import { isRotation, nextStep, outOfScope, turnIsOver, withLimits } from "./finish-step.mjs";
+import { isRotation, nextStep, outOfScope, reworkNamePrefix, turnIsOver, withLimits } from "./finish-step.mjs";
 import {
   DEFAULT_BASE_BRANCHES, checkResults, gitTry, inspectWorktree, isInPr, isPersonalSlug, makeGhHelper, resolvePrForWorker, uncommittedPaths,
 } from "./git.mjs";
@@ -12,7 +12,7 @@ import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, headOf, originSlug, originalBase, quotaMenuOpen, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendFinishLog, branchesOf, handedOffTo, isAhead, mergeArmed, quotaWait, quotaWaitText, readFinish, readWorkers, saveFinish, sleep, targetOf, unfinishedHandoff, workerLock,
@@ -66,6 +66,8 @@ function remoteBranchHead(worktree, branch) {
   return out === null ? { read: false } : { read: true, oid: out.split(/\s/)[0] || null };
 }
 
+const isDefaultBranch = (w, branch, base) => DEFAULT_BASE_BRANCHES.has(branch) || branch === base || branch === originDefault(w.repo);
+
 function readWorktree(w) {
   const base = String(originalBase(w) || defaultBase(w.repo)).replace(/^origin\//, "");
   const { branch, headOid: head, commitsAhead: ahead, baseRef } = inspectWorktree(w.path, base);
@@ -73,15 +75,14 @@ function readWorktree(w) {
   try {
     const { files, untracked } = uncommittedPaths(w.path, { throwOnError: true });
     return {
-      baseRef,
-      git: { branch, isDefault: DEFAULT_BASE_BRANCHES.has(branch) || branch === base, head, tracked: files.filter((f) => !untracked.includes(f)), untracked, ahead },
+      git: { branch, base: baseRef === "origin/HEAD" ? defaultBase(w.repo) : base, baseRef, isDefault: isDefaultBranch(w, branch, base), head, tracked: files.filter((f) => !untracked.includes(f)), untracked, ahead },
     };
   } catch (e) {
     return { unreadable: e.message };
   }
 }
 
-function readRemote(w, { branch, head, ahead }, pr) {
+function readRemote(w, { branch, base, head, ahead }, pr) {
   const isItsPr = Boolean(w.pr) && w.pr === pr?.number;
   const pushTo = isItsPr ? pr.headRefName : w.pushTo ?? branch;
   const remote = branch ? remoteBranchHead(w.path, pushTo) : { read: true, oid: null };
@@ -94,6 +95,7 @@ function readRemote(w, { branch, head, ahead }, pr) {
   }
   return {
     pushTo,
+    pushesToDefault: isDefaultBranch(w, pushTo, base),
     ownBranch: branch === w.branch || (isItsPr && branch === pr.headRefName),
     remoteHead: oid,
     unpushed: ahead > 0 && !behind && oid !== head && !isInPr(pr, head),
@@ -141,12 +143,16 @@ function readReviewerFacts(w, slug) {
 
 function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
   const { number, state, isDraft, headRefOid, headRefName, mergeable } = pr;
+  const isStartedToFinish = (other) => other.pr === number && other.name.startsWith(reworkNamePrefix(number));
+  const startedToFinish = isStartedToFinish(w);
   const { active } = holdsOn(gh, { slug, pr: number, branches: [headRefName, ...branchesOf(w)] }, w.repo);
-  const onIt = writersOf(w, pr).find((other) => targetOf(other) !== targetOf(w) && agentFor(other, agents));
+  const onIt = writersOf(w, pr).find((other) => targetOf(other) !== targetOf(w) &&
+    (agentFor(other, agents) || (isDraft && !startedToFinish && isStartedToFinish(other))));
   return {
     onIt: onIt ? targetOf(onIt) : null,
+    startedToFinish,
     pr: {
-      number, state, isDraft, head: headRefOid, mergeable, checks: checksOf(pr),
+      number, state, isDraft, fork: Boolean(pr.isCrossRepository), autoMerge: Boolean(pr.autoMergeRequest), head: headRefOid, mergeable, checks: checksOf(pr),
       hasHead: isInPr(pr, head) || (state === "MERGED" && squashMatchesBase(w.path, baseRef, pr.mergeCommit?.oid)),
     },
     review: { ...reviewOnHead(pr), reviewerLive: reviewerIsLive(w, pr, agents) },
@@ -156,7 +162,7 @@ function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
 }
 
 function readWorkFacts(w, slug) {
-  const { unreadable, git, baseRef } = readWorktree(w);
+  const { unreadable, git } = readWorktree(w);
   if (unreadable) return { unreadable };
   const found = readPr(w, slug, w.pushTo ?? git.branch);
   if (found.unreadable) return { git, unreadable: found.unreadable };
@@ -165,7 +171,7 @@ function readWorkFacts(w, slug) {
   if (remote.unreadable) return { git, unreadable: remote.unreadable };
   const agents = workmux.status();
   if (!agents) return { git, unreadable: "workmux could not say whether a reviewer is running" };
-  return { git: { ...git, ...remote }, ...(pr ? readPrFacts(w, slug, gh, pr, { head: git.head, baseRef, agents }) : { pr: null }) };
+  return { git: { ...git, ...remote }, ...(pr ? readPrFacts(w, slug, gh, pr, { head: git.head, baseRef: git.baseRef, agents }) : { pr: null }) };
 }
 
 function readLimitFacts(w, savedWait) {

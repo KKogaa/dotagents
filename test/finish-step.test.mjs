@@ -56,6 +56,7 @@ for (const [what, over, step, why] of [
   ["detached HEAD", { git: { branch: null } }, "park", /detached/],
   ["the default branch", { git: { branch: "main", isDefault: true } }, "park", /default branch main/],
   ["someone else's branch", { git: { branch: "other", ownBranch: false } }, "park", /other is not its own/],
+  ["a branch that pushes to the default one", { git: { pushTo: "main", pushesToDefault: true } }, "park", /default branch main/],
   ["a branch diverged from origin", { git: { diverged: true } }, "park", /commits this worktree doesn't/],
   ["a merged PR with this work", { pr: { state: "MERGED" } }, "cleanup", /#5 is merged with its commits$/],
   ["a merged PR with files left over", { ...DIRTY, pr: { state: "MERGED" } }, "cleanup", /keeps uncommitted a\.js, b\.js/],
@@ -68,12 +69,15 @@ for (const [what, over, step, why] of [
   ["uncommitted work, asked twice", { ...DIRTY, ...asked }, "park", /asked 2 times/],
   ["unpushed commits, alive", UNPUSHED, "ask", /push to feat\/x/],
   ["unpushed commits, gone", { ...UNPUSHED, ...gone }, "push", /push to feat\/x/],
+  ["unpushed commits on a fork's PR, gone", { git: { unpushed: true }, pr: { fork: true }, ...gone }, "park", /comes from a fork/],
   ["unpushed commits, asked twice", { ...UNPUSHED, ...asked }, "push", /push to feat\/x/],
   ["no PR, alive", NO_PR, "ask", /open the PR/],
   ["no PR, gone", { ...NO_PR, ...gone }, "open-pr", /open the PR/],
   ["no PR, asked twice", { ...NO_PR, ...asked }, "open-pr", /open the PR/],
   ["the last PR merged without these commits", { pr: { state: "MERGED", hasHead: false } }, "ask", /open the PR/],
   ["a draft PR", { pr: { isDraft: true } }, "rework", /draft/],
+  ["a draft PR, gone", { pr: { isDraft: true }, ...gone }, "rework", /start a developer/],
+  ["a draft PR its own developer left", { pr: { isDraft: true }, startedToFinish: true, ...gone }, "park", /left it a draft/],
   ["conflicts", { pr: { mergeable: "CONFLICTING" } }, "rework", /conflicts/],
   ["red CI", { pr: { checks: "red" } }, "rework", /red CI/],
   ["findings, alive", BLOCKERS, "rework", /tell the worker/],
@@ -129,7 +133,8 @@ for (const [what, step, turnId, entry, expected] of [
   ["a second question after two answers", "answer", 2, saved({ tries: { answer: 2 } }), "answer"],
   ["12 steps in all", "merge", 2, saved({ actions: 12 }), "park"],
   ["12 steps in all and nothing to do", "none", 2, saved({ actions: 12 }), "none"],
-  ["12 steps in all and a push to report", "push", 2, saved({ actions: 12 }), "push"],
+  ["12 steps in all and a push", "push", null, saved({ actions: 12 }), "park"],
+  ["a push tried twice on this commit", "push", null, saved({ tries: { push: 2 } }), "park"],
 ]) {
   test(`limits: ${what} gives ${expected}`, () => {
     assert.equal(withLimits({ state: "s", step, why: "w" }, turnId, entry, CAPS).step, expected);

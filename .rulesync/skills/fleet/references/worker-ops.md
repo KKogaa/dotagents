@@ -310,8 +310,12 @@ and prints the state, the step and the facts behind it. `--dry-run` only prints 
   are now, not from its prompt or record, and does nothing when none is on or can be read.
 - It takes a step once per turn and `finish.max_tries` times per commit, then parks the worker with the
   reason in the ledger. A new commit or `--retry` lets it go on.
-- For an agent that is gone or was asked twice, it only prints `commit`, `push` or `open-pr`: do that
-  yourself or hand the worker off.
+- For an agent that is gone or was asked twice, it pushes the worker's own branch and opens the PR itself. It
+  commits only when the agent is gone and its window is closed: tracked files only, and the ledger names the
+  untracked ones. Such a PR is a draft, and one developer is started to finish it. Nobody ran the project's
+  fast checks then: the repo's git hooks, the review and CI are its checks. It parks the worker instead when
+  a file looks like it holds a secret, or when `workmux codemaxxing check` refuses the command or can't be
+  asked: read the reason in the ledger.
 - A worker at a usage limit is handed off to the next harness, by the same code as `handoff --spawn`, and a
   handoff that was cut short is finished. With no harness free it waits: the ledger gets one line with each
   candidate's reason and the soonest reset, `fleet-worker list` shows `waiting for quota until 05:50Z`, and

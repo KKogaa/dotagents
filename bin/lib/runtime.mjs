@@ -237,11 +237,12 @@ export function resolveWorker(sel) {
   };
 }
 
+export const originDefault = (repo) => gitTry(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim().replace(/^origin\//, "") || null;
+
 /** The branch new work starts from: develop when origin has it, else origin's default branch. */
 export function defaultBase(repo) {
   if (gitTry(repo, ["rev-parse", "--verify", "-q", "refs/remotes/origin/develop"]) !== null) return "develop";
-  const head = gitTry(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim();
-  return head ? head.replace(/^origin\//, "") : "main";
+  return originDefault(repo) ?? "main";
 }
 
 /** The agent a worker acts as: the agent named, or a role's first agent. */

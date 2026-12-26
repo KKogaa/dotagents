@@ -102,9 +102,14 @@
 //       Take the one next step that brings the worker's work to a merged PR (reviewed, in someone
 //       else's repo), and print it with the state and the facts read from its window, git and
 //       GitHub: tell the worker to go on, answer it, start a reviewer or a developer on its PR, hand
-//       it off to hard, run fleet-merge, or remove it. --dry-run only prints the step. When the agent
-//       is gone or was asked finish.max_tries times, committing, pushing and opening the PR are
-//       only printed too: taking those is not built yet.
+//       it off to hard, run fleet-merge, or remove it. --dry-run only prints the step.
+//       It commits only for an agent that is gone and whose window is closed: tracked files, with the
+//       repo's hooks on, and the untracked ones are named in the ledger. A path or added line that looks
+//       like a secret (built in, plus the regexes in finish.secret_patterns) parks it and names the file.
+//       It pushes the worker's own branch and opens the PR for an agent that is gone or was asked
+//       finish.max_tries times: never with force, to a default or a diverged branch, and only when
+//       `workmux codemaxxing check` allows the command. A PR with work finish committed is a draft,
+//       and one developer is started to finish it.
 //       A worker at a usage limit is handed off with the code of `handoff --spawn`; a handoff that
 //       was cut short is finished. With no harness free it waits: the ledger names each candidate
 //       and the soonest reset once, and the first run after that reset starts a new worker. After
