@@ -210,8 +210,8 @@ export function unfinishedHandoff(target, state = readState()) {
   return entry?.closes && entry.step !== "closed" && state.workers?.[entry.to] ? entry.to : null;
 }
 
-export const isUnconfirmed = (target, state = readState()) =>
-  Object.values(state.handoffs ?? {}).some((entry) => entry.to === target && entry.step === "starting");
+export const unconfirmedSource = (target, state = readState()) =>
+  Object.entries(state.handoffs ?? {}).find(([, entry]) => entry.to === target && entry.step === "starting")?.[0] ?? null;
 
 const newFinish = (head) => ({ head, turnId: null, step: null, tries: {}, actions: 0, parked: null });
 
