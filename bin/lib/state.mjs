@@ -96,7 +96,6 @@ export function acquireSpawnLock() {
   throw new FleetError(`timed out waiting for the spawn lock (${TERMINAL.spawn_lock_timeout_seconds}s)`, 3);
 }
 
-/** One worker's lock, held across a whole handoff or finish action; null when another process has it. */
 export function workerLock(target) {
   const file = `${STATE}.worker-lock-${target.replace(/[^\w.-]/g, "_")}`;
   const token = randomUUID();
@@ -181,7 +180,6 @@ export function saveWorker(w) {
   }
 }
 
-/** Replaces a worker's handoff entry with what `change` makes of it; null removes it. */
 export function saveHandoff(target, change) {
   const releaseLock = acquireSpawnLock();
   try {
@@ -198,7 +196,6 @@ export function saveHandoff(target, change) {
   }
 }
 
-/** The worker that took over from this one, or null; an entry whose replacement never got recorded counts as none. */
 export function handedOffTo(target, state = readState()) {
   const entry = state.handoffs?.[target];
   if (!entry) return null;

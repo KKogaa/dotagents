@@ -1,4 +1,3 @@
-// A handoff starts one replacement, then closes the old worker only when nothing of its work can be lost.
 import { folder, STATE_DIR } from "./fakes.mjs";
 import { fleet } from "./fake-fleet.mjs";
 import { test } from "node:test";
@@ -21,7 +20,15 @@ const AT_LIMIT = { status: "done", screen: LIMIT };
 
 function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, sendFails = false, onAdd = () => {}, addFails = false, installed = ["claude"] } = {}) {
   const w = { screens: { old: "Stopped here." }, statuses: { old: "done" }, heads: { old: OLD_HEAD }, dirty: { old: dirty },
-    patch: "first patch", missing, paths: { old: folder(t) }, open: new Set(["old"]), sent: [], events: [] };
+    patch: "first patch", missing, paths: { old: folder(t) }, open: new Set(["old"]), sent: [], events: [], later: {} };
+  const settle = () => {
+    for (const [name, { at, status, screen }] of Object.entries(w.later)) {
+      if (f.now() < at) continue;
+      w.statuses[name] = status;
+      w.screens[name] = screen;
+      delete w.later[name];
+    }
+  };
   const nameAt = (dir) => Object.keys(w.paths).find((name) => w.paths[name] === dir);
   const f = fleet(t, { respond: (name, args) => {
     const line = args.join(" ");
@@ -29,6 +36,7 @@ function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, se
     if (name === "gh") return args[1] === "list" ? "[]" : { status: 1 };
     if (name === "workmux") {
       const target = args[1]?.split(":").at(-1);
+      settle();
       if (args[0] === "status") {
         return JSON.stringify({ agents: Object.keys(w.statuses).filter((n) => w.statuses[n]).map((n) =>
           ({ worktree: n, project: path.basename(f.repo), status: w.statuses[n], updated_ts: 1, pane_id: `%${n}` })) });
@@ -59,6 +67,7 @@ function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, se
         w.open.add(added);
         w.statuses[added] = turn.status;
         w.screens[added] = turn.screen;
+        if (turn.later) w.later[added] = { ...turn.later, at: f.now() + 10_000 };
         w.heads[added] = turn.head ?? OLD_HEAD;
         w.dirty[added] = turn.dirty ?? "";
         return "";
@@ -165,6 +174,7 @@ test("work the old worker changed after the patch reaches the replacement before
 for (const [what, turn, removed] of [
   ["never starts", GONE, true],
   ["shows a limit", AT_LIMIT, true],
+  ["starts, then shows a limit seconds later", { ...WORKING, later: AT_LIMIT }, true],
   ["shows a limit after it committed", { ...AT_LIMIT, head: NEW_HEAD }, false],
   ["shows a limit after it changed files", { ...AT_LIMIT, dirty: " M src/a.js\0" }, false],
 ]) {

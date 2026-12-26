@@ -19,14 +19,11 @@ const HANDOFF_REASONS = ["quota", "stuck", "wrong-model", "other"];
 const { max_tries: MAX_TRIES, max_rotations: MAX_ROTATIONS, final_lines: FINAL_LINES } = CONFIG.handoff;
 const SETTLE_MS = CONFIG.finish.settle_seconds * 1000;
 
-/** A usage limit, a dead agent and a rate limit: the replacement can't work, so another one is tried. */
-const FAILED_CODES = new Set([4, 6, 7]);
+const USAGE_LIMIT = 4;
+const AGENT_GONE = 6;
+const RATE_LIMITED = 7;
+const CANNOT_WORK = new Set([USAGE_LIMIT, AGENT_GONE, RATE_LIMITED]);
 
-/**
- * What a handoff must avoid. For a harness with quota pools (agy) only the stopped pool is
- * skipped when it's known: from the worker's recorded model, --from-model, or because
- * exactly that pool is marked exhausted. Otherwise the whole harness is skipped.
- */
 function handoffSkip(harness, fromModel) {
   if (fromModel) {
     const pool = poolOf(harness, fromModel);
@@ -70,7 +67,6 @@ function saveScreen(w) {
   return text ? file : null;
 }
 
-/** Why the worker is replaced, and what is needed to choose and brief the one that continues it. */
 function planHandoff(w, opts) {
   const agent = agentFor(w, workmux.status());
   const screen = capture(w);
@@ -101,7 +97,6 @@ function planHandoff(w, opts) {
   };
 }
 
-/** A new branch and window name for each try, and which harnesses would stop on a trust dialog there. */
 function nextNames(w) {
   const suffix = Date.now().toString(36).slice(-5);
   const branch = `${w.branch}-handoff-${suffix}`;
@@ -146,7 +141,6 @@ const shownPlan = (w, plan, names, choice, taskFile) => ({
   branch: names.branch, name: names.name, repo: w.repo, base: w.branch,
 });
 
-/** The handoff as a command to run by hand; starts nothing. */
 function printablePlan(w, opts) {
   const plan = planHandoff(w, opts);
   const names = nextNames(w);
@@ -158,7 +152,6 @@ function printablePlan(w, opts) {
   return { ...shownPlan(w, plan, names, choice, taskFile), spawn: ["fleet-worker", "spawn", ...args].map(shq).join(" ") };
 }
 
-/** This worker's lock, or an error that names the replacement the command holding it is starting. */
 function takeTurn(target) {
   const deadline = Date.now() + TERMINAL.command_timeout_seconds * 1000;
   for (;;) {
@@ -175,7 +168,6 @@ function takeTurn(target) {
 
 const unrecorded = (w, to) => ({ project: to.split(":")[0], name: to.slice(to.indexOf(":") + 1), repo: w.repo });
 
-/** The handoff a command that died left behind; one whose replacement never started is dropped. */
 function openHandoff(w) {
   const target = targetOf(w);
   const entry = readState().handoffs?.[target];
@@ -212,7 +204,6 @@ function startReplacement(w, plan, skip) {
   }
 }
 
-/** Two reads: a harness at its limit can take the prompt and stop a few seconds later. */
 function firstTurns(replacement, opts) {
   const turn = { prevAt: null, ...pacing({ interval: opts.interval }), firstTurn: true, any: false };
   const first = pollTurn(replacement, { ...turn, start: Date.now(), timeout: parseDuration(FIRST_TURN_TIMEOUT) });
@@ -225,7 +216,7 @@ function confirm(w, entry, opts) {
   const target = targetOf(w);
   const replacement = readWorkers()[entry.to];
   const turn = firstTurns(replacement, opts);
-  if (FAILED_CODES.has(turn.code)) return { failed: discard(w, replacement, turn) };
+  if (CANNOT_WORK.has(turn.code)) return { failed: discard(w, replacement, turn) };
   if (turn.code !== 0) {
     appendLedger(w.repo, `handoff not confirmed, both workers kept: ${target} -> ${entry.to}: ${oneLine(turn.outcome, 200)}`);
     throw new FleetError(`${entry.to} started, but its first turn is not confirmed: ${turn.outcome}. ${target} is kept; run the handoff again to finish it`, turn.code);
@@ -239,12 +230,11 @@ function confirm(w, entry, opts) {
   return { entry: saveHandoff(target, (e) => ({ ...e, step: "confirmed" })) };
 }
 
-/** Removes a replacement that can't work, unless it changed something, and says what became of it. */
 function discard(w, replacement, turn) {
   let item;
   let problem = "it could not be checked";
   try {
-    item = runCleanup({ kill: true }, { worker: replacement, mode: "never-started", atLimit: turn.code !== 6 })?.candidates[0];
+    item = runCleanup({ kill: true }, { worker: replacement, mode: "never-started", atLimit: turn.code !== AGENT_GONE })?.candidates[0];
   } catch (e) {
     problem = e.message;
   }
@@ -262,7 +252,6 @@ function park(w, why, code) {
   throw new FleetError(why, code);
 }
 
-/** Sends work the old worker changed after the first patch; returns why it could not, or null. */
 function carryLateChanges(w, entry) {
   const changes = saveChanges(w);
   if (!changes || changes.sha === entry.patchSha) {
@@ -279,7 +268,6 @@ function carryLateChanges(w, entry) {
   return null;
 }
 
-/** Removes the old worker once its replacement has all its work; returns why it was kept, or null. */
 function closeOld(w, entry) {
   const known = readWorkers()[targetOf(w)];
   if (!known) return "fleet-worker did not start it";

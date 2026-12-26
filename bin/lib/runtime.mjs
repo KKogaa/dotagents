@@ -447,8 +447,8 @@ export function pushBranch(w) {
   return (!isFork && merge?.replace(/^refs\/heads\//, "")) || w.branch;
 }
 
-/** The branch a worker's work started from. Records older than `continues` hold the worker they came from instead. */
-export const originalBase = (w) => (w.pushTo && !w.continues ? null : w.base ?? null);
+const baseIsContinuedBranch = (w) => Boolean(w.pushTo && !w.continues);
+export const originalBase = (w) => (baseIsContinuedBranch(w) ? null : w.base ?? null);
 
 /**
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
@@ -1900,11 +1900,10 @@ export function runCleanup(opts, only = null) {
     const squashMatches = commitsAhead > 0 && pr?.state === "MERGED" && wt.exists
       ? squashMatchesBase(w.path, wt.baseRef, pr.mergeCommit?.oid || null) : false;
 
-    if (mode === "rotated") {
-      // its replacement's branch has the commits: rotate.mjs checked that before asking
-    } else if (commitsAhead === null) {
+    const handoffHasCommits = mode === "rotated";
+    if (commitsAhead === null && !handoffHasCommits) {
       if (!mergedMatchesHead) skipReasons.push("cannot verify commits ahead of base");
-    } else if (commitsAhead > 0) {
+    } else if (commitsAhead > 0 && !handoffHasCommits) {
       if (pr?.state === "MERGED") {
         if (!mergedMatchesHead && !squashMatches && !onRemote) skipReasons.push("branch tip does not match merged PR headRefOid");
       } else if (reason === "pr-ready-for-merge" || reason === "merge-armed") {

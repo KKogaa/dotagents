@@ -1,4 +1,3 @@
-// A screen that shows a command still running counts as working, whatever workmux says; a dialog does not.
 import "./isolate.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
