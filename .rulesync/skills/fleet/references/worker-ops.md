@@ -312,9 +312,16 @@ and prints the state, the step and the facts behind it. `--dry-run` only prints 
   reason in the ledger. A new commit or `--retry` lets it go on.
 - For an agent that is gone or was asked twice, it only prints `commit`, `push` or `open-pr`: do that
   yourself or hand the worker off.
+- A worker at a usage limit is handed off to the next harness, by the same code as `handoff --spawn`, and a
+  handoff that was cut short is finished. With no harness free it waits: the ledger gets one line with each
+  candidate's reason and the soonest reset, `fleet-worker list` shows `waiting for quota until 05:50Z`, and
+  the first run after that reset starts a new worker. It never picks a paid option. After
+  `handoff.max_rotations` (4) handoffs in a row it is parked. A transient rate limit is not rotated.
 - `finish --hook` (workmux's `on_turn_end`) and `finish --all` (every 10 minutes, before the timed cleanup) do
   this without you, as `finish.mode` in `fleet-models.json` says: `off`, `dry-run` (the default: they only log
-  the step to `~/.local/state/dotagents/finish.jsonl`) or `on`. A `finish <worker>` you type always acts.
+  the step to `~/.local/state/dotagents/finish.jsonl`) or `on`. `finish.rotate` takes
+  the same values for what happens at a usage limit: a real rotation needs `finish.mode` and `finish.rotate`
+  both `on`, and any other pair only logs it or does nothing. A `finish <worker>` you type always acts.
 
 Under codemaxxing:
 
@@ -327,7 +334,8 @@ Under codemaxxing:
   the orchestrator ledger (`~/.local/state/dotagents/orchestrators/<repo>.md`).
 - Merge as each repo's profile merge policy says. To keep a PR unmerged, record a hold
   ([Running workers](#running-workers)); the worker still runs `fleet-merge`, which refuses it.
-- Fix errors yourself: exit 4 or 6 → `fleet-worker handoff <worker> --spawn`; 7 → `wait
+- Fix errors yourself: exit 4 or 6 → `fleet-worker handoff <worker> --spawn` (exit 4 is rotated for you
+  while `finish.mode` and `finish.rotate` are both `on`); 7 → `wait
   --retry-rate-limit`; 5 → nudge (`send`); red CI or conflicts → the worker, or a fixer
   (`spawn developer --pr <n> --codemaxxing`). When a codemaxxing merge fails and its worker is
   gone, `fleet-merge` starts that fixer itself, up to `merge.max_fix_attempts` (default 2,

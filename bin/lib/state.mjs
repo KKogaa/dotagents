@@ -205,12 +205,29 @@ export function handedOffTo(target, state = readState()) {
   return entry.step === "closed" || state.workers?.[entry.to] ? entry.to : null;
 }
 
+export function unfinishedHandoff(target, state = readState()) {
+  const entry = state.handoffs?.[target];
+  return entry?.closes && entry.step !== "closed" && state.workers?.[entry.to] ? entry.to : null;
+}
+
 const newFinish = (head) => ({ head, turnId: null, step: null, tries: {}, actions: 0, parked: null });
 
 /** What `finish` did for a worker. Its tries and its parking hold for one commit; only `actions` outlives it. */
 export function readFinish(target, head, state = readState()) {
   const saved = state.finishes?.[target];
   return saved?.head === head ? saved : { ...newFinish(head), actions: saved?.actions ?? 0 };
+}
+
+export const quotaWait = (wait, turnId) => (wait && (turnId === null || turnId === wait.turnId) ? wait : null);
+
+export const isAhead = (time) => Boolean(time) && Date.parse(time) > Date.now();
+
+const DAY_MS = 86_400_000;
+
+export function quotaWaitText({ until }) {
+  if (!until) return "waiting for quota, reset time unknown";
+  const [day, clock] = new Date(until).toISOString().slice(0, 16).split("T");
+  return `waiting for quota until ${Date.parse(until) - Date.now() < DAY_MS ? "" : `${day} `}${clock}Z`;
 }
 
 export function saveFinish(target, head, change) {

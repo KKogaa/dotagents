@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { agyQuotaMenu, parseLocalReset } from "../bin/lib/quota-screen.mjs";
-import { classifyWorker, sync } from "../bin/lib/router.mjs";
+import { classifyWorker, soonestReset, sync } from "../bin/lib/router.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
 const toktop = (now) => JSON.stringify({ quotas: [{ harness: "claude-code", group: "all", window: "weekly", used_pct: 100,
@@ -192,4 +192,32 @@ test("transient rate limits stay rate-limit and never become a usage limit", (t)
     const finding = classifyWorker(AGY_WORKER, { status: "done", atMs: f.now() }, text, { logFindings: [], quotaRows: [] });
     assert.equal(finding?.kind, "rate-limit", text);
   }
+});
+
+const AT = (hour) => `2030-01-01T0${hour}:00:00.000Z`;
+const used = (hour, pct = 100) => ({ used_pct: pct, effective_cap_pct: 90, resets_at: hour === null ? null : AT(hour) });
+const harness = (quota, more = {}) => ({ installed: true, authorized: true, max_concurrent: 4, live_workers: 0, quota, pools: {}, ...more });
+const claude = { harness: "claude-code", model: "opus" };
+const copilot = { harness: "copilot", model: "auto" };
+
+for (const [what, status, candidates, expected] of [
+  ["the candidate that frees up first", { "claude-code": harness([used(5)]), copilot: harness([used(3)]) }, [claude, copilot], AT(3)],
+  ["the last of one candidate's full windows", { "claude-code": harness([used(5), used(7), used(9, 10)]) }, [claude], AT(7)],
+  ["only what is installed and signed in", { "claude-code": harness([used(5)]), copilot: harness([used(3)], { authorized: false }) }, [claude, copilot], AT(5)],
+  ["unknown when a full window names no reset", { "claude-code": harness([used(5), used(null)]) }, [claude], null],
+  ["unknown when a candidate only waits for a free worker slot", { "claude-code": harness([used(5)]), copilot: harness([], { live_workers: 4 }) }, [claude, copilot], null],
+]) {
+  test(`the soonest reset is ${what}`, (t) => {
+    fake(t);
+    assert.equal(soonestReset(candidates, status), expected);
+  });
+}
+
+test("a mark counts for the soonest reset until it expires", (t) => {
+  const f = fake(t);
+  const status = { "claude-code": harness([used(5)]) };
+  writeState({ marks: { "claude-code": { until: AT(8), at: new Date(f.now()).toISOString(), source: "manual" } } });
+  assert.equal(soonestReset([claude], status), AT(8));
+  writeState({ marks: { "claude-code": { until: "2020-01-01T00:00:00.000Z", at: "2020-01-01T00:00:00.000Z", source: "manual" } } });
+  assert.equal(soonestReset([claude], status), AT(5));
 });

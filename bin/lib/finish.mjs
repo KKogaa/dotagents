@@ -3,18 +3,19 @@ import path from "node:path";
 import { die } from "./cli.mjs";
 import { CONFIG } from "./config.mjs";
 import { takeStep } from "./finish-act.mjs";
-import { nextStep, outOfScope, turnIsOver, withLimits } from "./finish-step.mjs";
+import { isRotation, nextStep, outOfScope, turnIsOver, withLimits } from "./finish-step.mjs";
 import {
   DEFAULT_BASE_BRANCHES, checkResults, gitTry, inspectWorktree, isInPr, isPersonalSlug, makeGhHelper, resolvePrForWorker, uncommittedPaths,
 } from "./git.mjs";
 import { describeHold, holdsOn } from "./holds.mjs";
 import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
+import { rotationLimit } from "./rotate.mjs";
 import {
   agentAt, agentFor, capture, defaultBase, headOf, originSlug, originalBase, quotaMenuOpen, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
 import {
-  appendFinishLog, branchesOf, handedOffTo, mergeArmed, readFinish, readWorkers, saveFinish, sleep, targetOf, workerLock,
+  appendFinishLog, branchesOf, handedOffTo, isAhead, mergeArmed, quotaWait, quotaWaitText, readFinish, readWorkers, saveFinish, sleep, targetOf, unfinishedHandoff, workerLock,
 } from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
@@ -112,6 +113,8 @@ const isReviewer = (w) => w.role === "review";
 
 const isCurrent = (w) => !w.pruned && !handedOffTo(targetOf(w));
 
+const mayNeedStep = (w) => isCurrent(w) || (!w.pruned && Boolean(unfinishedHandoff(targetOf(w))));
+
 /** A reviewer that just started has no status yet. */
 function reviewerIsLive(w, pr, agents) {
   return Object.values(readWorkers()).some((other) => {
@@ -166,38 +169,48 @@ function readWorkFacts(w, slug) {
   return { git: { ...git, ...remote }, ...(pr ? readPrFacts(w, slug, gh, pr, { head: git.head, baseRef, agents }) : { pr: null }) };
 }
 
-export function readFacts(w, { tries = {}, parked = null } = {}) {
+function readLimitFacts(w, savedWait) {
+  const seen = readTurnFacts(w);
+  const wait = quotaWait(savedWait, seen.turnId);
+  if (!wait && seen.turn !== "limit") return seen;
+  return { ...seen, turn: "limit", rotationLimit: rotationLimit(w), ...(wait ? { wait } : {}), ...(isAhead(wait?.until) ? { waiting: quotaWaitText(wait) } : {}) };
+}
+
+export function readFacts(w, { tries = {}, parked = null, wait = null } = {}) {
+  const resume = unfinishedHandoff(targetOf(w));
   const known = {
     autonomy: workerAutonomy(w), recorded: Boolean(readWorkers()[targetOf(w)]), pruned: Boolean(w.pruned),
-    handedOffTo: handedOffTo(targetOf(w)),
+    handedOffTo: resume ? null : handedOffTo(targetOf(w)),
     worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries, parked,
   };
   if (outOfScope(known) || parked) return known;
-  const facts = { ...known, ...readTurnFacts(w) };
+  if (resume) return { ...known, resume, turnId: agentAt(agentFor(w, workmux.status())) };
+  const facts = { ...known, ...readLimitFacts(w, wait) };
   if (!turnIsOver(facts) || facts.blocked) return facts;
   const slug = originSlug(w.repo);
   if (!slug) return { ...facts, unreadable: "its repo has no GitHub origin" };
   return { ...facts, personal: isPersonalSlug(slug), ...(isReviewer(w) ? readReviewerFacts(w, slug) : readWorkFacts(w, slug)) };
 }
 
-function runFinish(w, { dryRun, retry, trigger, unlock }) {
+function runFinish(w, { dryRun, retry, trigger, rotate, unlock }) {
   const target = targetOf(w);
   const head = headOf(w);
   if (retry && !dryRun) saveFinish(target, head, () => null);
   const saved = readFinish(target, head, retry ? {} : undefined);
   const facts = readFacts(w, saved);
   const next = withLimits(nextStep(facts, LIMITS), facts.turnId, saved, LIMITS);
-  if (dryRun) return { ...next, taken: false, facts };
-  return { ...takeStep(w, next, facts, { head, unlock, finishOther: (other) => finishWorker(other, { trigger }) }), facts };
+  if (isRotation(next) && rotate === "off") return { ...next, step: "none", why: "finish.rotate is off", taken: false, facts };
+  if (dryRun || (isRotation(next) && rotate !== "on")) return { ...next, dryRun: true, taken: false, facts };
+  return { ...takeStep(w, next, facts, { head, unlock, finishOther: (other) => finishWorker(other, { trigger, rotate }) }), facts };
 }
 
 const BUSY = { state: "busy", step: "none", why: "another fleet-worker command is on it", taken: false };
 
-export function finishWorker(w, { dryRun = false, retry = false, trigger = "typed", turn } = {}) {
+export function finishWorker(w, { dryRun = false, retry = false, trigger = "typed", turn, rotate = "on" } = {}) {
   const worker = targetOf(w);
   const unlock = dryRun ? null : workerLock(worker);
   try {
-    const result = { worker, trigger, turn, dryRun, ...(dryRun || unlock ? runFinish(w, { dryRun, retry, trigger, unlock }) : BUSY) };
+    const result = { worker, trigger, turn, dryRun, ...(dryRun || unlock ? runFinish(w, { dryRun, retry, trigger, rotate, unlock }) : BUSY) };
     appendFinishLog(result);
     return result;
   } finally {
@@ -209,9 +222,9 @@ const shown = (value) => (typeof value === "string" ? value : JSON.stringify(val
 
 const MODES = ["off", "dry-run", "on"];
 
-function automaticMode() {
-  const { mode } = CONFIG.finish;
-  return MODES.includes(mode) ? mode : die(`finish.mode "${mode}" is not off, dry-run or on: nothing done`);
+function automaticMode(name) {
+  const mode = CONFIG.finish[name];
+  return MODES.includes(mode) ? mode : die(`finish.${name} "${mode}" is not off, dry-run or on: nothing done`);
 }
 
 function finishUnasked(w, how) {
@@ -229,33 +242,33 @@ const realPath = (p) => (fs.existsSync(p) ? fs.realpathSync(p) : p);
 /** workmux's on_turn_end names the agent only by its pane and its folder. */
 function hookedWorkers(folder) {
   const dir = realPath(folder);
-  return Object.values(readWorkers()).filter((w) => isCurrent(w) && w.path && `${dir}${path.sep}`.startsWith(`${realPath(w.path)}${path.sep}`));
+  return Object.values(readWorkers()).filter((w) => mayNeedStep(w) && w.path && `${dir}${path.sep}`.startsWith(`${realPath(w.path)}${path.sep}`));
 }
 
-function finishHooked(dryRun) {
+function finishHooked(how) {
   const { WORKMUX_WORKTREE: folder, WORKMUX_TURN: turn } = process.env;
   if (!folder) die("finish --hook is for workmux's on_turn_end, which sets WORKMUX_WORKTREE");
-  return hookedWorkers(folder).map((w) => finishUnasked(w, { dryRun, trigger: "hook", turn }));
+  return hookedWorkers(folder).map((w) => finishUnasked(w, { ...how, trigger: "hook", turn }));
 }
 
-function sweep(dryRun) {
+function sweep(how) {
   const trigger = "sweep";
   if (!workmux.status()) {
-    const result = { worker: null, trigger, dryRun, state: "unreadable", step: "none", why: "workmux could not say what its agents are doing, so every worker would look gone", taken: false };
+    const result = { worker: null, trigger, dryRun: how.dryRun, state: "unreadable", step: "none", why: "workmux could not say what its agents are doing, so every worker would look gone", taken: false };
     appendFinishLog(result);
     return [result];
   }
   return Object.keys(readWorkers()).flatMap((target) => {
     const w = readWorkers()[target];
-    return w && isCurrent(w) && fs.existsSync(w.path ?? "") && workerAutonomy(w) === "codemaxxing" ? [finishUnasked(w, { dryRun, trigger })] : [];
+    return w && mayNeedStep(w) && fs.existsSync(w.path ?? "") && workerAutonomy(w) === "codemaxxing" ? [finishUnasked(w, { ...how, trigger })] : [];
   });
 }
 
 function finishAutomatic(opts) {
   if (opts.retry) die("--retry needs a worker name");
-  const mode = automaticMode();
-  const dryRun = mode === "dry-run" || Boolean(opts["dry-run"]);
-  const results = mode === "off" ? [] : (opts.hook ? finishHooked : sweep)(dryRun);
+  const mode = automaticMode("mode");
+  const how = { rotate: automaticMode("rotate"), dryRun: mode === "dry-run" || Boolean(opts["dry-run"]) };
+  const results = mode === "off" ? [] : (opts.hook ? finishHooked : sweep)(how);
   if (opts.json) console.log(JSON.stringify(results, null, 2));
   else results.forEach((result) => console.log(asLine(result)));
   if (results.some((result) => result.failed)) process.exit(1);

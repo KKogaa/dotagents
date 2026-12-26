@@ -180,6 +180,13 @@ function windowOption(pane, name) {
   return r.status === 0 ? r.stdout.trim() : "";
 }
 
+export function sessionOf(pane) {
+  if (!pane) return null;
+  const r = spawnSync("tmux", ["display-message", "-p", "-t", pane, "#{session_name}"],
+    { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  return (r.status === 0 && r.stdout.trim()) || null;
+}
+
 export const orchestratorId = (pane) => windowOption(pane, "@workmux_orchestrator") || null;
 
 /** Outside a repo `workmux codemaxxing status` prints the global line and then exits non-zero, so ignore its exit code. */

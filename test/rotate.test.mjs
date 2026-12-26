@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { CONFIG } from "../bin/lib/config.mjs";
-import { cleanup, spawnCmd } from "../bin/lib/runtime.mjs";
+import { finishCmd } from "../bin/lib/finish.mjs";
+import { cleanup, listCmd, spawnCmd } from "../bin/lib/runtime.mjs";
 import { handoff } from "../bin/lib/rotate.mjs";
-import { handedOffTo, readState, workerLock, writeState } from "../bin/lib/state.mjs";
+import { handedOffTo, readState, sleep, workerLock, writeState } from "../bin/lib/state.mjs";
 
 process.env.FLEET_ROUTE_TOKTOP = "off";
 
@@ -22,7 +23,7 @@ const RULE = "─".repeat(60);
 const QUOTA_MENU = ["● Working on demo-task", RULE, "Quota limit reached", "Resets tomorrow at 12:50 AM.", "", "> Upgrade to Acme Pro", "  Not now", "",
   "Keyboard: ↑/↓ Navigate · Enter Select · Esc Cancel", RULE, "? for shortcuts            auto · Some Model · high"].join("\n");
 
-function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, sendFails = false, onAdd = () => {}, addFails = false, installed = ["claude"], slug, pr = null, freeGb } = {}) {
+function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, sendFails = false, onAdd = () => {}, addFails = false, installed = ["claude"], slug, pr = null, freeGb, codemaxxing, session } = {}) {
   const w = { screens: { old: "Stopped here." }, statuses: { old: "done" }, heads: { old: OLD_HEAD }, dirty: { old: dirty },
     patch: "first patch", missing, paths: { old: folder(t) }, open: new Set(["old"]), sent: [], events: [], later: {} };
   const settle = () => {
@@ -34,8 +35,9 @@ function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, se
     }
   };
   const nameAt = (dir) => Object.keys(w.paths).find((name) => w.paths[name] === dir);
-  const f = fleet(t, { freeGb, respond: (name, args) => {
+  const f = fleet(t, { freeGb, codemaxxing, respond: (name, args) => {
     const line = args.join(" ");
+    if (name === "tmux" && args.includes("#{session_name}")) return session;
     if (name === "sh") return { status: installed.includes(args.at(-1)) ? 0 : 1 };
     if (name === "gh" && args[0] === "auth") return "token";
     if (name === "gh") return w.ghFails ? { status: 1 } : args[1] === "list" ? "[]" : pr ? JSON.stringify(pr) : { status: 1 };
@@ -78,7 +80,7 @@ function world(t, { turns = [WORKING], old = {}, dirty = "", missing = false, se
         w.dirty[added] = turn.dirty ?? "";
         return "";
       }
-      if (line === "add --help") return "  --label <text>\n  --meta <k=v>\n";
+      if (line === "add --help") return "  --label <text>\n  --meta <k=v>\n  --parent-session <name>\n";
     }
     if (name === "git") {
       const at = nameAt(args[1]);
@@ -456,4 +458,171 @@ test("spawn --from refuses a worker that already has a replacement", (t) => {
   assert.equal(h.exit(spawn), 1);
   assert.match(h.text(), /was already handed off to/);
   assert.equal(h.added().length, 1);
+});
+
+const ON = "⚡ Codemaxxing is ON for this project (/repo/.workmux.yaml)\n";
+const HOUR = 3_600_000;
+
+function limited(t, { marked = false, old = {}, ...options } = {}) {
+  const h = world(t, { codemaxxing: ON, old: { autonomy: "codemaxxing", ...old }, ...options });
+  const until = new Date(h.now() + 3 * HOUR).toISOString();
+  h.w.screens.old = `You've hit your weekly limit · resets ${until}`;
+  if (marked) writeState({ ...readState(), marks: { [h.record.harness]: { until, reason: "weekly limit", at: new Date(h.now()).toISOString(), source: "capture", session: h.target } } });
+  const saved = { ...CONFIG.finish };
+  t.after(() => {
+    Object.assign(CONFIG.finish, saved);
+    delete process.env.WORKMUX_WORKTREE;
+  });
+  const finish = ({ mode = "on", rotate = "on", ...opts } = {}) => {
+    Object.assign(CONFIG.finish, { mode, rotate });
+    process.env.WORKMUX_WORKTREE = h.record.path;
+    h.output.length = 0;
+    const code = h.exit(() => finishCmd(undefined, { all: !opts.hook, json: true, ...opts }));
+    return { code, ...(code === 1 && !h.output[0]?.startsWith("[") ? {} : JSON.parse(h.output[0]).find((r) => r.worker === h.target)) };
+  };
+  const listed = () => {
+    h.output.length = 0;
+    h.exit(() => listCmd());
+    return JSON.parse(h.output[0]).find((w) => w.target === h.target);
+  };
+  const lines = () => (fs.existsSync(path.join(STATE_DIR, "orchestrators")) ? h.ledger().split("\n").filter((l) => l.includes(h.target)) : []);
+  return { ...h, until, finish, listed, lines, saved: () => readState().finishes?.[h.target] };
+}
+
+const noneFree = { marked: true, installed: ["claude"], old: { harness: "claude-code", model: "opus" } };
+
+test("finish.rotate is dry-run unless the config says otherwise", () => assert.equal(CONFIG.finish.rotate, "dry-run"));
+
+for (const opts of [{ hook: true }, { all: true }]) {
+  test(`finish --${Object.keys(opts)[0]} hands a worker at its limit off in the old worker's session and closes it`, (t) => {
+    const h = limited(t, { session: "team" });
+    const r = h.finish(opts);
+    assert.deepEqual([r.code, r.state, r.step, r.taken], [0, "usage limit", "rotate", true], JSON.stringify(r));
+    assert.equal(h.entry().step, "closed");
+    assert.deepEqual(h.w.events, ["add", "remove old"]);
+    const { args } = h.added()[0];
+    assert.equal(args[args.indexOf("--parent-session") + 1], "team");
+    assert.equal(h.replacement().why, "quota");
+    assert.equal(h.replacement().rotations, 1);
+  });
+}
+
+test("a handoff typed inside tmux opens in the caller's session", (t) => {
+  const h = limited(t, { session: "team" });
+  process.env.TMUX_PANE = "%9";
+  t.after(() => { delete process.env.TMUX_PANE; });
+  assert.equal(h.run(), 0, h.text());
+  assert.ok(!h.added()[0].args.includes("--parent-session"));
+});
+
+for (const [mode, rotate, step] of [["on", "dry-run", "rotate"], ["on", "off", "none"], ["dry-run", "on", "rotate"], ["dry-run", "off", "none"], ["off", "on", undefined]]) {
+  test(`finish.mode ${mode} with finish.rotate ${rotate} rotates nothing`, (t) => {
+    const h = limited(t);
+    const before = readState();
+    const r = h.finish({ mode, rotate });
+    assert.deepEqual([r.code, r.step, Boolean(r.taken)], [0, step, false]);
+    assert.deepEqual([h.w.events, h.lines(), readState()], [[], [], before]);
+  });
+}
+
+test("an unknown finish.rotate is refused", (t) => {
+  const h = limited(t);
+  assert.equal(h.finish({ rotate: "On" }).code, 1);
+  assert.deepEqual(h.w.events, []);
+});
+
+test("an attended worker and a transient rate limit are not rotated", (t) => {
+  const attended = limited(t, { codemaxxing: "Codemaxxing is OFF for this project (not set)\n" });
+  assert.equal(attended.finish().step, undefined);
+  assert.deepEqual(attended.w.events, []);
+  const transient = limited(t);
+  transient.w.screens.old = "HTTP 429 too many requests";
+  assert.equal(transient.finish().step, "continue");
+  assert.deepEqual(transient.w.events, ["send"]);
+});
+
+test("with nothing available it says so once, waits for the reset and then starts a new worker", (t) => {
+  const h = limited(t, { ...noneFree, dirty: " M src/a.js\0" });
+  const clock = `${h.until.slice(11, 16)}Z`;
+  const r = h.finish();
+  assert.deepEqual([r.code, r.step, r.taken], [0, "rotate", false], JSON.stringify(r));
+  assert.deepEqual([h.saved().wait.until, h.saved().tries.rotate, h.saved().actions], [h.until, 0, 0]);
+  assert.equal(h.lines().length, 1);
+  assert.match(h.lines()[0], new RegExp(`waiting for quota until ${clock}: no harness available.*claude-code`));
+  assert.equal(h.listed().waiting, `waiting for quota until ${clock}`);
+  assert.deepEqual(fs.readdirSync(path.join(STATE_DIR, "handoffs")).filter((f) => f.endsWith(".patch")), []);
+
+  const again = h.finish();
+  assert.deepEqual([again.step, again.why], ["none", `waiting for quota until ${clock}`]);
+  assert.deepEqual([h.lines().length, h.added().length], [1, 0]);
+
+  sleep(3 * HOUR);
+  assert.equal(h.listed().waiting, undefined);
+  assert.equal(h.finish().taken, true, h.text());
+  assert.deepEqual(h.w.events, ["add", "remove old"]);
+  assert.equal(h.replacement().harness, "claude-code");
+});
+
+test("with no known reset it tries again on every sweep and logs it once", (t) => {
+  const h = limited(t, { installed: [] });
+  for (let i = 0; i < 4; i++) assert.equal(h.finish().step, "rotate");
+  assert.deepEqual([h.lines().length, h.saved().wait.until, h.saved().parked], [1, null, null]);
+  assert.match(h.listed().waiting, /reset time unknown/);
+});
+
+test("a worker that works again no longer waits for quota", (t) => {
+  const h = limited(t, noneFree);
+  h.finish();
+  Object.assign(h.w.statuses, { old: "working" });
+  h.w.screens.old = WORKING.screen;
+  assert.equal(h.finish().state, "working");
+});
+
+test("after its last handoff in a row a limited worker is parked with one ledger line", (t) => {
+  const h = limited(t, { old: { rotations: CONFIG.handoff.max_rotations } });
+  const r = h.finish();
+  assert.deepEqual([r.step, r.taken, h.w.events], ["park", true, []]);
+  assert.equal(h.finish().state, "parked");
+  assert.equal(h.lines().length, 1);
+  assert.match(h.lines()[0], /parked: .*4 handoffs in a row/);
+});
+
+test("when every replacement fails the worker is parked with one ledger line", (t) => {
+  const h = limited(t, { turns: [GONE, GONE], installed: ["claude", "agy", "copilot", "codex"] });
+  assert.equal(h.finish().step, "park", h.text());
+  assert.equal(h.added().length, 2);
+  assert.equal(h.lines().length, 1);
+});
+
+function interrupted(t, { closes = true, step = "confirmed" } = {}) {
+  const h = limited(t);
+  const to = `${h.project}:next`;
+  h.w.paths.next = folder(t);
+  h.w.statuses.next = "working";
+  h.w.screens.next = WORKING.screen;
+  h.w.heads.next = OLD_HEAD;
+  h.w.open.add("next");
+  const state = readState();
+  writeState({ ...state,
+    workers: { ...state.workers, [to]: { ...h.record, name: "next", path: h.w.paths.next, branch: "feat-next", harness: "claude-code", continues: h.target } },
+    handoffs: { [h.target]: { to, step, closes, at: new Date(h.now()).toISOString(), harness: "claude-code", model: "opus", why: "quota", patch: null, patchSha: null, files: 0, oldHead: OLD_HEAD, branch: "feat-next" } } });
+  return h;
+}
+
+for (const step of ["starting", "confirmed"]) {
+  test(`the sweep finishes a handoff that stopped at ${step}`, (t) => {
+    const h = interrupted(t, { step });
+    const r = h.finish();
+    assert.deepEqual([r.state, r.step, r.taken], ["handoff not finished", "resume", true], JSON.stringify(r));
+    assert.deepEqual(h.w.events, ["remove old"]);
+    assert.equal(h.entry().step, "closed");
+  });
+}
+
+test("an unfinished handoff stays as it is in dry-run, and when the old worker was to be kept", (t) => {
+  const h = interrupted(t);
+  assert.deepEqual([h.finish({ rotate: "dry-run" }).step, h.w.events], ["resume", []]);
+  const kept = interrupted(t, { closes: false });
+  assert.equal(kept.finish().step, undefined);
+  assert.deepEqual(kept.w.events, []);
 });

@@ -20,10 +20,20 @@ const TURN_STEPS = {
   working: ["working", "none", "its turn is still running"],
   background: ["working", "none", "a background task is still running"],
   subagent: ["subagent", "none", "a subagent is still running; wait nudges it after its grace time"],
-  limit: ["usage limit", "none", "workmux failover or handoff owns it"],
   "rate-limited": ["rate limited", "continue", "the limit is transient: tell it to go on"],
   gate: ["waiting for an answer", "answer", "nobody will answer it: take the recommended option"],
 };
+
+const AT_LIMIT = "usage limit";
+const HALF_ROTATED = "handoff not finished";
+
+export const isRotation = ({ state }) => state === AT_LIMIT || state === HALF_ROTATED;
+
+function limitStep({ rotationLimit, waiting }) {
+  if (rotationLimit) return [AT_LIMIT, "park", rotationLimit];
+  if (waiting) return [AT_LIMIT, "none", waiting];
+  return [AT_LIMIT, "rotate", "hand it off to a harness with quota, or wait for the soonest reset"];
+}
 
 export const turnIsOver = ({ turn }) => turn === "ended" || turn === "gone";
 
@@ -92,6 +102,8 @@ function decide(facts, limits) {
   const why = outOfScope(facts);
   if (why) return ["out of scope", "none", why];
   if (facts.parked) return ["parked", "none", `${facts.parked.why}; a new commit or finish --retry lets it go on`];
+  if (facts.resume) return [HALF_ROTATED, "resume", `finish its handoff to ${facts.resume}`];
+  if (turn === "limit") return limitStep(facts);
   if (!turnIsOver(facts)) return TURN_STEPS[turn];
   if (facts.blocked) return ["blocked", "park", facts.blocked];
   if (facts.unreadable) return ["unreadable", "none", facts.unreadable];

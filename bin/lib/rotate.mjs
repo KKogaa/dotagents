@@ -5,12 +5,12 @@ import { die, parseDuration, shq } from "./cli.mjs";
 import { CONFIG, TERMINAL } from "./config.mjs";
 import { tryAppendFact } from "./facts.mjs";
 import { gitTry } from "./git.mjs";
-import { classifyWorker, markActive, poolOf, printBalanced, quotaFor, recordFinding } from "./router.mjs";
+import { classifyWorker, markActive, poolOf, printBalanced, quotaFor, recordFinding, soonestReset } from "./router.mjs";
 import {
-  AUTONOMY_LINE, FIRST_TURN_TIMEOUT, agentFor, asSnapshot, capture, chooseOrThrow, exportChanges, finalLog, hasQuotaMark, isCodemaxxing, oneLine, pacing, pollTurn, pushBranch, reserveChoice, resolveWorker, runCleanup, sendContinue, spawnWorker, stampNow, stillWorking, targetByDifficulty, trustRefusal, workerWindowOpen,
+  AUTONOMY_LINE, FIRST_TURN_TIMEOUT, NothingAvailable, agentFor, asSnapshot, capture, chooseOrThrow, exportChanges, finalLog, hasQuotaMark, isCodemaxxing, oneLine, pacing, pollTurn, pushBranch, reserveChoice, resolveWorker, runCleanup, sendContinue, spawnWorker, stampNow, stillWorking, targetByDifficulty, trustRefusal, workerWindowOpen,
 } from "./runtime.mjs";
 import {
-  STATE, FleetError, appendLedger, handedOffTo, readState, readWorkers, releaseSpawnReservation, saveHandoff, sleep, targetOf, workerLock,
+  STATE, FleetError, appendLedger, handedOffTo, isAhead, readState, readWorkers, releaseSpawnReservation, saveHandoff, sleep, targetOf, workerLock,
 } from "./state.mjs";
 import { diskShortage } from "./worker-disk.mjs";
 import * as workmux from "./workmux.mjs";
@@ -77,11 +77,13 @@ function planHandoff(w, opts) {
   if (stillWorking(w, agent, screen)) {
     throw new FleetError(`worker ${targetOf(w)} is still working; wait for its turn to end (\`fleet-worker wait ${targetOf(w)}\`) before handing off`);
   }
-  const finding = classifyWorker(w, agent && asSnapshot(agent), screen);
+  const { stoppedUntil } = opts;
+  const resetPassed = Boolean(stoppedUntil) && !isAhead(stoppedUntil);
+  const finding = resetPassed ? null : classifyWorker(w, agent && asSnapshot(agent), screen);
   if (finding?.kind === "quota") recordFinding(w, finding);
   const fromModel = opts["from-model"] || w.model;
   const requested = opts.agent || (w.role === "hard" ? w.role : w.agent) || "developer";
-  const reason = finding?.kind === "quota"
+  const reason = resetPassed ? `${w.harness} hit its quota (which reset at ${stoppedUntil})` : finding?.kind === "quota"
     ? `${w.harness} hit its quota (resets by ${finding.until})`
     : finding?.kind === "suspected" ? `${w.harness} showed a quota-like error with no reset time`
       : finding?.kind === "rate-limit" ? `${w.harness} hit a transient rate limit`
@@ -89,11 +91,11 @@ function planHandoff(w, opts) {
           : `${w.harness} stopped (${agent ? `status ${agent.status}` : "its agent is gone"}); check \`fleet-route usage\` for why`;
   return {
     why: opts.why ?? (hasQuotaMark(w.harness, fromModel) ? "quota" : "unspecified"),
-    until: finding?.until ?? null,
+    until: stoppedUntil ?? finding?.until ?? null,
     reason,
     target: targetByDifficulty(requested, { branch: w.branch, repo: w.repo, pr: w.pr }),
     autonomy: opts.codemaxxing || isCodemaxxing(w) ? "codemaxxing" : undefined,
-    skip: handoffSkip(w.harness, fromModel),
+    skip: resetPassed ? new Set() : handoffSkip(w.harness, fromModel),
     log: saveScreen(w),
     changes: saveChanges(w),
     oldHead: headOf(w),
@@ -193,7 +195,7 @@ function startReplacement(w, plan, skip) {
   try {
     const taskFile = writeTask(w, plan, { ...names, choice });
     saveHandoff(target, () => ({
-      to: names.to, step: "starting", at: new Date().toISOString(), harness: choice.harness, model: choice.model,
+      to: names.to, step: "starting", closes: plan.closes, at: new Date().toISOString(), harness: choice.harness, model: choice.model,
       why: plan.why, until: plan.until, patch: plan.changes?.patchFile ?? null, patchSha: plan.changes?.sha ?? null,
       files: plan.changes?.files.length ?? 0, oldHead: plan.oldHead, log: plan.log, branch: names.branch,
     }));
@@ -230,7 +232,7 @@ function confirm(w, entry, opts) {
       why: entry.why, patch_path: entry.patch, files_carried: entry.files,
     });
   }
-  return { entry: saveHandoff(target, (e) => ({ ...e, step: "confirmed" })) };
+  return { entry: saveHandoff(target, (e) => ({ ...e, step: "confirmed", closes: !opts["keep-old"] })) };
 }
 
 function discard(w, replacement, turn) {
@@ -250,9 +252,11 @@ function discard(w, replacement, turn) {
 
 const describeFailed = (f) => `${f.worker} failed (${oneLine(f.outcome, 160)}) and ${f.removed ? "was removed" : `is left as it is (${f.kept})`}`;
 
-function park(w, why, code) {
-  appendLedger(w.repo, `handoff parked: ${targetOf(w)} is kept: ${oneLine(why, 600)}`);
-  throw new FleetError(why, code);
+export class HandoffParked extends FleetError {
+  constructor(message, code, { mayRetry = false } = {}) {
+    super(message, code);
+    this.mayRetry = mayRetry;
+  }
 }
 
 function carryLateChanges(w, entry) {
@@ -305,14 +309,24 @@ function startOrPark(w, plan, failed) {
   try {
     return startReplacement(w, plan, skip);
   } catch (e) {
-    if (e instanceof FleetError) park(w, [e.message, failed.map(describeFailed).join("; ")].filter(Boolean).join("\n"), e.code);
-    throw e;
+    if (!(e instanceof FleetError)) throw e;
+    const why = [e.message, failed.map(describeFailed).join("; ")].filter(Boolean).join("\n");
+    if (e instanceof NothingAvailable) {
+      if (!failed.length && plan.changes) fs.rmSync(plan.changes.patchFile);
+      const stoppedUntil = plan.until ?? soonestReset([{ harness: w.harness, model: w.model }], e.status);
+      throw new NothingAvailable(why, { resetsAt: e.resetsAt, stoppedUntil, started: failed.length > 0 });
+    }
+    throw new HandoffParked(why, e.code, { mayRetry: true });
   }
 }
 
+export const rotationLimit = (w) => ((w.rotations ?? 0) >= MAX_ROTATIONS
+  ? `${targetOf(w)} is the last of ${MAX_ROTATIONS} handoffs in a row: look at the story before another one` : null);
+
 function replace(w, opts, failed) {
   const target = targetOf(w);
-  if ((w.rotations ?? 0) >= MAX_ROTATIONS) park(w, `${target} is the last of ${MAX_ROTATIONS} handoffs in a row: look at the story before another one`);
+  const tooMany = rotationLimit(w);
+  if (tooMany) throw new HandoffParked(tooMany);
   const shortage = diskShortage();
   if (shortage) throw new FleetError(shortage, 3);
   const plan = planHandoff(w, opts);
@@ -322,10 +336,11 @@ function replace(w, opts, failed) {
     if (res.entry) return { entry: res.entry, shown: started.shown };
     failed.push(res.failed);
   }
-  return park(w, `no replacement for ${target} after ${MAX_TRIES} tries: ${failed.map(describeFailed).join("; ")}`);
+  throw new HandoffParked(`no replacement for ${target} after ${MAX_TRIES} tries: ${failed.map(describeFailed).join("; ")}`);
 }
 
-function rotate(w, opts) {
+/** The caller holds the worker's lock. */
+export function rotate(w, opts) {
   const target = targetOf(w);
   const failed = [];
   let entry = openHandoff(w);
@@ -336,7 +351,7 @@ function rotate(w, opts) {
     entry = res.entry;
     if (res.failed) failed.push(res.failed);
   }
-  if (!entry) ({ entry, shown } = replace(w, opts, failed));
+  if (!entry) ({ entry, shown } = replace(w, { ...opts, why: opts.why ?? shown.why }, failed));
   const old = finishHandoff(w, entry, opts, failed);
   return { ...shown, spawned: entry.to, old, ...(failed.length ? { failed } : {}) };
 }
@@ -361,11 +376,12 @@ function printHandoff(r, opts) {
 export function handoff(sel, opts) {
   let release;
   let result;
+  let w;
   try {
     if (opts.why !== undefined && !HANDOFF_REASONS.includes(opts.why)) {
       throw new FleetError(`invalid --why ${opts.why}; allowed: ${HANDOFF_REASONS.join(", ")}`);
     }
-    const w = resolveWorker(sel);
+    w = resolveWorker(sel);
     const target = targetOf(w);
     if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
     const to = opts.spawn ? null : handedOffTo(target);
@@ -375,6 +391,7 @@ export function handoff(sel, opts) {
     } else result = to ? { worker: target, spawned: to, already: true } : printablePlan(w, opts);
   } catch (e) {
     release?.();
+    if (opts.spawn && (e instanceof NothingAvailable || e instanceof HandoffParked)) appendLedger(w.repo, `handoff parked: ${targetOf(w)} is kept: ${oneLine(e.message, 600)}`);
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
