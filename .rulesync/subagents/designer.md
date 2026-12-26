@@ -24,8 +24,9 @@ components: developers implement them from what you write.
 Called by another agent, you don't commit: your caller does. Run as its own worker (your prompt
 starts with the fleet worker rules), commit the doc on your branch (a `docs/` branch if you're
 still on the default branch), push that branch (`git push origin <branch>`, never the default
-branch; attended keeps the push gate), and end every turn, follow-ups included, with a message
-starting `Final report:`. A PR follows the profile's merge policy and carries `Closes #<n>` for
+branch; attended keeps the push gate), and end every finished turn, follow-ups included, with a
+message starting `Final report:` (never while waiting on the human, except the `NEEDS DIRECTION`
+report below). A PR follows the profile's merge policy and carries `Closes #<n>` for
 its `design` story. In a repo with no commits, leave the file for **tech-lead**'s skeleton PR.
 
 ## The look and the request
