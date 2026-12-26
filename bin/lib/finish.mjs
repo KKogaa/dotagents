@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { die } from "./cli.mjs";
 import { CONFIG } from "./config.mjs";
@@ -188,7 +189,18 @@ function readLimitFacts(w, savedWait) {
   return { ...seen, turn: "limit", rotationLimit: rotationLimit(w), ...(wait ? { wait } : {}), ...(isAhead(wait?.until) ? { waiting: quotaWaitText(wait) } : {}) };
 }
 
+const realPath = (p) => (fs.existsSync(p) ? fs.realpathSync(p) : p);
+
+function excludedWorktrees() {
+  const { exclude } = CONFIG.finish;
+  if (!Array.isArray(exclude) || !exclude.every((p) => typeof p === "string")) die("finish.exclude is not an array of worktree paths: nothing done");
+  return exclude.map((p) => realPath(path.resolve(p.replace(/^~(?=$|\/)/, () => os.homedir()))));
+}
+
+const isExcluded = (w) => Boolean(w.path) && excludedWorktrees().includes(realPath(w.path));
+
 export function readFacts(w, { tries = {}, parked = null, wait = null } = {}) {
+  if (isExcluded(w)) return { excluded: true };
   const resume = unfinishedHandoff(targetOf(w));
   const known = {
     autonomy: workerAutonomy(w), recorded: Boolean(readWorkers()[targetOf(w)]), pruned: Boolean(w.pruned),
@@ -205,6 +217,10 @@ export function readFacts(w, { tries = {}, parked = null, wait = null } = {}) {
 }
 
 function runFinish(w, { dryRun, retry, trigger, rotate, unlock }) {
+  if (isExcluded(w)) {
+    const facts = readFacts(w);
+    return { ...nextStep(facts, LIMITS), taken: false, facts };
+  }
   const target = targetOf(w);
   const head = headOf(w);
   if (retry && !dryRun) saveFinish(target, head, () => null);
@@ -249,8 +265,6 @@ function finishUnasked(w, how) {
   }
 }
 
-const realPath = (p) => (fs.existsSync(p) ? fs.realpathSync(p) : p);
-
 /** workmux's on_turn_end names the agent only by its pane and its folder. */
 function hookedWorkers(folder) {
   const dir = realPath(folder);
@@ -287,6 +301,7 @@ function finishAutomatic(opts) {
 }
 
 export function finishCmd(sel, opts) {
+  excludedWorktrees();
   if ([sel, opts.hook, opts.all].filter(Boolean).length !== 1) die("finish needs one of: a worker name, --hook, --all");
   if (!sel) return finishAutomatic(opts);
   const result = finishWorker(resolveWorker(sel), { dryRun: Boolean(opts["dry-run"]), retry: Boolean(opts.retry) });

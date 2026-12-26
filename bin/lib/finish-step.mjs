@@ -6,7 +6,8 @@ const changedFiles = ({ tracked, untracked }) => [...tracked, ...untracked];
 
 export const nothingMade = ({ git, pr }) => !git.ahead && !changedFiles(git).length && !pr;
 
-export function outOfScope({ autonomy, recorded, pruned, handedOffTo, worktree }) {
+export function outOfScope({ excluded, autonomy, recorded, pruned, handedOffTo, worktree }) {
+  if (excluded) return "finish.exclude names its worktree";
   if (!recorded) return "it is not a worker fleet-worker started";
   if (handedOffTo) return `it was handed off to ${handedOffTo}`;
   if (pruned) return "it was already cleaned up";
