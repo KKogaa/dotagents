@@ -186,6 +186,13 @@ test("agyQuotaMenu picks the parseable reset line and parseLocalReset handles up
   assert.equal(parseLocalReset("Resets in 4H30M10S", now), expected);
 });
 
+test("an unrelated button label does not set the agy quota menu pool", () => {
+  for (const label of ["Upgrade to Acme Individual", "Add third-party credits"]) {
+    const screen = agyMenu().replace("third-party quota", "quota").replace("Upgrade to Acme Pro", label);
+    assert.equal(agyQuotaMenu(screen)?.pool, null, label);
+  }
+});
+
 test("transient rate limits stay rate-limit and never become a usage limit", (t) => {
   const f = fake(t);
   for (const text of ["HTTP 429 from upstream API", "Error: too many requests, please retry"]) {

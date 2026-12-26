@@ -33,8 +33,8 @@ export function agyQuotaMenu(text, nowMs = Date.now()) {
   if (!body.some((l) => NOT_NOW_OPTION.test(l))) return null;
   const resetCandidates = body.flatMap((l) => Array.from(l.matchAll(RESET_LINE), (m) => m[1].trim()));
   const resetText = resetCandidates.find((c) => parseLocalReset(c, nowMs)) ?? resetCandidates[0] ?? null;
-  const pool = body.some((l) => /\bthird-party\b/i.test(l)) ? "claude"
-    : body.some((l) => /\bindividual\b/i.test(l)) ? "gemini"
+  const pool = body.some((l) => /third-party (?:quota|usage limit)/i.test(l)) ? "claude"
+    : body.some((l) => /individual (?:quota|usage limit)/i.test(l)) ? "gemini"
     : null;
   return { resetText, pool };
 }
