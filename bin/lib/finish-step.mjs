@@ -107,6 +107,7 @@ function decide(facts, limits) {
   const { git, pr, turn } = facts;
   const why = outOfScope(facts);
   if (why) return ["out of scope", "none", why];
+  if (facts.look) return ["waiting on the look", "none", `only the human approves the look: ${facts.look.question ?? facts.look.hold.reason}`];
   if (facts.parked) return ["parked", "none", `${facts.parked.why}; a new commit or finish --retry lets it go on`];
   if (facts.resume) return [HALF_ROTATED, "resume", `finish its handoff to ${facts.resume}`];
   if (turn === "limit") return limitStep(facts);

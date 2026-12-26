@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CONFIG } from "../bin/lib/config.mjs";
 import { finishCmd } from "../bin/lib/finish.mjs";
-import { addHold } from "../bin/lib/holds.mjs";
+import { addHold, listHolds } from "../bin/lib/holds.mjs";
 import { blockedReason } from "../bin/lib/panes.mjs";
 import { readState, workerLock, writeState } from "../bin/lib/state.mjs";
 
@@ -564,6 +564,66 @@ test("a check worker whose final report quotes limit words is finished like any 
 test("a check worker at the harness's own limit line is at a usage limit", (t) => {
   const r = worker(t, { record: { harness: "claude-code" }, reads: [CHECK], screen: "● You've hit your 5-hour limit · resets 6:10pm" }).dryRun();
   assert.deepEqual([r.facts.turn, r.step], ["limit", "rotate"], JSON.stringify(r));
+});
+
+const LOOK_QUESTION = "Which mock should I build, A or B?";
+const STEPS = /^(git .*(push|commit)|gh pr (create|merge|ready)|fleet-merge|worker-cli|workmux (send|remove|add))/;
+const holdLook = (over = {}) => addHold({ slug: SLUG, repo: "/repo", pr: null, branch: "feat", reason: "look not approved", until: "human", ...over });
+
+test("finish leaves a question about the look to the human and holds the branch", (t) => {
+  const w = worker(t, { screen: LOOK_QUESTION });
+  const r = w.finish();
+  assert.deepEqual([r.code, r.step, r.taken], [0, "none", false], JSON.stringify(r));
+  assert.match(r.why, /only the human approves the look.*Which mock/);
+  assert.equal(listHolds().length, 1);
+  assert.equal(w.finish().step, "none");
+  assert.equal(listHolds().length, 1);
+  assert.deepEqual(w.ran(STEPS), []);
+});
+
+test("a dry run names the question about the look and saves nothing", (t) => {
+  const w = worker(t, { screen: LOOK_QUESTION });
+  assert.equal(w.dryRun().step, "none");
+  assert.deepEqual(listHolds(), []);
+});
+
+for (const [what, options] of [
+  ["a passed PR", {}],
+  ["unpushed commits", { remoteHead: null, pr: null }],
+  ["unpushed commits of a gone agent", { reads: [null], remoteHead: null, pr: null }],
+  ["uncommitted work of a gone agent", { reads: [null], status: " M a.js\0", pr: null }],
+  ["a branch with no PR and a gone agent", { reads: [null], pr: null }],
+  ["a usage limit", { screen: "● You've hit your 5-hour limit · resets 6:10pm" }],
+  ["a rate limit", { screen: "HTTP 429 too many requests" }],
+  ["a subagent whose result never came", { screen: "Opened PR #7. Waiting for the reviewer subagent." }],
+  ["an ordinary question", { screen: "Which one should I use, A or B?" }],
+]) {
+  test(`finish does nothing for ${what} while the look is held`, (t) => {
+    const w = worker(t, options);
+    holdLook();
+    const r = w.finish();
+    assert.deepEqual([r.code, r.step, r.taken], [0, "none", false], JSON.stringify(r));
+    assert.match(r.why, /only the human approves the look/);
+    assert.deepEqual(w.ran(STEPS), []);
+  });
+}
+
+test("a look hold on the PR's number stops finish too", (t) => {
+  const w = worker(t);
+  holdLook({ pr: 7, branch: null });
+  assert.equal(w.finish().step, "none");
+  assert.deepEqual(w.ran(STEPS), []);
+});
+
+test("a hold until the human for another reason stops the merge and nothing before it", (t) => {
+  const reason = "needs a password";
+  const w = worker(t, unpushed());
+  holdLook({ reason });
+  assert.equal(w.finish().step, "ask");
+  const passed = worker(t);
+  holdLook({ reason });
+  assert.equal(passed.finish().step, "none");
+  assert.deepEqual(passed.ran(/^fleet-merge/), []);
 });
 
 test("a worker that has not reported a turn yet is not finished", (t) => {
