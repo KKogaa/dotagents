@@ -181,7 +181,8 @@ When your task has the line `Autonomy: codemaxxing` (or, in the human's own sess
 `fleet-worker autonomy` prints `codemaxxing`: the orchestrator's own switch, or the project or
 global codemaxxing setting), the run is unattended and there are no human gates. Never end a
 turn with a question to the human: every "ask", "stop and ask" and
-"escalate" below means take your recommended option, log it (PR body and ledger) and go on. A
+"escalate" below means take your recommended option, log it (PR body and ledger) and go on. The
+one exception is the look: rule 1 of the fleet skill's SKILL.md, "The look and the request". A
 story that truly can't continue is parked (comment, `needs-decision`, `board release`) and you
 start the next one. The rest of this file applies with these changes:
 
@@ -189,7 +190,7 @@ start the next one. The rest of this file applies with these changes:
   scope. Don't ask: push, open the PR, run e2e, publish the reviewer's comments and resolve
   fixed threads. Show the same facts (diff stat, check results, criteria) in the PR body.
 - Resolve every ambiguity (story, plan, contract, PR size, e2e) with your recommended option
-  (the design direction too), and list each under "Decisions taken without the human" in the PR body.
+  (never the design direction of rule 1 work), and list each under "Decisions taken without the human" in the PR body.
 - Do up to 2 fix rounds (3 reviews) on reviewer findings instead of one, then follow the merge policy; if
   findings are left after them, follow **Stuck?** (section 5) rather than stopping for the human. After
   a split, record what is left in each PR body and the ledger.
@@ -250,11 +251,14 @@ orchestrator/human before proceeding.
 
 **Design first (`ui` work).** When the story is labelled `ui` or changes what a person
 sees in a web or mobile app, run the **designer** subagent before any code, with the story,
-its criteria and the repo path. Its screen spec counts as acceptance criteria: don't cut it,
+its criteria, the human's request word for
+word and the repo path. Its screen spec counts as acceptance criteria: don't cut it,
 build the frontend from it, and paste it in the PR body under `## Screen spec` so the
 reviewer sees it. Commit any design doc it wrote with the story. A `design` story is the
 designer's: your part is the commit, PR and gates. On `NEEDS DIRECTION`, relay it to the
-human and run designer again with the answer (under codemaxxing designer picks itself).
+human and run designer again with the answer. Under codemaxxing don't answer it or plan or build
+the change (rule 1): with an issue, comment the mocks, recommendation and differences, add
+`needs-decision` and `board release` it; then go on with other work or end with your final report.
 
 **E2E design in parallel:** if `.claude/fleet.md` has an `## E2E` section and the
 change is observable from outside (an event, endpoint, message, or row), start the
@@ -282,7 +286,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   scratchpad. Run doc checks only when docs changed. Keep output compact (`-q` or tailing
   on success).
 - Check **every acceptance criterion** one by one against the code and tests, and
-  exercise the running app for behavioral criteria.
+  exercise the running app for behavioral criteria. Then compare the real result with the
+  quoted request (rule 2): a missing part means you aren't done.
 - **Reverse scope check.** Then go the other way: list the new public surface in the
   diff (`git diff <base>...HEAD | grep -nE '^\+\s*(export |public |protected |def |func |class |interface |@(Get|Post|Put|Patch|Delete)Mapping|@(GET|POST|PUT|PATCH|DELETE)\b|router\.)'`)
   and every new parameter, option, config key and response field. Each one must map
@@ -325,7 +330,8 @@ changes small, root-cause focused, and backed by behavioral tests.
   push, the e2e run, later fix pushes to this branch, opening the PR, publishing the
   automated review comments on the PR, and resolving fixed review threads after
   re-review; wait for an explicit yes. The human may approve some and not others.
-- Push and open the PR. Apply `unslop` to the PR body. Use the profile's PR format;
+- Push and open the PR. Quote the human's request under `## Request` (rule 2), whatever the
+  format. Apply `unslop` to the rest of the PR body. Use the profile's PR format;
   without one:
   ```markdown
   ## Summary

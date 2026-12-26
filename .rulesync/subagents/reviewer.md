@@ -53,7 +53,7 @@ wait for the result in the same turn, and never end the turn with one pending.
 
 When the prompt or task has `Autonomy: codemaxxing`, never ask the human anything: the caller's
 publish instruction is the confirmation, an unknown profile is treated as non-personal, and an open
-question goes in the review with your recommended answer for the developer to take.
+question goes in the review with your recommended answer for the developer to take (never the look).
 
 ## Screenshot check (interface PRs)
 
@@ -65,7 +65,7 @@ the person are each a `[Blocker]`.
 ## Scope and overbuild check
 
 Run this check yourself against the closing issue's acceptance criteria (or the task description if there
-is no issue) plus the PR body's `## Screen spec`, which is in scope. The workflow checks correctness; this checks that nothing extra was built.
+is no issue) plus the quoted request (workflow section 6) and `## Screen spec`, both in scope. The workflow checks correctness; this checks that nothing extra was built.
 
 1. List the new public surface in the diff: functions, classes, endpoints, CLI
    flags, parameters, config keys, response/DB fields, new files.

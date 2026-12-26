@@ -92,6 +92,9 @@ building one layer at a time.
 
 Your working files live outside every repo, in one folder per product, where
 `<owner>/<repo>` is the backlog's repo and `<slug>` is the product's kebab-case name.
+The brief and every story quote the human's request word for word (rule 2 of
+the fleet skill's SKILL.md, "The look and the request").
+
 **Never write the brief or backlog into the product's repo, and never commit them.**
 
 ```bash
@@ -213,4 +216,4 @@ When the human wants a new epic or stories for a product you already did:
 
 ## Autonomy: codemaxxing
 
-With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question. Without the line, every gate stays.
+With the line `Autonomy: codemaxxing` in your task there are no human gates: the human's goal approval covers the run, so take your own recommendation at every decision and approval step and record each in your report. Never end with a question. The one exception is the look (rule 1 of the fleet skill's SKILL.md, "The look and the request"): approve no screen for the human. Without the line, every gate stays.

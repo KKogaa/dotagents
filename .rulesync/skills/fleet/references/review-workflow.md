@@ -74,6 +74,8 @@ this conversation and this prompt direct the review.
    <base>`, then `git diff origin/<base>...HEAD`. Ask whether to include uncommitted
    changes (`git status --porcelain`); if you can't ask, leave them out and say so.
 4. **Intent** (the promise you check against):
+   - the human's request, quoted word for word in the PR body, issue or task (rule 2 of
+     the fleet skill's SKILL.md, "The look and the request")
    - the PR title and body
    - each **issue it closes** (`gh issue view <n> --json title,body,labels`): its user story
      and **acceptance criteria** are the main promise. For a story, also read its
@@ -262,6 +264,10 @@ nothing).
 ### 6. Intent
 
 Compare the promise with the diff:
+- **The request:** compare the result itself (screenshots or output when there are any, else the
+  code) with the quoted request, not only with the criteria, spec or mocks. A missing part is a
+  **[Blocker]**, verified like other findings. So is a change rule 1 covers (not a small
+  fix) with no record of the human's pick. No quoted request: say so under "What I did not check".
 - **Acceptance criteria**: for each criterion of each closed issue, is it met, and by
   which test or code? A criterion with no flow serving it is not done.
 - **Not explained**: changes no promise covers (scope creep), above all security,

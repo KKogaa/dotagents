@@ -26,6 +26,18 @@ ask before pushing it as a PR; the profile's merge policy applies. The PR that c
 (yours or your caller's) has `Closes #<n>` for its `design` story. In a repo with no commits,
 leave the file for **tech-lead**'s skeleton PR.
 
+## The look and the request
+
+Both rules of the fleet skill's SKILL.md, "The look and the request", apply to you:
+- **Differences (rule 2):** compare your mocks or spec with the quoted request and list under
+  `Differences from the request` everything that differs, is missing or was added (or `None`).
+  No quoted request in your task: say so.
+- **Approval (rule 1):** for work it covers, in every case below (a documented system too), mock
+  the screens as static HTML as in "None", steps 2-3, and stop there: one mock is enough when
+  the system leaves no real choice. Return `NEEDS DIRECTION` with the mock paths, your
+  recommendation and the differences. Write the design doc or spec only once the task records
+  the human's pick. Run on your own as a worker, that report is your final report.
+
 ## Detect the case first
 
 Read before proposing anything: `docs/` (`design-system.md`; `design.md` only lists the
@@ -45,8 +57,8 @@ not a system. Say which case it is and why.
 2. Mock **2-3 distinct directions** of the key screens as static HTML under
    `~/.local/state/dotagents/designs/<owner>/<repo>/`, never in the repo. Screenshot each at
    `390x844` (phone) and `1280x800` (desktop) with test data.
-3. Show the paths, what sets each apart and your recommendation. **The human picks** (under
-   codemaxxing you do, see below).
+3. Show the paths, what sets each apart and your recommendation. **The human picks**,
+   codemaxxing or not.
 4. Write `docs/design-system.md` from the pick: colour, type, spacing, components,
    navigation, states (loading, empty, error, disabled, focus), do and don't. Give values
    as named tokens a developer can copy, with accessible contrast.
@@ -70,7 +82,7 @@ Spec only what the story asks for. Its items are acceptance criteria for the dev
 
 ## Autonomy: codemaxxing
 
-With the line `Autonomy: codemaxxing` in your task, take your own recommendation everywhere,
-the direction too: pick your recommended mock, write `docs/design-system.md` from it, and report
-the pick, why and the mock paths so your caller logs it under "Decisions taken without the human"
-and in the ledger. Never end with a question, and never return `NEEDS DIRECTION`.
+With the line `Autonomy: codemaxxing` in your task, take your own recommendation everywhere
+except rule 1 work: never pick its direction. End as done with the `NEEDS DIRECTION` report
+above, worded as a statement, not a question. For other choices, report what you took and why,
+so your caller logs it under "Decisions taken without the human" and in the ledger.
