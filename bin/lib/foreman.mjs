@@ -8,7 +8,7 @@ import { agyBackgroundTask } from "./panes.mjs";
 import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { branchHasIssue, gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, ghFail, GhUnavailable, GH_UNAVAILABLE_EXIT, PERSONAL_OWNER } from "./git.mjs";
 import { readLatestFacts } from "./facts.mjs";
-import { agentFor, capture, AUTONOMY_LINE, implementationRole, settle, SOURCE } from "./runtime.mjs";
+import { agentFor, capture, AUTONOMY_LINE, implementationRole, readLookFacts, settle, SOURCE } from "./runtime.mjs";
 import {
   KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, effectiveCap, liveWorkerCounts,
   markActive, markKeys, poolOf, quotaFor, toktopQuota, windowName,
@@ -401,7 +401,7 @@ function foremanPrompt(input, next) {
     `Loop objective: ${input.objective ?? ""}`,
     "",
     ...workLines(next, input.repo),
-    "Autonomy: codemaxxing — answer every gate, dialog, and question with the recommended option and log it to the orchestrator ledger.",
+    "Autonomy: codemaxxing — answer every gate, dialog, and question with the recommended option and log it to the orchestrator ledger. A question about how something looks is the human's: leave it to them.",
     'Merge policy: follow the "Merge policy" section of the repo\'s profile (fleet skill profiles/; none: never merge).',
   ].join("\n");
 }
@@ -430,13 +430,13 @@ function workersForItem({ slug, onBranch }, prs, since) {
     parseRepoSlug(gitTry(w.repo, ["remote", "get-url", "origin"]))?.toLowerCase() === slug.toLowerCase());
 }
 
-function workerState(w, agents) {
+export function workerState(w, agents) {
   const agent = agentFor(w, agents);
   if (!agent) return { state: "ended" };
   const text = capture(w);
   if (text === null) die(`could not read the output of ${targetOf(w)}`);
   const res = settle(w, agent, text);
-  if (res.code === 2) return { state: "gated", detail: `${targetOf(w)} is waiting on the human` };
+  if (res.code === 2 || readLookFacts(w, agent, text)?.question) return { state: "gated", detail: `${targetOf(w)} is waiting on the human` };
   return { state: res.done ? "ended" : "running" };
 }
 

@@ -18,9 +18,10 @@ import { isPassed, reviewOnHead, reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
-  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed, readFinish, saveFinish, isAhead, quotaWait, quotaWaitText,
+  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed, readFinish, saveFinish, isAhead, quotaWait, quotaWaitText, readLastLook, saveLastLook,
 } from "./state.mjs";
-import { addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
+import { LOOK_REASON, addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, isLookHold, listHolds, parseHoldUntil } from "./holds.mjs";
+import { asksSomething, lookInDialog, lookInMessage, lookKey, lookOnScreen } from "./look.mjs";
 import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, isInPr, resolvePrForWorker,
 } from "./git.mjs";
@@ -45,7 +46,7 @@ export function listCmd(sel) {
   const holds = listHolds();
   const holdsOf = (w) => {
     if (!holds.length || !w.repo) return [];
-    const target = { slug: originSlug(w.repo), pr: w.pr, branches: branchesOf(w) };
+    const target = { slug: slugOrPath(w.repo), pr: w.pr, branches: branchesOf(w) };
     return holds.filter((h) => holdMatches(h, target));
   };
   const { finishes } = readState();
@@ -66,16 +67,18 @@ export function listCmd(sel) {
 
 export const originSlug = (repo) => parseRepoSlug(gitTry(repo, ["remote", "get-url", "origin"]));
 
+const slugOrPath = (repo) => originSlug(repo) ?? repo;
+
 function holdRepo(opts) {
   const top = gitTry(opts.repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!top) throw new FleetError(`${opts.repo || process.cwd()} is not a git repo`);
   const repo = mainRoot(top);
-  const slug = originSlug(repo);
-  if (!slug) throw new FleetError(`${repo} has no GitHub origin`);
-  return { repo, slug };
+  return { repo, slug: slugOrPath(repo) };
 }
 
 const prNumber = (sel) => Number(String(sel).match(/^#?(\d+)$/)?.[1]) || null;
+
+const headBranch = (slug, pr, cwd) => makeGhHelper().json(["pr", "view", String(pr), "-R", slug, "--json", "headRefName"], slug, { cwd })?.headRefName;
 
 export function holdCmd(sel, opts) {
   try {
@@ -83,7 +86,9 @@ export function holdCmd(sel, opts) {
     if (!pr) throw new FleetError(`hold needs a PR number (got "${sel}"); for a PR that doesn't exist yet use spawn --hold`);
     const until = parseHoldUntil(opts.until);
     const { repo, slug } = holdRepo(opts);
-    const hold = addHold({ slug, repo, pr, reason: opts.reason, until });
+    if (!originSlug(repo)) throw new FleetError(`${repo} has no GitHub origin`);
+    const isLook = Boolean(opts.reason) && isLookHold({ until, reason: opts.reason });
+    const hold = addHold({ slug, repo, pr, head: isLook ? headBranch(slug, pr, repo) : null, reason: opts.reason, until });
     console.log(describeHold(hold.hold));
     const problem = stopAutoMerge(makeGhHelper(), slug, pr, repo);
     if (problem) die(`the hold is recorded, but ${problem}`);
@@ -99,17 +104,17 @@ export function releaseCmd(sel, opts) {
     const pr = prNumber(sel);
     const here = listHolds().filter((h) => h.slug === slug);
     const head = pr && here.some((h) => h.branch)
-      ? makeGhHelper().json(["pr", "view", String(pr), "-R", slug, "--json", "headRefName"], slug, { cwd: repo })?.headRefName
+      ? headBranch(slug, pr, repo)
       : null;
     const target = { slug, pr, branches: [pr ? head : sel] };
     const mine = here.filter((h) => holdMatches(h, target));
     if (!mine.length) throw new FleetError(`no hold on ${slug} ${pr ? `#${pr}` : `branch ${sel}`}`);
-    const free = mine.filter((h) => opts.human || h.until !== "human");
+    const free = mine.filter((h) => (opts.look ? opts.human && isLookHold(h) : opts.human || h.until !== "human"));
     removeHolds(free, opts.human ? "by the human" : "release");
     for (const h of free) console.log(`released: ${describeHold(h)}`);
     const kept = mine.filter((h) => !free.includes(h));
     if (kept.length) {
-      throw new FleetError(`${kept.map(describeHold).join("; ")}. Ask the human; only after their yes run \`fleet-worker release ${sel} --human\``);
+      throw new FleetError(`${kept.map(describeHold).join("; ")}. Ask the human; only after their yes run \`fleet-worker release ${sel} --human${kept.every(isLookHold) ? " --look" : ""}\``);
     }
     if (pr) console.log(`merge it with \`fleet-merge ${pr}\``);
   } catch (e) {
@@ -172,6 +177,12 @@ function refuseDuplicate(story) {
 export function notifyCmd(sel, text) {
   const workers = readWorkers();
   const known = workers[sel] || Object.values(workers).find((w) => w.name === sel);
+  const look = known && isCodemaxxing(known) && waitsOnLook(known, agentFor(known, workmux.status()), capture(known));
+  if (look) {
+    console.error(`${program}: ${sel}: not sent: ${look.outcome}`);
+    process.exitCode = look.code;
+    return;
+  }
   if (!known || known.harness === "agy") {
     const agent = known ? agentFor(known, workmux.status()) : workmux.status()?.find((a) => `${a.project}:${a.worktree}` === sel || a.worktree === sel);
     const harness = known?.harness || (agent ? KIND_HARNESS[agent.agent_kind] : null);
@@ -597,7 +608,15 @@ function spawnRefusal(branch, opts) {
     pr: opts.pr, base: opts.pr ? null : opts.base || defaultBase(opts.repo || process.cwd()) });
 }
 
+export function refuseLookHandoff(w) {
+  const agent = agentFor(w, workmux.status());
+  const look = isCodemaxxing(w) && waitsOnLook(w, agent, agent ? capture(w) : null);
+  if (look && !look.isReleased) throw new FleetError(`${targetOf(w)} is not handed off: ${look.outcome}`, look.code);
+}
+
 function lockHandoff(from) {
+  const source = readWorkers()[from];
+  if (source) refuseLookHandoff(source);
   const release = workerLock(from);
   if (!release) throw new FleetError(`another fleet-worker command is working on ${from}; try again when it ends`);
   const to = handedOffTo(from);
@@ -788,6 +807,64 @@ function dialogResult(w, dialog) {
   };
 }
 
+function lookHoldOn(w) {
+  if (!w.repo || w.role === "review") return null;
+  const looks = listHolds().filter(isLookHold);
+  if (!looks.length) return null;
+  const target = { slug: slugOrPath(w.repo), pr: w.pr, branches: [...branchesOf(w), pushBranch(w)] };
+  return looks.find((h) => holdMatches(h, target)) ?? null;
+}
+
+function lookAsked(w, agent, text) {
+  const shown = lookOnScreen(text, w.harness);
+  if (shown || w.harness !== "claude-code" || !endedTurn(agent)) return shown;
+  return lookInMessage(lastAssistantMessage(agent.workdir, workmux.sessionId(agent.pane_id, agent.workdir)));
+}
+
+export function readLookFacts(w, agent, text) {
+  const isAsking = Boolean(agent && text) && (endedTurn(agent) || openHumanPrompt(text, w.harness));
+  const asked = isAsking ? lookAsked(w, agent, text) : null;
+  const hold = lookHoldOn(w);
+  const saved = readLastLook(targetOf(w));
+  const isSaved = Boolean(saved) && saved.runId === (w.runId ?? null);
+  if (asked) return { question: asked, hold, isNew: !isSaved || saved.key !== lookKey(w, asked) };
+  if (!hold) return null;
+  const question = isSaved ? saved.question : (isAsking && asksSomething(text, w.harness) ? gateQuestion(text) : null);
+  return { question, hold, isNew: false };
+}
+
+export function recordLook(w, { question, hold, isNew }) {
+  if (!isNew) return hold;
+  const on = hold ?? addHold({
+    slug: slugOrPath(w.repo), repo: w.repo, ...(w.pr ? { pr: w.pr } : { branch: w.pushTo ?? w.branch }), until: "human", reason: `${LOOK_REASON}: ${oneLine(question, 300)}`,
+  }).hold;
+  saveLastLook(targetOf(w), { key: lookKey(w, question), question, runId: w.runId ?? null });
+  appendLedger(w.repo, `waiting on the human (codemaxxing): ${targetOf(w)} asks about the look: ${oneLine(question, 300)}`);
+  const problem = !hold && w.pr ? stopAutoMerge(makeGhHelper(), on.slug, w.pr, w.repo) : null;
+  if (problem) appendLedger(w.repo, `${targetOf(w)} is held for the look, but ${problem}`);
+  return on;
+}
+
+export function waitsOnLook(w, agent, text) {
+  const look = readLookFacts(w, agent, text);
+  if (!look?.question) return null;
+  const hold = recordLook(w, look);
+  const asks = `waiting on the human: it asks about the look: "${oneLine(look.question, 300)}"`;
+  const dialog = openAnyDialog(text, w.harness);
+  const send = dialog
+    ? `give their answer with \`fleet-worker approve\` or \`deny\` \`${targetOf(w)} --human ${dialog.id}\``
+    : `send it their answer with \`fleet-worker send ${targetOf(w)}\``;
+  if (!hold) return { outcome: `${asks} | next: the look was released: ${send}`, code: 2, isReleased: true };
+  const release = `fleet-worker release ${hold.pr ?? hold.branch} --human --look --repo ${shq(w.repo)}`;
+  return { outcome: `${asks} | next: ask the human; only after their answer run \`${release}\`, then ${send}`, code: 2 };
+}
+
+function orLook(w, agent, text, res) {
+  if (!agent || ![0, 2].includes(res.code) || !isCodemaxxing(w)) return res;
+  const dialog = openAnyDialog(text, w.harness);
+  return (dialog && !lookInDialog(dialog, w.harness) ? null : waitsOnLook(w, agent, text)) ?? res;
+}
+
 const AUTO_ANSWER_MAX_ATTEMPTS = CONFIG.finish.max_tries;
 const AUTO_ANSWER_GATE_TEXT = "Proceed with your recommended option.";
 const AUTO_ANSWER_CONTINUE_TEXT = "Continue with the recommended option.";
@@ -875,6 +952,8 @@ export function autoAnswer(w, agent, text, attempts = savedAttempts(w)) {
   }
   const sel = targetOf(w);
   const dialog = agent ? openAnyDialog(text, w.harness) : null;
+  const look = dialog && !lookInDialog(dialog, w.harness) ? null : waitsOnLook(w, agent, text);
+  if (look) return { answered: false, outcome: look.outcome, code: look.code };
   if (dialog) {
     const count = bumpAttempt(attempts, `dialog:${dialog.id}`);
     if (count > AUTO_ANSWER_MAX_ATTEMPTS) return stopAutoAnswer(w, "dialog", dialog.id, count);
@@ -1046,7 +1125,8 @@ function report(w, { outcome, code, cleanup, lastOutput, gate, gateEvent }, star
 function timedOut(w, agent, attempts) {
   const settleOrAnswer = (text) => {
     const res = settle(w, agent, text);
-    if (res.code !== 2 || !isCodemaxxing(w)) return res;
+    const look = orLook(w, agent, text, res);
+    if (look !== res || res.code !== 2 || !isCodemaxxing(w)) return look;
     const answered = answerUnlessBusy(w, agent, text, attempts);
     return answered.answered
       ? { outcome: "timed out; auto-answered open gate", code: 5 }
@@ -1092,7 +1172,8 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
   let agent = null;
   const attempts = readWorkers()[targetOf(w)] ? undefined : new Map();
   const resolveExit2 = (res, curAgent, curText) => {
-    if (res.code !== 2 || !isCodemaxxing(w)) return { ...res, agent: curAgent };
+    const look = orLook(w, curAgent, curText, res);
+    if (look !== res || res.code !== 2 || !isCodemaxxing(w)) return { ...look, agent: curAgent };
     const answered = answerUnlessBusy(w, curAgent, curText, attempts);
     return answered.answered || answered.busy ? null : { outcome: answered.outcome, code: answered.code, agent: curAgent };
   };
@@ -1126,7 +1207,8 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
       if (asksHuman(text)) {
         return resolveExit2(settle(w, agent, text), agent, text);
       }
-      return null;
+      const look = isCodemaxxing(w) && !openAnyDialog(text, w.harness) && waitsOnLook(w, agent, text);
+      return look ? { ...look, agent } : null;
     }
     if (endedOnItsOwn(agent?.status) && awaitsSubagent(text)) {
       const settled = settle(w, agent, text);
@@ -1188,6 +1270,8 @@ export function nudgeStalledSubagentWait(w, agent, sendOpts) {
 export function sendContinue(w, prompt = RETRY_PROMPT, { answer = answerUnlessBusy } = {}) {
   const screen = capture(w);
   if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
+  const look = isCodemaxxing(w) && waitsOnLook(w, agentFor(w, workmux.status()), screen);
+  if (look) return { outcome: `not sent: ${look.outcome}`, code: look.code };
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
     if (!isCodemaxxing(w)) return dialogResult(w, dialog);
@@ -1270,7 +1354,11 @@ function followTurn(w, { start, timeout, interval, paced }) {
 
 function sent(w, window) {
   const agent = agentFor(w, workmux.status());
-  return agent && !endedTurn(agent) ? followTurn(w, window) : { ...settle(w, agent), agent };
+  if (agent && !endedTurn(agent)) return followTurn(w, window);
+  const text = capture(w);
+  const res = settle(w, agent, text);
+  const isNewTurn = agentAt(agent) >= toWholeSeconds(window.start);
+  return { ...(isNewTurn ? orLook(w, agent, text, res) : res), agent };
 }
 
 function pruneIfTurnEndedSinceSend(w, res, sentAt) {
@@ -1285,7 +1373,11 @@ const SEND_EXITS = {
     if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
     const dialog = openAnyDialog(screen, w.harness);
     if (isCodemaxxing(w)) {
-      const answered = answerUnlessBusy(w, agentFor(w, workmux.status()), screen);
+      const agent = agentFor(w, workmux.status());
+      if (!dialog && waitsOnLook(w, agent, screen)) {
+        return { outcome: `not sent: its question about the look is open as a form: the human picks in that worker's window (\`workmux dashboard\`)`, code: 2 };
+      }
+      const answered = answerUnlessBusy(w, agent, screen);
       return answered.answered ? followTurn(w, window) : { outcome: answered.outcome, code: answered.code };
     }
     return dialog ? dialogResult(w, dialog)
@@ -1304,6 +1396,8 @@ export function sendCmd(sel, text, opts) {
   if (quotaMenuOpen(w, screen)) {
     report(w, quotaMenuResult(w, agentFor(w, workmux.status()), screen), window.start, opts);
   }
+  const look = isCodemaxxing(w) && waitsOnLook(w, agentFor(w, workmux.status()), screen);
+  if (look && !look.isReleased) report(w, { ...look, outcome: `not sent: ${look.outcome}` }, window.start, opts);
   const dialog = openAnyDialog(screen, w.harness);
   if (dialog) {
     if (!isCodemaxxing(w)) {
@@ -1321,6 +1415,7 @@ export function sendCmd(sel, text, opts) {
   const r = workmux.send(targetOf(w), text, { wait: true, until, timeoutSeconds: secs, file: opts.file });
   if (r.code === 0 || r.code === 124) {
     recordGate(w, null);
+    saveLastLook(targetOf(w), null);
     if (w.runId) {
       let textBytes = null;
       if (!opts.file) textBytes = Buffer.byteLength(String(text ?? ""), "utf8");
@@ -1378,9 +1473,12 @@ export function answerCmd(verb, sel, opts) {
   if (verb === "approve" && !codemaxxing && !opts.human && !classifyDialog(dialog, w.path).safe) {
     die(`${targetOf(w)}: not approved, nothing sent. ${dialogResult(w, dialog).outcome}`, 2);
   }
+  const look = codemaxxing && lookInDialog(dialog, w.harness) && waitsOnLook(w, agent, screen);
+  if (look && !(look.isReleased && opts.human)) die(`${targetOf(w)}: nothing sent: ${look.outcome}`, look.code);
   const sent = sendDialogKey(agent, dialog, verb);
   if (!sent.ok) die(`${targetOf(w)}: ${sent.error}; nothing sent`);
   if (!dialogClosed(w, dialog.id, "dialog")) die(`${targetOf(w)}: sent ${sent.label} but the dialog is still open; read \`workmux capture ${targetOf(w)}\``);
+  if (look) saveLastLook(targetOf(w), null);
   const label = verb === "approve" && codemaxxing && !opts.human ? `${verb} (codemaxxing)` : verb;
   appendLedger(w.repo, `${label}: ${targetOf(w)} ${dialog.tool}${dialog.agent ? ` (${dialog.agent} agent)` : ""}` +
     `${opts.human ? ", approved by the human" : ""}: ${oneLine(dialog.detail, 200)}`);
@@ -1901,7 +1999,7 @@ export function runCleanup(opts, only = null) {
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
     const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
     const waitingOnHuman = !["self", "never-started", "rotated"].includes(mode) && (agent?.status === "waiting" ||
-      (endedOnItsOwn(agent?.status) && asksHuman(captureOnce())));
+      (endedOnItsOwn(agent?.status) && asksHuman(captureOnce())) || Boolean(lookHoldOn(w)));
     if (waitingOnHuman && !idlePastThreshold) continue;
 
     const slug = slugOf(w.repo);

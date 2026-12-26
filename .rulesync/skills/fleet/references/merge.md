@@ -11,7 +11,8 @@ A hold keeps a PR from merging ([worker-ops](worker-ops.md#running-workers) says
   arming stops the watcher the same way, without starting a fixer.
 - `--until <pr>` releases itself: the next `fleet-merge` after that PR merged goes ahead.
   Nothing re-arms on its own, so run `fleet-merge` again after any release.
-- `--until human` is lifted only by `fleet-worker release <pr> --human`, after the human's yes.
+- `--until human` is lifted only by `fleet-worker release <pr> --human`, after the human's yes
+  (`--look` lifts only a "look not approved" hold and leaves the others).
   A worker whose merge is refused ends with a final report that names the hold.
 
 ## Merging without waiting for CI

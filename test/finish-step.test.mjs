@@ -25,6 +25,7 @@ const NO_VERDICT = { review: { verdict: null, onHead: false, rounds: 0 } };
 const BLOCKERS = { review: { verdict: "blockers" } };
 const STUCK = { review: { verdict: "blockers", rounds: 3 } };
 const gone = { turn: "gone", reported: false };
+const LOOK = { look: { question: "Mock A or B?", hold: null, isNew: true } };
 const asked = { tries: { ask: 2 } };
 
 for (const [what, over, step, why] of [
@@ -44,6 +45,7 @@ for (const [what, over, step, why] of [
   ["handoff cut short, parked", { resume: "proj:w-2", parked: { why: "tried 2 times" } }, "none", /tried 2 times/],
   ["rate limited", { turn: "rate-limited" }, "continue", /transient/],
   ["a question", { turn: "gate" }, "answer", /recommended option/],
+  ["the look not approved", LOOK, "none", /only the human approves the look/],
   ["a Blocked: line", { blocked: "needs a login" }, "park", /needs a login/],
   ["GitHub unreadable", { unreadable: "GitHub could not be read" }, "none", /could not be read/],
   ["a reviewer whose PR has an owner", { role: "review", owner: "proj:w" }, "finish-owner", /finish for proj:w/],
@@ -115,6 +117,13 @@ for (const [what, over, step] of [
   ["findings beat an armed merge", { ...BLOCKERS, armed: true }, "rework"],
   ["a hold beats an armed merge", { holds: ["held"], armed: true }, "none"],
   ["a repo that isn't personal beats a hold", { personal: false, holds: ["held"] }, "stop"],
+  ["the look beats a question", { ...LOOK, turn: "gate" }, "none"],
+  ["the look beats a usage limit", { ...LOOK, turn: "limit" }, "none"],
+  ["the look beats a handoff cut short", { ...LOOK, resume: "proj:w-2" }, "none"],
+  ["the look beats uncommitted work of a gone agent", { ...LOOK, ...DIRTY, ...gone }, "none"],
+  ["the look beats unpushed commits", { ...LOOK, ...UNPUSHED, ...gone }, "none"],
+  ["the look beats a missing PR", { ...LOOK, ...NO_PR, ...gone }, "none"],
+  ["the look beats a passed review", LOOK, "none"],
 ]) {
   test(what, () => assert.equal(nextStep(facts(over), LIMITS).step, step));
 }

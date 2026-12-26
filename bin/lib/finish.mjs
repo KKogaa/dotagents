@@ -7,12 +7,12 @@ import { isRotation, nextStep, outOfScope, reworkNamePrefix, turnIsOver, withLim
 import {
   DEFAULT_BASE_BRANCHES, checkResults, gitTry, inspectWorktree, isInPr, isPersonalSlug, makeGhHelper, resolvePrForWorker, uncommittedPaths,
 } from "./git.mjs";
-import { describeHold, holdsOn } from "./holds.mjs";
+import { describeHold, holdsOn, isLookHold } from "./holds.mjs";
 import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, readLookFacts, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendFinishLog, branchesOf, handedOffTo, isAhead, mergeArmed, quotaWait, quotaWaitText, readFinish, readWorkers, saveFinish, sleep, targetOf, unfinishedHandoff, workerLock,
@@ -56,6 +56,7 @@ function readTurnFacts(w) {
     turnId: agentAt(agent),
     reported: reportsFinished(w, agent, text),
     blocked: reportedBlock(w, agent, text),
+    look: readLookFacts(w, agent, text) ?? undefined,
   };
 }
 
@@ -141,6 +142,11 @@ function readReviewerFacts(w, slug) {
   return { owner: owner ? targetOf(owner) : null };
 }
 
+function lookOnPr(holds) {
+  const hold = holds.find(isLookHold);
+  return hold ? { look: { question: null, hold, isNew: false } } : {};
+}
+
 function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
   const { number, state, isDraft, headRefOid, headRefName, mergeable } = pr;
   const isStartedToFinish = (other) => other.pr === number && other.name.startsWith(reworkNamePrefix(number));
@@ -157,6 +163,7 @@ function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
     },
     review: { ...reviewOnHead(pr), reviewerLive: reviewerIsLive(w, pr, agents) },
     holds: active.map(describeHold),
+    ...lookOnPr(active),
     armed: mergeArmed(slug, pr),
   };
 }
@@ -186,12 +193,12 @@ export function readFacts(w, { tries = {}, parked = null, wait = null } = {}) {
   const known = {
     autonomy: workerAutonomy(w), recorded: Boolean(readWorkers()[targetOf(w)]), pruned: Boolean(w.pruned),
     handedOffTo: resume ? null : handedOffTo(targetOf(w)),
-    worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries, parked,
+    worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries, parked, look: readLookFacts(w) ?? undefined,
   };
-  if (outOfScope(known) || parked) return known;
+  if (outOfScope(known) || parked || known.look) return known;
   if (resume) return { ...known, resume, turnId: agentAt(agentFor(w, workmux.status())) };
   const facts = { ...known, ...readLimitFacts(w, wait) };
-  if (!turnIsOver(facts) || facts.blocked) return facts;
+  if (facts.look || !turnIsOver(facts) || facts.blocked) return facts;
   const slug = originSlug(w.repo);
   if (!slug) return { ...facts, unreadable: "its repo has no GitHub origin" };
   return { ...facts, personal: isPersonalSlug(slug), ...(isReviewer(w) ? readReviewerFacts(w, slug) : readWorkFacts(w, slug)) };

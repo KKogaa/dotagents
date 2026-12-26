@@ -247,6 +247,20 @@ export function saveFinish(target, head, change) {
   }
 }
 
+export const readLastLook = (target) => readState().looks?.[target] ?? null;
+
+export function saveLastLook(target, look) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const state = readState();
+    if (!look && !state.looks?.[target]) return;
+    state.looks = { ...state.looks, [target]: look ?? undefined };
+    writeState(state);
+  } finally {
+    releaseLock();
+  }
+}
+
 export function appendFinishLog(row) {
   fs.mkdirSync(path.dirname(STATE), { recursive: true, mode: 0o700 });
   fs.appendFileSync(path.join(path.dirname(STATE), "finish.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`, { mode: 0o600 });

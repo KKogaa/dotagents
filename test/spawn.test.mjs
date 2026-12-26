@@ -2,7 +2,8 @@
 import { fleet } from "./fake-fleet.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readState, writeState } from "../bin/lib/state.mjs";
+import { addHold } from "../bin/lib/holds.mjs";
+import { readState, saveLastLook, writeState } from "../bin/lib/state.mjs";
 import { handoff } from "../bin/lib/rotate.mjs";
 import { spawnCmd } from "../bin/lib/runtime.mjs";
 import { CONFIG } from "../bin/lib/config.mjs";
@@ -99,6 +100,17 @@ test("a handoff keeps the orchestrator and pushes to the branch of the worker it
   assert.equal(next({ branch: "feat-handoff-1", pushTo: "feat" }).pushTo, "feat");
   assert.equal(next({ branch: "pr-7", pr: 7 }).pushTo, "feat");
   assert.equal(next({ branch: "pr-7", pr: 7 }, "someone").pushTo, "pr-7");
+});
+
+test("a worker that waits for the human to approve the look is not continued by another", (t) => {
+  const f = fleet(t);
+  const old = { name: "w", project: "old", repo: f.repo, harness: "claude-code", branch: "feat", autonomy: "codemaxxing" };
+  writeState({ workers: { "old:w": old } });
+  addHold({ slug: f.repo, repo: f.repo, pr: null, branch: "feat", reason: "look not approved", until: "human" });
+  saveLastLook("old:w", { key: "k", question: "Mock A or B?", runId: null });
+  assert.equal(f.spawn({ from: "old:w" }), 2, f.text());
+  assert.match(f.text(), /waiting on the human/);
+  assert.deepEqual(f.added(), []);
 });
 
 test("a second handoff does not take the first worker's branch for the base", (t) => {

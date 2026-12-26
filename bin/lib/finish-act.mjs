@@ -5,7 +5,7 @@ import { nothingMade, reworkNamePrefix, reworkReason } from "./finish-step.mjs";
 import { makeGhHelper } from "./git.mjs";
 import { HandoffParked, rotate } from "./rotate.mjs";
 import {
-  NothingAvailable, agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, runCleanup, sendContinue, workerAutonomy,
+  NothingAvailable, agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, readLookFacts, recordLook, runCleanup, sendContinue, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendLedger, quotaWaitText, readFinish, readWorkers, saveFinish, saveHandoff, targetOf, unconfirmedSource, workerLock,
@@ -148,7 +148,8 @@ function changedSince(w, facts, head) {
   if (!agents) return "workmux could not say what it is doing";
   const agent = agentFor(w, agents);
   if (facts.turn === "gone" && agent) return "its agent is back";
-  return agentAt(agent) === facts.turnId ? null : "its turn changed while the facts were read";
+  if (agentAt(agent) !== facts.turnId) return "its turn changed while the facts were read";
+  return readLookFacts(w, agent, agent && capture(w)) ? "it waits for the human to approve the look" : null;
 }
 
 function park(w, next, head) {
@@ -187,7 +188,8 @@ function waitForReset(w, next, { wait, started, note }, { turnId, wait: before }
 
 export function takeStep(w, next, facts, ctx) {
   const { step, why } = next;
-  if (step === "none" && facts.turn !== "subagent") return { ...next, taken: false };
+  if (facts.look) recordLook(w, facts.look);
+  if (step === "none" && (facts.look || facts.turn !== "subagent")) return { ...next, taken: false };
   const changed = changedSince(w, facts, ctx.head);
   if (changed) return { ...next, step: "none", why: changed, taken: false };
   if (facts.turn === "subagent") return nudgeSubagent(w, next);

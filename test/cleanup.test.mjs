@@ -3,6 +3,7 @@ import { fake, folder } from "./fakes.mjs";
 import { agentState, assistant, transcript, user } from "./transcripts.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { addHold } from "../bin/lib/holds.mjs";
 import { cleanup, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
@@ -63,6 +64,13 @@ test("a finished worker with a merged PR and a clean tree is removed, keeping it
   assert.match(w.removals()[0].line, /--keep-branch/);
   assert.deepEqual(readState().workers, {});
   assert.deepEqual(w.ran(/branch -[dD]|push .*--delete/), []);
+});
+
+test("a finished worker whose look the human hasn't approved stays", (t) => {
+  const w = finishedWorker(t, { screen: "Final report: mocks ready", fresh: true });
+  addHold({ slug: "KKogaa/proj", repo: w.worktree, pr: null, branch: "feat", reason: "look not approved", until: "human" });
+  w.exit(() => cleanup({ kill: true, json: true }));
+  assert.deepEqual(w.removals(), [], w.text());
 });
 
 for (const [what, options, reason] of [
