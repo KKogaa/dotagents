@@ -13,7 +13,7 @@
 //       available.
 //   fleet-route sync [--json] [--dry-run]
 //       Mark or clear harnesses from usage limits: quota errors in live workers' terminal
-//       output or check-status `detail` whose reset the error pins down
+//       output, on a line the harness itself printed, whose reset the error pins down
 //       ("resets in 2h10m", or a full "5 hour" window), and agy's own logs. Transient request
 //       rate-limit errors (HTTP 429, "Rate limit reached for requests", "too many requests",
 //       concurrency errors) never mark a harness and never count toward the circuit breaker.

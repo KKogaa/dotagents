@@ -244,9 +244,9 @@ A worker that asks in plain text still shows done (and agy reports no waiting st
 `fleet-worker` checks completed output for a final question and reports waiting (2) only for an
 active prompt at the bottom of the pane; a running footer overrides older question text. An
 open permission dialog (Claude Code's "Do you want to proceed?", a subagent's included, agy's
-"Allow access to this file?", Copilot's "Do you want to allow this?") is also waiting (2), even while the status says working. Workmux `check` status is
-never treated as finished work: its `detail` (or capture) splits transient rate limits (7)
-from quota limits (4).
+"Allow access to this file?", Copilot's "Do you want to allow this?") is also waiting (2), even while the status says working. Workmux `check` status alone is
+no limit: only a limit line the harness printed (or agy's quota menu) splits transient rate
+limits (7) from quota limits (4).
 
 `wait` and `send` record a plain-text question they report on the worker (turn time and a hash
 of the question line). `send` then exits `2` and sends nothing if the worker took a new turn,
@@ -507,8 +507,8 @@ and releases it if `workmux add` fails; `pick`/`spawn` skips capped harnesses wi
 
 `fleet-route pick` runs `fleet-route sync` first, which marks exhausted harnesses from:
 
-- quota errors in live workers' terminal output (`workmux capture`) or workmux `check`
-  status `detail` (matched against `workmux.quota_patterns` in `fleet-models.json`) when
+- quota errors in live workers' terminal output (`workmux capture`), matched against
+  `workmux.quota_patterns` in `fleet-models.json` on lines the harness itself printed, when
   the error pins the reset down ("Resets in 2h10m", or OpenCode/z.ai's "Usage limit reached
   for 5 hour", marked until that window's end because its reset time names no zone);
 - agy's own logs (`~/.gemini/antigravity-cli/log`), since agy can stall instead of
@@ -520,14 +520,14 @@ they never mark a harness and never count toward the circuit breaker. `fleet-wor
 exits `7` for them, and `--retry-rate-limit [--backoff 90s] [--max-retries 5]` sleeps the
 backoff, sends `"Continue where you left off."`, and keeps waiting.
 
-Workmux's `check` status (stopped on a quota or rate limit, with optional `detail`) is never
-treated as finished work by `wait`, `sync`, `cleanup` or `handoff`: its `detail` (falling
-back to `workmux capture`) classifies transient rate limits (exit 7) vs. usage limits
-(exit 4; unclassified `check` counts as suspected usage limit, never `done`).
+Workmux's `check` status and its `detail` come from matching the agent's last message, which may
+only quote limit wording, so `check` alone is no limit and `detail` is never read: `wait`,
+`finish`, `sync` and `handoff` take such a turn as ended, and idle cleanup still leaves an unfinished one alone.
 
-On any other status, limit wording on the screen counts only when the harness itself printed it
+On any status, limit wording on the screen counts only when the harness itself printed it
 as the last thing of the turn (`bin/lib/limit-line.mjs`). Quoted in a diff, tool output or the
-agent's own message, or when it is unclear who printed it, it is no limit.
+agent's own message, or when it is unclear who printed it, it is no limit. agy's open quota menu
+is always one.
 
 Quota-like errors with no reset from 2+ workers on one harness within an hour mark it
 with the reset unknown (circuit breaker), so new workers stop landing on a dead plan. A

@@ -47,8 +47,8 @@
 //       (such as "Allow access to this file?") is waiting.
 //       A Claude Code permission dialog, a subagent's included, exits 2 even while the status says
 //       working, and prints the command, who raised it and what to run next. Workmux status check
-//       is never treated as finished work: its detail (or capture) is classified as a transient
-//       rate limit (exit 7) or usage limit (exit 4). With --retry-rate-limit, wait backs off
+//       is read like done: only a limit line the harness printed (or agy's quota menu) is a
+//       transient rate limit (exit 7) or usage limit (exit 4). With --retry-rate-limit, wait backs off
 //       (--backoff, default 90s), sends "Continue where you left off.", and keeps waiting up
 //       to --max-retries (default 5) times.
 //       --first-turn (default timeout 3m) checks a fresh worker started.

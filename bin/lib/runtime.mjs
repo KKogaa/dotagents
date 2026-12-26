@@ -25,7 +25,7 @@ import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, isInPr, resolvePrForWorker,
 } from "./git.mjs";
 import {
-  globMatch, isImplementation, poolOf, markActive, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, agentCommand, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
+  globMatch, isImplementation, poolOf, markActive, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, agentCommand, KIND_HARNESS, RETRY_PROMPT, classifyWorker, endedOnItsOwn, recordFinding, sync, toktopCost, toktopSessions,
 } from "./router.mjs";
 
 export const asSnapshot = (a) => ({
@@ -954,7 +954,7 @@ export function readTurn(w, agent, text) {
     }
     return { outcome: `waiting for the human: read \`workmux capture ${targetOf(w)}\` and relay its question${codemaxxingHint(w)}`, code: 2, ...plainGate(agent, text) };
   }
-  if ((agent.status === "done" || agent.status === "waiting") && asksHuman(text)) {
+  if ((endedOnItsOwn(agent.status) || agent.status === "waiting") && asksHuman(text)) {
     return { outcome: `${w.harness} shows ${agent.status}, but its last output asks the human something: treat it as waiting and read \`workmux capture ${targetOf(w)}\`${codemaxxingHint(w)}`, code: 2, ...plainGate(agent, text) };
   }
   if (agent.status === "waiting") return { outcome: "workmux reports waiting without an open prompt; still waiting (its output asks nothing)", code: 5 };
@@ -962,7 +962,7 @@ export function readTurn(w, agent, text) {
   if (awaitsSubagent(text)) {
     return { outcome: `${w.harness} shows done, but it is waiting on a subagent and wakes with the result: wait again`, code: 5, subagent: true };
   }
-  if (agent.status === "done" && agyBackgroundTask(text, w.harness)) {
+  if (endedOnItsOwn(agent.status) && agyBackgroundTask(text, w.harness)) {
     return { outcome: `${w.harness} shows done, but a background task is still running`, code: 5, backgroundTask: true };
   }
   if (!endedTurn(agent)) return { outcome: "it has not reported a turn yet", code: 5 };
@@ -984,14 +984,17 @@ function reportOffScreen(w, agent, text) {
 
 export const reportedBlock = (w, agent, text) => blockedReason((agent && reportOffScreen(w, agent, text)) ?? text);
 
-export const reportsFinished = (w, agent, text) => agent?.status === "done" &&
+const finishedTurn = (w, agent, text) => agent?.status === "done" ||
+  (agent?.status === "check" && classifyWorker(w, asSnapshot(agent), text)?.kind === "ok");
+
+export const reportsFinished = (w, agent, text) => finishedTurn(w, agent, text) &&
   (finalReport(text) || reportOffScreen(w, agent, text)) &&
   !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && !asksHuman(text) && !awaitsSubagent(text) &&
   !agyBackgroundTask(text, w.harness);
 
 function pruneMode(w, res, firstTurn) {
   if (firstTurn && res.code === 6) return "never-started";
-  if (!res.done || res.agent?.status !== "done") return null;
+  if (!res.done || !endedOnItsOwn(res.agent?.status)) return null;
   return reportsFinished(w, res.agent, capture(w)) ? "finished" : "done-merged";
 }
 
@@ -1124,7 +1127,7 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
       }
       return null;
     }
-    if (agent?.status === "done" && awaitsSubagent(text)) {
+    if (endedOnItsOwn(agent?.status) && awaitsSubagent(text)) {
       const settled = settle(w, agent, text);
       if (!settled.subagent) {
         return resolveExit2(settled, agent, text);
@@ -1134,7 +1137,7 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
       if (failed) return { ...failed, agent };
       return null;
     }
-    if (agent?.status === "done" && agyBackgroundTask(text, w.harness)) {
+    if (endedOnItsOwn(agent?.status) && agyBackgroundTask(text, w.harness)) {
       const settled = settle(w, agent, text);
       if (!settled.backgroundTask) {
         return resolveExit2(settled, agent, text);
@@ -1893,11 +1896,11 @@ export function runCleanup(opts, only = null) {
     let capturedText = null;
     const captureOnce = () => (capturedText ??= capture(w));
     const finished = mode === "finished" ||
-      (!only && !w.pruned && agent?.status === "done" && reportsFinished(w, agent, captureOnce()));
+      (!only && !w.pruned && endedOnItsOwn(agent?.status) && reportsFinished(w, agent, captureOnce()));
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
     const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
     const waitingOnHuman = !["self", "never-started", "rotated"].includes(mode) && (agent?.status === "waiting" ||
-      (agent?.status === "done" && asksHuman(captureOnce())));
+      (endedOnItsOwn(agent?.status) && asksHuman(captureOnce())));
     if (waitingOnHuman && !idlePastThreshold) continue;
 
     const slug = slugOf(w.repo);
@@ -1914,7 +1917,7 @@ export function runCleanup(opts, only = null) {
     const ownBranches = branchesOf(w, wt.branch);
     const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && ownBranches.length && pr.headRefName && !ownBranches.includes(pr.headRefName));
 
-    const stoppedForCheck = agent?.status === "check";
+    const stoppedForCheck = agent?.status === "check" && !finished;
     let reason = null;
     let resumeCommand = null;
     if (reviewer) {

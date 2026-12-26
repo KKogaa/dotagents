@@ -32,8 +32,7 @@ function turnOf(w, agent, text) {
   if (settled.code === 6) return "gone";
   if (settled.subagent) return "subagent";
   if (settled.backgroundTask) return "background";
-  if (!settled.done) return "working";
-  return agent.status === "check" ? "limit" : "ended";
+  return settled.done ? "ended" : "working";
 }
 
 /** agy shows done for a moment when it yields to a subagent. */
