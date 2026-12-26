@@ -3,7 +3,8 @@ import { fleet } from "./fake-fleet.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readState, writeState } from "../bin/lib/state.mjs";
-import { handoff, spawnCmd } from "../bin/lib/runtime.mjs";
+import { handoff } from "../bin/lib/rotate.mjs";
+import { spawnCmd } from "../bin/lib/runtime.mjs";
 import { CONFIG } from "../bin/lib/config.mjs";
 import { folder } from "./fakes.mjs";
 import fs from "node:fs";
@@ -81,11 +82,12 @@ test("a handoff keeps the orchestrator and pushes to the branch of the worker it
 const AGY_LIST = path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
 const WORKTREE = "/work/proj__worktrees/pr-5";
 
-function foreignFleet(t, { agyTrusts = [], claudeTrusts = true, dryRunFails = false } = {}) {
+function foreignFleet(t, { agyTrusts = [], claudeTrusts = true, dryRunFails = false, working = () => null } = {}) {
   fs.mkdirSync(path.dirname(AGY_LIST), { recursive: true });
   fs.writeFileSync(AGY_LIST, JSON.stringify({ trustedWorkspaces: agyTrusts }));
   const f = fleet(t, { trusted: claudeTrusts, respond: (name, args) => {
     if (name === "sh") return { status: ["agy", "claude"].includes(args.at(-1)) ? 0 : 1 };
+    if (name === "workmux" && args[0] === "status" && working()) return JSON.stringify({ agents: [working()] });
     if (name === "workmux" && args.includes("--dry-run")) return dryRunFails ? { status: 1 } : `Worktree: ${WORKTREE}\n`;
   } });
   return {
@@ -135,7 +137,12 @@ test("a --pr spawn fails with the reason when every harness left would ask", (t)
 });
 
 test("a handoff of a --pr worker picks no such harness and edits no trust list", (t) => {
-  const f = foreignFleet(t);
+  const working = () => {
+    const name = f?.added()[0]?.args;
+    return name ? { worktree: name[name.indexOf("--name") + 1], project: path.basename(f.repo), status: "working" } : null;
+  };
+  let f = null;
+  f = foreignFleet(t, { working });
   writeState({ workers: { "proj:old": { name: "old", project: "proj", repo: f.repo, path: folder(t), branch: "pr-5",
     harness: "copilot", model: "auto", agent: "developer", pr: 5, foreign: true } } });
   assert.equal(f.exit(() => handoff("proj:old", { spawn: true, json: true })), 0, f.text());

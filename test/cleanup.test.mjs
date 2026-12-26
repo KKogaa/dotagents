@@ -9,7 +9,7 @@ import { readState, writeState } from "../bin/lib/state.mjs";
 const HEAD = "a".repeat(40);
 
 function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr = null, ghFails = false, onRemote = false,
-  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj" } = {}) {
+  screen = "", agents = true, patchFails = false, fresh = false, slug = "KKogaa/proj", record = {}, local = "feat" } = {}) {
   const repo = folder(t, "repo-");
   const worktree = folder(t);
   const f = fake(t, (name, args) => {
@@ -27,7 +27,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
       if (line.includes("get-url")) return `https://github.com/${slug}.git`;
       if (line.includes("--show-toplevel")) return args.includes(process.cwd()) ? worktree : repo;
       if (line.includes("read-tree")) return patchFails ? { status: 128 } : "";
-      if (line.includes("--abbrev-ref")) return "feat";
+      if (line.includes("--abbrev-ref")) return local;
       if (line.endsWith("rev-parse HEAD")) return HEAD;
       if (line.includes(" status --porcelain")) return gitStatusFails ? { status: 128 } : status;
       if (line.includes("rev-list --count")) return String(ahead);
@@ -45,7 +45,7 @@ function finishedWorker(t, { status = "", gitStatusFails = false, ahead = 0, pr 
     }
   });
   writeState({ workers: { "proj:w": { name: "w", project: "proj", repo, path: worktree, branch: "feat", base: "origin/main",
-    harness: "claude-code", role: "implement" } } });
+    harness: "claude-code", role: "implement", ...record } } });
   const run = () => {
     f.exit(() => cleanup({ kill: true, idle: "0s", json: true }));
     return JSON.parse(f.output.find((o) => o.startsWith("{")));
@@ -191,3 +191,10 @@ for (const [what, rows, options] of [
     assert.deepEqual(w.removals(), []);
   });
 }
+
+test("a replacement's open PR on the branch it pushes to is its own", (t) => {
+  const pr = { ...merged, state: "OPEN" };
+  const own = finishedWorker(t, { ahead: 1, onRemote: true, pr, local: "feat-handoff-1", record: { branch: "feat-handoff-1", pushTo: "feat" } });
+  assert.deepEqual(own.run().killed, [], own.text());
+  assert.deepEqual(own.removals(), []);
+});

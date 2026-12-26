@@ -2,8 +2,9 @@ const some = (list) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ", ...
 
 const changedFiles = ({ tracked, untracked }) => [...tracked, ...untracked];
 
-export function outOfScope({ autonomy, recorded, pruned, worktree }) {
+export function outOfScope({ autonomy, recorded, pruned, handedOffTo, worktree }) {
   if (!recorded) return "it is not a worker fleet-worker started";
+  if (handedOffTo) return `it was handed off to ${handedOffTo}`;
   if (pruned) return "it was already cleaned up";
   if (!worktree) return "its worktree is gone";
   if (autonomy !== "codemaxxing") return "codemaxxing is off now";

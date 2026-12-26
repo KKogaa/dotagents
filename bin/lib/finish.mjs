@@ -9,9 +9,9 @@ import { describeHold, holdsOn } from "./holds.mjs";
 import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, originSlug, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, originSlug, originalBase, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
-import { mergeArmed, readWorkers, sleep, targetOf } from "./state.mjs";
+import { handedOffTo, mergeArmed, readWorkers, sleep, targetOf } from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
 const SETTLE_MS = CONFIG.finish.settle_seconds * 1000;
@@ -63,7 +63,7 @@ function remoteBranchHead(worktree, branch) {
 }
 
 function readWorktree(w) {
-  const base = String((!w.pushTo && w.base) || defaultBase(w.repo)).replace(/^origin\//, "");
+  const base = String(originalBase(w) || defaultBase(w.repo)).replace(/^origin\//, "");
   const { branch, headOid: head, commitsAhead: ahead, baseRef } = inspectWorktree(w.path, base);
   if (!head || ahead === null) return { unreadable: "git could not compare its branch with the base" };
   try {
@@ -113,7 +113,7 @@ function reviewerIsLive(w, pr, agents) {
     ["working", "waiting"].includes(agentFor(other, agents)?.status));
 }
 
-const ownerOf = (w, pr) => Object.values(readWorkers()).findLast((other) => !isReviewer(other) && other.repo === w.repo && !other.pruned &&
+const ownerOf = (w, pr) => Object.values(readWorkers()).findLast((other) => !isReviewer(other) && other.repo === w.repo && !other.pruned && !handedOffTo(targetOf(other)) &&
   ((other.pushTo ?? other.branch) === pr.headRefName || other.pr === pr.number));
 
 function readPr(w, slug, branch) {
@@ -131,7 +131,7 @@ function readReviewerFacts(w, slug) {
 
 function readPrFacts(w, slug, gh, pr, { head, baseRef, agents }) {
   const { number, state, isDraft, headRefOid, headRefName, mergeable } = pr;
-  const { active } = holdsOn(gh, { slug, pr: number, branches: [headRefName, w.branch] }, w.repo);
+  const { active } = holdsOn(gh, { slug, pr: number, branches: [headRefName, w.pushTo, w.branch].filter(Boolean) }, w.repo);
   return {
     pr: {
       number, state, isDraft, head: headRefOid, mergeable, checks: checksOf(pr),
@@ -159,6 +159,7 @@ function readWorkFacts(w, slug) {
 export function readFacts(w) {
   const known = {
     autonomy: workerAutonomy(w), recorded: Boolean(readWorkers()[targetOf(w)]), pruned: Boolean(w.pruned),
+    handedOffTo: handedOffTo(targetOf(w)),
     worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries: {},
   };
   if (outOfScope(known)) return known;

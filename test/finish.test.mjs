@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { finishCmd } from "../bin/lib/finish.mjs";
 import { blockedReason } from "../bin/lib/panes.mjs";
-import { writeState } from "../bin/lib/state.mjs";
+import { readState, writeState } from "../bin/lib/state.mjs";
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -199,4 +199,12 @@ test("a live reviewer worker on the PR is waited for", (t) => {
     live: [{ worktree: "r", project: "proj", status }] }).dryRun().step;
   assert.equal(step("working"), "none");
   assert.equal(step("done"), "ask");
+});
+
+test("a worker already handed off gets no next step", (t) => {
+  const w = worker(t);
+  writeState({ ...readState(), handoffs: { "proj:w": { to: "proj:w-handoff-1", step: "confirmed" } } });
+  const r = w.dryRun();
+  assert.equal(r.step, "none");
+  assert.match(JSON.stringify(r), /handed off to proj:w-handoff-1/);
 });

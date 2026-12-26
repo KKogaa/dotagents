@@ -39,12 +39,12 @@ function processAlive(pid) {
   }
 }
 
-function spawnLockIsStale() {
+function lockIsStale(file) {
   let raw;
   let stat;
   try {
-    raw = fs.readFileSync(SPAWN_LOCK, "utf8");
-    stat = fs.statSync(SPAWN_LOCK);
+    raw = fs.readFileSync(file, "utf8");
+    stat = fs.statSync(file);
   } catch (error) {
     if (error.code === "ENOENT") return true;
     throw error;
@@ -58,13 +58,13 @@ function spawnLockIsStale() {
   }
 }
 
-function tryAcquireSpawnLock(token) {
+function tryAcquire(file, token) {
   let fd;
   try {
-    fd = fs.openSync(SPAWN_LOCK, "wx", 0o600);
+    fd = fs.openSync(file, "wx", 0o600);
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
-    if (spawnLockIsStale()) fs.rmSync(SPAWN_LOCK, { force: true });
+    if (lockIsStale(file)) fs.rmSync(file, { force: true });
     return null;
   }
   try {
@@ -75,12 +75,12 @@ function tryAcquireSpawnLock(token) {
   return () => {
     let owner;
     try {
-      owner = JSON.parse(fs.readFileSync(SPAWN_LOCK, "utf8"));
+      owner = JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (error) {
       if (error.code === "ENOENT") return;
       throw error;
     }
-    if (owner.token === token) fs.rmSync(SPAWN_LOCK, { force: true });
+    if (owner.token === token) fs.rmSync(file, { force: true });
   };
 }
 
@@ -89,11 +89,23 @@ export function acquireSpawnLock() {
   const attempts = Math.ceil(TERMINAL.spawn_lock_timeout_seconds * 1000 / TERMINAL.spawn_lock_poll_ms);
   const token = randomUUID();
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const release = tryAcquireSpawnLock(token);
+    const release = tryAcquire(SPAWN_LOCK, token);
     if (release) return release;
     sleep(TERMINAL.spawn_lock_poll_ms);
   }
   throw new FleetError(`timed out waiting for the spawn lock (${TERMINAL.spawn_lock_timeout_seconds}s)`, 3);
+}
+
+/** One worker's lock, held across a whole handoff or finish action; null when another process has it. */
+export function workerLock(target) {
+  const file = `${STATE}.worker-lock-${target.replace(/[^\w.-]/g, "_")}`;
+  const token = randomUUID();
+  const releaseSpawnLock = acquireSpawnLock();
+  try {
+    return tryAcquire(file, token) ?? tryAcquire(file, token);
+  } finally {
+    releaseSpawnLock();
+  }
 }
 
 export function readSpawnReservations(state, agents, now) {
@@ -167,6 +179,30 @@ export function saveWorker(w) {
   } finally {
     releaseLock();
   }
+}
+
+/** Replaces a worker's handoff entry with what `change` makes of it; null removes it. */
+export function saveHandoff(target, change) {
+  const releaseLock = acquireSpawnLock();
+  try {
+    const state = readState();
+    const before = state.handoffs?.[target];
+    const after = change(before);
+    if (!before && !after) return null;
+    if (after) (state.handoffs ||= {})[target] = after;
+    else delete state.handoffs[target];
+    writeState(state);
+    return after;
+  } finally {
+    releaseLock();
+  }
+}
+
+/** The worker that took over from this one, or null; an entry whose replacement never got recorded counts as none. */
+export function handedOffTo(target, state = readState()) {
+  const entry = state.handoffs?.[target];
+  if (!entry) return null;
+  return entry.step === "confirmed" || entry.step === "closed" || state.workers?.[entry.to] ? entry.to : null;
 }
 
 export function forgetWorker(w) {

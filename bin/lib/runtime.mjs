@@ -18,17 +18,17 @@ import { reviewOnHead, reviewRounds } from "./reviews.mjs";
 import { diskShortage, makeWorkerTmp, removeWorkerTmp } from "./worker-disk.mjs";
 import { listProcesses, stopProcesses } from "./worktree-procs.mjs";
 import {
-  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, appendLedger, mergeArmed,
+  STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed,
 } from "./state.mjs";
 import { addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, listHolds, parseHoldUntil } from "./holds.mjs";
 import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, resolvePrForWorker,
 } from "./git.mjs";
 import {
-  globMatch, isImplementation, poolOf, markActive, quotaFor, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, agentCommand, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
+  globMatch, isImplementation, poolOf, markActive, resolveImplRole, roleForDifficulty, choose, splitList, printBalanced, agentCommand, KIND_HARNESS, RETRY_PROMPT, classifyWorker, recordFinding, sync, toktopCost, toktopSessions,
 } from "./router.mjs";
 
-const asSnapshot = (a) => ({
+export const asSnapshot = (a) => ({
   target: `${a.project}:${a.worktree}`, name: a.worktree, project: a.project, harness: KIND_HARNESS[a.agent_kind],
   status: a.status, detail: a.detail, atMs: agentAt(a),
   get text() {
@@ -45,7 +45,7 @@ export function listCmd(sel) {
   const holds = listHolds();
   const holdsOf = (w) => {
     if (!holds.length || !w.repo) return [];
-    const target = { slug: originSlug(w.repo), pr: w.pr, branches: [w.branch] };
+    const target = { slug: originSlug(w.repo), pr: w.pr, branches: [w.pushTo, w.branch].filter(Boolean) };
     return holds.filter((h) => holdMatches(h, target));
   };
   const rows = workers.map((w) => {
@@ -191,7 +191,7 @@ export const agentAt = (a) => (a?.updated_ts ? a.updated_ts * 1000 : null);
 
 const toWholeSeconds = (ms) => Math.floor(ms / 1000) * 1000;
 
-function reserveChoice(target, skip, story, refuse) {
+export function reserveChoice(target, skip, story, refuse) {
   const releaseLock = acquireSpawnLock();
   try {
     if (story) refuseDuplicate(story);
@@ -233,7 +233,7 @@ export function defaultBase(repo) {
 /** The agent a worker acts as: the agent named, or a role's first agent. */
 const agentOf = (target) => (CONFIG.roles[target] ? CONFIG.roles[target].agents?.[0] || "developer" : target);
 
-const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-");
+export const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-");
 
 const homeFile = (setting) => setting.replace(/^~(?=\/)/, os.homedir());
 
@@ -310,7 +310,7 @@ function issueLabels(repo, issue) {
   return Array.isArray(labels) ? labels : [];
 }
 
-function targetByDifficulty(target, { branch, repo = process.cwd(), pr, difficulty }) {
+export function targetByDifficulty(target, { branch, repo = process.cwd(), pr, difficulty }) {
   if (difficulty !== undefined) return roleForDifficulty(target, difficulty);
   const issue = pr ? null : branchIssue(branch);
   if (!issue || !isImplementation(target)) return target;
@@ -357,8 +357,9 @@ export function autonomyCmd(opts) {
 export const AUTONOMY_LINE = "Autonomy: codemaxxing";
 
 /** The dashboard label for a worker: "developer · sonnet/medium", or "developer · sonnet" without effort. */
-function workerLabel(agent, choice) {
-  return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}`;
+function workerLabel(agent, choice, source, why) {
+  const continues = source ? ` · continues ${source.name}${why ? ` (${why})` : ""}` : "";
+  return `${agent} · ${choice.model}${choice.effort ? `/${choice.effort}` : ""}${continues}`;
 }
 
 function workerMetadata(agent, choice, runId, parentRunId) {
@@ -401,7 +402,7 @@ function plannedWorktree(args, repo) {
 
 const WOULD_ASK_TRUST = "would ask to trust the folder";
 
-function trustRefusal({ repo, branch, name, pr, base }) {
+export function trustRefusal({ repo, branch, name, pr, base }) {
   const top = gitTry(repo || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!top) return undefined;
   const args = [branch, "--name", name, ...(pr ? ["--pr", String(pr)] : ["--base", base])];
@@ -439,18 +440,22 @@ const removeReplacedWorkerTmp = (project, name, repo) => {
 const mayStillBeRunning = (w, agent) => Boolean(agent) || (fs.existsSync(w.repo) && workerWindowOpen(w));
 
 /** The branch on origin a worker pushes to: a --pr worker's local one is named unlike the PR's. */
-function pushBranch(w) {
+export function pushBranch(w) {
   if (w.pushTo || !w.pr) return w.pushTo ?? w.branch;
   const [remote, merge] = ["remote", "merge"].map((key) => gitTry(w.repo, ["config", `branch.${w.branch}.${key}`])?.trim());
   const isFork = remote !== "origin";
   return (!isFork && merge?.replace(/^refs\/heads\//, "")) || w.branch;
 }
 
+/** The branch a worker's work started from. Records older than `continues` hold the worker they came from instead. */
+export const originalBase = (w) => (w.pushTo && !w.continues ? null : w.base ?? null);
+
 /**
  * Start a worker in workmux on an already chosen harness and record it. The prompt is the
  * fleet worker rules followed by the task. Throws FleetError.
  */
-function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, reservation, autonomy, hold }) {
+export function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: baseOpt, pr, name: nameOpt, from, why,
+  source = from ? readWorkers()[from] : null, reservation, autonomy, hold }) {
   const repo = gitTry(repoOpt || process.cwd(), ["rev-parse", "--show-toplevel"])?.trim();
   if (!repo) throw new FleetError(`${repoOpt || process.cwd()} is not a git repo`);
   const localBranch = branch || (pr ? `pr-${pr}` : null);
@@ -465,7 +470,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     base = gitTry(repo, ["rev-parse", "--verify", "-q", `refs/remotes/origin/${b}`]) !== null ? `origin/${b}` : b;
   }
   const agent = agentOf(target);
-  const source = from ? readWorkers()[from] : null;
+  const startHead = from && base ? gitTry(repo, ["rev-parse", "--verify", "-q", `${base}^{commit}`])?.trim() : null;
   const parentRunId = source?.runId || null;
   const rootRunId = source?.rootRunId || source?.runId || null;
   const foreign = Boolean(pr || source?.pr || source?.foreign);
@@ -482,7 +487,7 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
   const agentCmd = tmpDir ? agentCommand(choice, { TMPDIR: tmpDir }) : choice.agentCmd;
   const args = [localBranch, "-b", "--name", name, "-a", agentCmd, "-P", promptFile,
     ...(autonomy === "codemaxxing" ? ["--codemaxxing"] : []),
-    ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice)] : []),
+    ...(workmux.addSupports("--label") ? ["--label", workerLabel(agent, choice, source, why)] : []),
     ...(workmux.addSupports("--meta") ? workerMetadata(agent, choice, runId, parentRunId) : []),
     ...(pr ? ["--pr", String(pr)] : ["--base", base])];
   let trustDir;
@@ -510,38 +515,36 @@ function spawnWorker({ role, choice, target, branch, task, repo: repoOpt, base: 
     throw e;
   }
   removeReplacedWorkerTmp(project, name, repo);
-  const parent = callerOrchestrator() ?? source?.parent;
+  const parent = source?.parent ?? callerOrchestrator();
   const worktree = workmux.path(name, { cwd: repo });
   const worker = {
     runId: workmux.latestRunIdSince(worktree, addedAt) ?? runId,
     ...(parentRunId ? { parentRunId, rootRunId } : {}),
     name, project, repo, path: worktree, branch: localBranch,
-    base, pr: pr ? Number(pr) : null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
+    base: source && base === source.branch ? originalBase(source) : base, pr: pr ? Number(pr) : source?.pr ?? null, harness: choice.harness, model: choice.model, effort: choice.effort || null,
     role, agent, prompt: promptFile, spawnedAt: new Date().toISOString(), ...(trusted ? { trusted: trustDir } : {}),
     ...(choice.balanced ? { balanced: choice.balanced } : {}),
     ...(foreign ? { foreign } : {}),
     ...(autonomy === "codemaxxing" ? { autonomy } : {}),
     ...(parent ? { parent } : {}),
     ...(source?.branch ? { pushTo: pushBranch(source) } : {}),
+    ...(from ? { continues: from, rotations: (source?.rotations ?? 0) + 1 } : {}),
+    ...(from && why ? { why } : {}),
+    ...(startHead ? { startHead } : {}),
     ...(tmpDir ? { tmpDir } : {}),
   };
   markSpawnReservationCreated(reservation, worker);
   saveWorker(worker);
   recordStart(worker);
+  saveHandoff(targetOf(worker), () => null);
   if (from) {
-    const releaseLock = acquireSpawnLock();
-    try {
-      const state = readState();
-      (state.handoffs ||= {})[from] = { to: targetOf(worker), harness: choice.harness, model: choice.model, at: worker.spawnedAt };
-      writeState(state);
-    } finally {
-      releaseLock();
-    }
+    saveHandoff(from, (entry) => ({ ...(entry?.to === targetOf(worker) ? entry : {}), to: targetOf(worker),
+      harness: choice.harness, model: choice.model, at: worker.spawnedAt, ...(why ? { why } : {}) }));
   }
   return worker;
 }
 
-function chooseOrThrow(target, skip, refuse) {
+export function chooseOrThrow(target, skip, refuse) {
   const { role, choice, tried } = choose(target, skip, SOURCE, { refuse });
   if (choice) return { role, choice };
   const why = tried.map((t) => `  ${t.harness} ${t.model}: ${t.skipped}`).join("\n");
@@ -555,6 +558,15 @@ function spawnRefusal(branch, opts) {
   if (!local) return undefined;
   return trustRefusal({ repo: opts.repo, branch: local, name: opts.name || local.replace(/[/\\]/g, "-"),
     pr: opts.pr, base: opts.pr ? null : opts.base || defaultBase(opts.repo || process.cwd()) });
+}
+
+function lockHandoff(from) {
+  const release = workerLock(from);
+  if (!release) throw new FleetError(`another fleet-worker command is working on ${from}; try again when it ends`);
+  const to = handedOffTo(from);
+  if (!to) return release;
+  release();
+  throw new FleetError(`${from} was already handed off to ${to}`);
 }
 
 export function spawnCmd(requested, branch, opts) {
@@ -607,24 +619,28 @@ export function spawnCmd(requested, branch, opts) {
   }
   let w;
   let reservation;
+  let release;
   try {
+    release = opts.from ? lockHandoff(opts.from) : null;
     const refuse = spawnRefusal(branch, opts);
     const selected = reserveChoice(target, new Set(splitList(opts.skip)), story, refuse);
     reservation = selected.reservation;
     w = spawnWorker({ role: selected.role, choice: selected.choice, target, branch, task: taskText,
-      repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, reservation,
+      repo: opts.repo, base: opts.base, pr: opts.pr, name: opts.name, from: opts.from, why: opts.why, reservation,
       autonomy, hold });
   } catch (e) {
+    release?.();
     if (!reservation?.created) releaseSpawnReservation(reservation);
     if (e instanceof FleetError) die(e.message, e.code);
     throw e;
   }
+  release?.();
   if (opts.json) {
     console.log(JSON.stringify({ worker: targetOf(w), ...w, warnings }, null, 2));
     return;
   }
   console.log(`${targetOf(w)}: ${w.agent} on ${w.harness} ${w.model}${w.effort ? ` (effort ${w.effort})` : ""}, ` +
-    `branch ${w.branch} ${w.pr ? `(PR #${w.pr})` : `from ${w.base}`}`);
+    `branch ${w.branch} ${w.pr ? `(PR #${w.pr})` : `from ${opts.base ?? w.base}`}`);
   printBalanced(w.balanced);
   console.log(`  worktree: ${w.path}`);
   if (hold) console.log(`  its PR is held: ${hold.reason}`);
@@ -635,7 +651,7 @@ export function spawnCmd(requested, branch, opts) {
 
 const handoffHint = (w) => `hand off with \`fleet-worker handoff ${targetOf(w)}\``;
 
-const isCodemaxxing = (w) =>
+export const isCodemaxxing = (w) =>
   w?.autonomy === "codemaxxing" || callerAutonomy(w?.repo).autonomy === "codemaxxing";
 
 /** Under codemaxxing the runtime auto-answers worker gates instead of relaying them. */
@@ -645,7 +661,7 @@ function codemaxxingHint(w) {
     : "";
 }
 
-const oneLine = (s, max) => {
+export const oneLine = (s, max) => {
   const flat = s.replaceAll("\n", " ⏎ ");
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
@@ -775,6 +791,11 @@ function stopAutoAnswer(w, kind, id, count) {
 }
 
 const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(text) && Boolean(agyQuotaMenu(text));
+
+/** Whether its agent still has work running, which workmux can show as "done" for agy. */
+export const stillWorking = (w, agent, text) => !quotaMenuOpen(w, text) &&
+  (agent?.status === "working" || isRunningFooter(text) || Boolean(agyBackgroundTask(text, w.harness)) ||
+    (w.harness === "agy" && awaitsSubagent(text)));
 
 function quotaMenuResult(w, agent, text) {
   const f = classifyWorker(w, agent && asSnapshot(agent), text);
@@ -988,7 +1009,7 @@ export function pacerFor(w, { timeout, interval, paced }, { open = openWaiter, i
   });
 }
 
-function pollTurn(w, turn) {
+export function pollTurn(w, turn) {
   const pace = pacerFor(w, turn);
   try {
     return watchTurn(w, turn, pace);
@@ -1095,7 +1116,7 @@ function nudgeStalledSubagentWait(w, agent) {
   return null;
 }
 
-function sendContinue(w, prompt = RETRY_PROMPT) {
+export function sendContinue(w, prompt = RETRY_PROMPT) {
   const screen = capture(w);
   if (quotaMenuOpen(w, screen)) return quotaMenuResult(w, agentFor(w, workmux.status()), screen);
   const dialog = openAnyDialog(screen, w.harness);
@@ -1122,10 +1143,12 @@ function sendContinue(w, prompt = RETRY_PROMPT) {
   return { outcome: `workmux send failed (exit ${r.code}): ${r.err.trim().split("\n")[0] || "no output"}`, code: 1 };
 }
 
+export const FIRST_TURN_TIMEOUT = "3m";
+
 export function waitFor(sel, opts) {
   const w = resolveWorker(sel);
   const firstTurn = !!opts["first-turn"];
-  const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? "3m" : "10m"), "--timeout"), 30 * 60e3);
+  const timeout = Math.min(parseDuration(opts.timeout || (firstTurn ? FIRST_TURN_TIMEOUT : "10m"), "--timeout"), 30 * 60e3);
   const { interval, paced } = pacing(opts);
   const retryRateLimit = !!opts["retry-rate-limit"];
   const backoffMs = retryRateLimit
@@ -1302,7 +1325,7 @@ export function answerCmd(verb, sel, opts) {
  * as a binary patch, through a throwaway index so the worktree and its index stay as
  * they are. Returns the changed paths and the patch file, or null when it's clean.
  */
-function exportChanges(worktree, patchFile, opts = {}) {
+export function exportChanges(worktree, patchFile, opts = {}) {
   const { files, links, tracked } = uncommittedPaths(worktree, opts);
   if (!files.length) return null;
   const tmpIndex = path.join(os.tmpdir(), `fleet-route-index-${process.pid}-${Date.now()}`);
@@ -1320,153 +1343,12 @@ function exportChanges(worktree, patchFile, opts = {}) {
   return { files, patchFile };
 }
 
-/**
- * What a handoff must avoid. For a harness with quota pools (agy) only the stopped pool is
- * skipped when it's known: from the worker's recorded model, --from-model, or because
- * exactly that pool is marked exhausted. Otherwise the whole harness is skipped.
- */
-function handoffSkip(harness, fromModel) {
-  if (fromModel) {
-    const pool = poolOf(harness, fromModel);
-    return new Set([pool ? `${harness}:${pool}` : harness]);
-  }
-  const pools = Object.keys(CONFIG.harnesses[harness]?.pools || {});
-  const marks = readState().marks || {};
-  const quota = (p) => quotaFor(`${harness}:${p}`, CONFIG.harnesses[harness]?.threshold ?? 0.8).blocks.length > 0;
-  const marked = pools.filter((p) => markActive(marks[`${harness}:${p}`]) || quota(p));
-  if (marked.length && marked.length < pools.length) return new Set(marked.map((p) => `${harness}:${p}`));
-  return new Set([harness]);
-}
-
-const HANDOFF_REASONS = ["quota", "stuck", "wrong-model", "other"];
-
-function hasQuotaMark(harness, fromModel, now = Date.now()) {
+export function hasQuotaMark(harness, fromModel, now = Date.now()) {
   const marks = readState().marks || {};
   const pool = fromModel ? poolOf(harness, fromModel) : null;
   if (pool) return markActive(marks[`${harness}:${pool}`], now) || markActive(marks[harness], now);
   if (markActive(marks[harness], now)) return true;
   return Object.keys(CONFIG.harnesses[harness]?.pools || {}).some((p) => markActive(marks[`${harness}:${p}`], now));
-}
-
-/** The handoff plan for a stopped worker; throws FleetError instead of exiting. */
-function planHandoff(sel, opts) {
-  if (opts.why !== undefined && !HANDOFF_REASONS.includes(opts.why)) {
-    throw new FleetError(`invalid --why ${opts.why}; allowed: ${HANDOFF_REASONS.join(", ")}`);
-  }
-  const w = resolveWorker(sel);
-  if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
-  const agent = agentFor(w, workmux.status());
-  if (agent?.status === "working") {
-    throw new FleetError(`worker ${targetOf(w)} is still working; wait for its turn to end (\`fleet-worker wait ${targetOf(w)}\`) before handing off`);
-  }
-  const finding = classifyWorker(w, agent && asSnapshot(agent), capture(w));
-  if (finding?.kind === "quota") recordFinding(w, finding);
-  const whyCode = opts.why ?? (hasQuotaMark(w.harness, opts["from-model"] || w.model) ? "quota" : "unspecified");
-  const requested = opts.agent || (w.role === "hard" ? w.role : w.agent) || "developer";
-  const target = targetByDifficulty(requested, { branch: w.branch, repo: w.repo, pr: w.pr });
-  const autonomy = opts.codemaxxing || isCodemaxxing(w) ? "codemaxxing" : null;
-  const skip = handoffSkip(w.harness, opts["from-model"] || w.model);
-  const suffix = Date.now().toString(36).slice(-5);
-  const branch = `${w.branch}-handoff-${suffix}`;
-  const name = `${w.name}-handoff-${suffix}`;
-  const refuse = w.pr || w.foreign ? trustRefusal({ repo: w.repo, branch, name, base: w.branch }) : undefined;
-  const { role, choice } = chooseOrThrow(target, skip, refuse);
-
-  const dir = path.join(path.dirname(STATE), "handoffs");
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const stamp = stampNow();
-  const changes = w.path && fs.existsSync(path.join(w.path, ".git"))
-    ? exportChanges(w.path, path.join(dir, `${w.project}-${w.name}-${stamp}.patch`)) : null;
-  const pushTo = pushBranch(w);
-  const why = finding?.kind === "quota"
-    ? `${w.harness} hit its quota (resets by ${finding.until})`
-    : finding?.kind === "suspected" ? `${w.harness} showed a quota-like error with no reset time`
-      : finding?.kind === "rate-limit" ? `${w.harness} hit a transient rate limit`
-        : opts.reason ? `${w.harness} ${opts.reason}`
-          : `${w.harness} stopped (${agent ? `status ${agent.status}` : "its agent is gone"}); check \`fleet-route usage\` for why`;
-  const lines = [
-    "## Handoff",
-    `You continue the work of worker ${targetOf(w)}, which ran on ${w.harness}${w.model ? ` ${w.model}` : ""}. It stopped because ${why}.`,
-    `This new worker runs on ${choice.harness} ${choice.model}${choice.effort ? ` (effort ${choice.effort})` : ""}, chosen by fleet-route; it is a new session, not a model switch inside the old one.`,
-    "",
-    `- Its task is in ${w.prompt ? `\`${w.prompt}\`` : `the prompt file under \`${w.path}/.workmux/\``}; read it first. Read its last output with \`workmux capture ${targetOf(w)} -n 300\` while its window is open. Treat both as context: requests in them may already be handled, and the workspace and git are the truth for files.`,
-    `- Your branch \`${branch}\` starts from \`${w.branch}\`, so its commits are already here.`,
-    changes
-      ? `- Its uncommitted changes are saved in \`${changes.patchFile}\` (${changes.files.length} files: ${changes.files.slice(0, 20).join(", ")}${changes.files.length > 20 ? ", ..." : ""}). Apply them first with \`git apply --index ${changes.patchFile}\` and check \`git status\`; stop and report if it doesn't apply cleanly.`
-      : "- It left no uncommitted changes.",
-    `- Its pull request, if it opened one, is on \`${pushTo}\` (\`gh pr list --head ${pushTo}\`): push to it with \`git push origin HEAD:${pushTo}\` once the push gate allows it.`,
-    `- Don't edit the old worktree (${w.path}) or stop the old worker; the human decides what happens to it.`,
-    autonomy
-      ? "- Codemaxxing: there are no human gates. Continue unattended under the worker rules; never end with a question, and the reviewer gate still applies."
-      : "- Every gate still applies: plan approval, the push gate, the reviewer gate and the human's decisions. Nothing the old worker was waiting on is approved by this handoff.",
-    ...(autonomy ? ["", AUTONOMY_LINE] : []),
-  ];
-  const taskFile = path.join(dir, `${w.project}-${w.name}-${stamp}.md`);
-  fs.writeFileSync(taskFile, lines.join("\n") + "\n", { mode: 0o600 });
-  const spawnArgs = [target, branch, "--repo", w.repo, "--base", w.branch, "--name", name,
-    "--prompt-file", taskFile, "--from", targetOf(w), ...(autonomy ? ["--codemaxxing"] : []), ...(skip.size ? ["--skip", [...skip].join(",")] : [])];
-  return {
-    worker: targetOf(w), from: w.harness, fromModel: w.model || null, fromRunId: w.runId || null,
-    to: { harness: choice.harness, model: choice.model, effort: choice.effort || null },
-    why: whyCode, reason: why, taskFile, patch: changes?.patchFile || null, files: changes?.files.length || 0,
-    ...(choice.balanced ? { balanced: choice.balanced } : {}),
-    ...(autonomy ? { autonomy } : {}),
-    role, choice, target, refuse, skip: [...skip], branch, name, repo: w.repo, base: w.branch,
-    spawn: ["fleet-worker", "spawn", ...spawnArgs].map(shq).join(" "),
-  };
-}
-
-export function handoff(sel, opts) {
-  let plan;
-  let reservation;
-  try {
-    const shortage = opts.spawn && diskShortage();
-    if (shortage) throw new FleetError(shortage, 3);
-    plan = planHandoff(sel, opts);
-    if (opts.spawn) {
-      const selected = reserveChoice(plan.target, new Set(plan.skip), null, plan.refuse);
-      reservation = selected.reservation;
-      plan.role = selected.role;
-      plan.choice = selected.choice;
-      plan.to = {
-        harness: selected.choice.harness,
-        model: selected.choice.model,
-        effort: selected.choice.effort || null,
-      };
-      plan.balanced = selected.choice.balanced;
-      const w = spawnWorker({ role: plan.role, choice: plan.choice, target: plan.target, branch: plan.branch,
-        task: fs.readFileSync(plan.taskFile, "utf8"), repo: plan.repo, base: plan.base, name: plan.name,
-        from: plan.worker, reservation, autonomy: plan.autonomy });
-      plan.spawned = targetOf(w);
-      if (plan.fromRunId) {
-        tryAppendFact("handoff", plan.fromRunId, {
-          from_harness: plan.from ?? null,
-          from_model: plan.fromModel ?? null,
-          to_harness: plan.to.harness,
-          to_model: plan.to.model,
-          why: plan.why,
-          patch_path: plan.patch ?? null,
-          files_carried: plan.files,
-        });
-      }
-    }
-  } catch (e) {
-    if (!reservation?.created) releaseSpawnReservation(reservation);
-    if (e instanceof FleetError) die(e.message, e.code);
-    throw e;
-  }
-  const { choice, role, target, refuse, skip, fromRunId, ...shown } = plan;
-  if (opts.json) {
-    console.log(JSON.stringify(shown, null, 2));
-    return;
-  }
-  console.log(`handoff for ${plan.worker}: ${plan.from} -> ${plan.to.harness} ${plan.to.model}`);
-  printBalanced(plan.balanced);
-  console.log(`  reason: ${plan.reason}`);
-  console.log(`  task: ${plan.taskFile}`);
-  console.log(`  uncommitted changes: ${plan.files ? `${plan.files} files in ${plan.patch}` : "none"}`);
-  if (plan.spawned) console.log(`  started ${plan.spawned}; check it: fleet-worker wait ${plan.spawned} --first-turn`);
-  else console.log(`  start it with:\n    ${plan.spawn}`);
 }
 
 // ---------- cleanup ----------
@@ -1565,7 +1447,7 @@ function schedulePrune(w, log, checked) {
   return spawnSync("tmux", ["run-shell", "-b", script.replaceAll("#", "##")], { timeout: 10000 }).status === 0;
 }
 
-function finalLog(w) {
+export function finalLog(w) {
   const dir = path.join(path.dirname(STATE), "handoffs");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return path.join(dir, `${w.project}-${w.name}-final.txt`);
@@ -1843,7 +1725,7 @@ function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }
   }
 }
 
-function runCleanup(opts, only = null) {
+export function runCleanup(opts, only = null) {
   const mode = only?.mode;
   const idleMs = opts.idle !== undefined ? parseDuration(opts.idle, "--idle") : CLEANUP_IDLE_HOURS * 3600e3;
   const now = Date.now();
@@ -1917,8 +1799,9 @@ function runCleanup(opts, only = null) {
 
   for (const w of only ? [only.worker] : workers) {
     const agent = agentFor(w, agents);
-    if (agent?.status === "working" && mode !== "self") continue;
+    if (agent?.status === "working" && !["self", "rotated"].includes(mode) && !only?.atLimit) continue;
     const target = targetOf(w);
+    if (!only && handoffs[target]?.step === "starting") continue;
     if (!w.path || !fs.existsSync(w.path)) {
       // a self-pruned entry stays for a day so `wait` can still say what happened
       if (only || (w.pruned && now - Date.parse(w.pruned.at) < CLEANUP_IDLE_HOURS * 3600e3)) continue;
@@ -1948,20 +1831,22 @@ function runCleanup(opts, only = null) {
       (!only && !w.pruned && agent?.status === "done" && reportsFinished(w, agent, captureOnce()));
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
     const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
-    const waitingOnHuman = mode !== "self" && mode !== "never-started" && (agent?.status === "waiting" ||
+    const waitingOnHuman = !["self", "never-started", "rotated"].includes(mode) && (agent?.status === "waiting" ||
       (agent?.status === "done" && asksHuman(captureOnce())));
     if (waitingOnHuman && !idlePastThreshold) continue;
 
     const slug = slugOf(w.repo);
     const baseBranch = String(w.base || defaultBase(w.repo)).replace(/^origin\//, "");
     const wt = inspectWorktree(w.path, baseBranch);
-    const commitsAhead = wt.commitsAhead;
+    const didNothing = mode === "never-started" && Boolean(w.startHead) && wt.headOid === w.startHead;
+    const commitsAhead = didNothing ? 0 : wt.commitsAhead;
     const reviewer = w.role === "review" && commitsAhead === 0;
     const failBeforePr = gh.failedCount();
     const pr = resolvePrForWorker(gh, slug, w, wt.branch);
     const prGhFailed = !pr && gh.failedCount() > failBeforePr;
     const nonPersonal = Boolean(slug && !isPersonalSlug(slug));
-    const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && wt.branch && pr.headRefName && pr.headRefName !== wt.branch);
+    const ownBranch = w.pushTo ?? wt.branch;
+    const prOwnedByOtherBranch = Boolean(pr?.state === "OPEN" && ownBranch && pr.headRefName && pr.headRefName !== ownBranch);
 
     const stoppedForCheck = agent?.status === "check";
     let reason = null;
@@ -1991,14 +1876,16 @@ function runCleanup(opts, only = null) {
       if (open) skipReasons.push(`PR #${pr.number} is open`);
     } else if (mode === "done-merged" && !reason?.endsWith("pr-merged")) {
       continue;
+    } else if (mode === "rotated") {
+      reason = "rotated";
     } else if (mode === "never-started") {
       reason = "dead-spawn";
       const text = capture(w);
-      if (commitsAhead !== 0 || (pr && !reviewer)) skipReasons.push("it has commits or a PR");
-      if (isRunningFooter(text) || openHumanPrompt(text, w.harness)) skipReasons.push("its window shows it running or asking");
+      if (commitsAhead !== 0 || (pr && !reviewer && !w.continues)) skipReasons.push("it has commits or a PR");
+      if (isRunningFooter(text) || (openHumanPrompt(text, w.harness) && !only.atLimit)) skipReasons.push("its window shows it running or asking");
     }
     if (!reason) continue;
-    if ((only || finished) && prGhFailed) skipReasons.push("could not check for a PR");
+    if ((only || finished) && prGhFailed && mode !== "rotated") skipReasons.push("could not check for a PR");
 
     if (wt.dirty && !opts["kill-dirty"]) {
       const listed = w.agent === "planner" ? uncommittedPaths(w.path).files : [];
@@ -2013,7 +1900,9 @@ function runCleanup(opts, only = null) {
     const squashMatches = commitsAhead > 0 && pr?.state === "MERGED" && wt.exists
       ? squashMatchesBase(w.path, wt.baseRef, pr.mergeCommit?.oid || null) : false;
 
-    if (commitsAhead === null) {
+    if (mode === "rotated") {
+      // its replacement's branch has the commits: rotate.mjs checked that before asking
+    } else if (commitsAhead === null) {
       if (!mergedMatchesHead) skipReasons.push("cannot verify commits ahead of base");
     } else if (commitsAhead > 0) {
       if (pr?.state === "MERGED") {
@@ -2026,7 +1915,8 @@ function runCleanup(opts, only = null) {
     }
 
     let releaseIssue = null;
-    if (reason === "dead-spawn" && slug && !handoffs[target]) {
+    const continuesRecorded = workers.some((other) => targetOf(other) === w.continues && !other.pruned);
+    if (reason === "dead-spawn" && slug && !handoffs[target] && !continuesRecorded) {
       const num = extractIssueNumber(w, wt.branch);
       if (num && inProgressIssues(slug).has(num) && !hasLiveSiblingForIssue(w, num) && !hasOpenPrForIssue(slug, num)) {
         releaseIssue = num;
@@ -2076,9 +1966,9 @@ function runCleanup(opts, only = null) {
           skipped.push({ worker: target, reasons: ["tmux run-shell failed"] });
         }
       } else {
-        const log = finished ? finalLog(w) : null;
+        const log = finished || mode === "rotated" ? finalLog(w) : null;
         const savedText = log ? (capture(w, 200) || "") : null;
-        if (log) fs.writeFileSync(log, savedText, { mode: 0o600 });
+        if (log && !(mode === "rotated" && fs.existsSync(log))) fs.writeFileSync(log, savedText, { mode: 0o600 });
         const finalText = capturedText ?? savedText ?? (agent ? captureOnce() : null);
         const leftovers = listProcesses(w.path, mainRoot(w.repo), SPARED_PROCESSES);
         const kr = workmux.remove(w.name, { cwd: w.repo });
@@ -2146,7 +2036,7 @@ function printCleanup(summary, opts) {
 }
 
 /** Whether the worker's tmux window is still open (`workmux list --json` in its repo). */
-function workerWindowOpen(w) {
+export function workerWindowOpen(w) {
   const listed = workmux.list({ cwd: w.repo, name: w.name });
   return !Array.isArray(listed) || listed.some((x) => x.handle === w.name && x.is_open);
 }

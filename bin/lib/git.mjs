@@ -177,7 +177,7 @@ export function resolvePrForWorker(gh, slug, w, wtBranch) {
     const pr = viewPr(w.pr);
     if (pr?.number) return pr;
   }
-  const branches = [...new Set([wtBranch, w.branch].filter((b) => b && !DEFAULT_BASE_BRANCHES.has(b)))];
+  const branches = [...new Set([w.pushTo, wtBranch, w.branch].filter((b) => b && !DEFAULT_BASE_BRANCHES.has(b)))];
   for (const b of branches) {
     const list = gh.json(["pr", "list", "-R", slug, "--head", b, "--state", "all",
       "--json", "number,state,headRefOid,headRefName,url", "--limit", "5"], slug);

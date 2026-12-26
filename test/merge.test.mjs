@@ -16,13 +16,13 @@ const RUNNING = [{ name: "test", status: "IN_PROGRESS" }];
 const view = (over) => ({ number: 5, state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat", baseRefName: "main",
   mergeable: "MERGEABLE", autoMergeRequest: null, statusCheckRollup: GREEN, ...over });
 
-function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true, ref = HEAD } = {}) {
+function github(t, { pr = {}, repo = {}, required = [], slug = SLUG, actions = true, ref = HEAD, workers = [] } = {}) {
   const dir = folder(t);
   const f = fake(t, (name, args) => {
     if (name === "git" && args.includes("--show-toplevel")) return dir;
     if (name === "git" && args.includes("--git-common-dir")) return `${dir}/.git`;
     if (name === "git" && args.includes("get-url")) return `https://github.com/${slug}.git`;
-    if (name === "worker-cli") return args[0] === "list" ? "[]" : JSON.stringify({ autonomy: "attended" });
+    if (name === "worker-cli") return args[0] === "list" ? JSON.stringify(workers.map((w) => ({ repo: dir, ...w }))) : JSON.stringify({ autonomy: "attended" });
     if (name !== "gh") return;
     if (args[0] === "auth") return TOKEN;
     if (args[1] === "view") return JSON.stringify(view(typeof pr === "function" ? pr() : pr));
@@ -70,6 +70,14 @@ for (const [what, head, code] of [["the PR's head", HEAD, 0], ["another commit",
     assert.equal(readState().merges?.[KEY]?.head, code ? undefined : HEAD);
   });
 }
+
+test("the worker told about a PR is the replacement that pushes to its branch, not the one it continues", (t) => {
+  const old = { name: "old", project: "proj", branch: "feat", path: "/gone/old" };
+  const f = github(t, { workers: [old, { ...old, name: "new", branch: "feat-handoff-1", pushTo: "feat", path: "/gone/new" }] });
+  writeState({ handoffs: { "proj:old": { to: "proj:new", step: "confirmed" } } });
+  assert.equal(f.exit(() => merge("5", { repo: f.dir })), 0, f.text());
+  assert.equal(readState().merges[KEY].worker, "proj:new");
+});
 
 test("auto-merge is pinned to the reviewed head and needs required checks", (t) => {
   const f = github(t, { repo: { allow_auto_merge: true }, required: ["test"] });
