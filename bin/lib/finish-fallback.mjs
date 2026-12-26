@@ -1,0 +1,89 @@
+import { spawnSync } from "node:child_process";
+import { CONFIG } from "./config.mjs";
+import { branchIssue, git, makeGhHelper } from "./git.mjs";
+import { disableAutoMerge } from "./holds.mjs";
+import { originSlug, workerWindowOpen } from "./runtime.mjs";
+import { filesWithSecrets } from "./secrets.mjs";
+import * as workmux from "./workmux.mjs";
+
+const TIMEOUT_MS = CONFIG.finish.fallback_timeout_seconds * 1000;
+
+export const SAVED_WORK = "chore: save unfinished work";
+
+export const firstLine = (text) => String(text || "").trim().split("\n")[0];
+
+export function run(cli, how) {
+  const r = cli();
+  return r.status === 0 ? { ok: true, out: r.stdout } : { ok: false, note: `${how} failed: ${firstLine(r.stderr) || r.error?.message || `exit ${r.status}`}` };
+}
+
+const parked = (note) => ({ ok: false, park: true, note });
+
+function execute(w, how, [name, ...args]) {
+  const env = { ...makeGhHelper().envFor(originSlug(w.repo)), GIT_TERMINAL_PROMPT: "0" };
+  return run(() => spawnSync(name, args, { cwd: w.path, env, encoding: "utf8", timeout: TIMEOUT_MS }), how);
+}
+
+function denied(w, command) {
+  const reason = workmux.refusal(w.path, command);
+  return reason && parked(`${command.slice(0, 2).join(" ")} was not run: ${reason}`);
+}
+
+const subjectsSince = (w, ref) => git(w.path, ["log", "--reverse", "--format=%s", `${ref}..HEAD`], {}, { throwOnError: true }).split("\n").filter(Boolean);
+
+/** Without an agent there may still be a window: a harness that reports no status looks gone too. */
+export function commit(w, { git: { tracked, untracked } }) {
+  if (workerWindowOpen(w)) return parked("no agent is reported but its window is still open, so its work is not committed for it");
+  const suspects = filesWithSecrets(w.path, tracked);
+  if (suspects.length) return parked(`nothing was committed: ${suspects.join(", ")} may hold a secret`);
+  const done = execute(w, "git commit", ["git", "--literal-pathspecs", "commit", "-m", SAVED_WORK, "-m", "Its author stopped before committing it.", "--", ...tracked]);
+  if (!done.ok) return done;
+  return { ok: true, note: `committed ${tracked.join(", ")}${untracked.length ? `; left untracked: ${untracked.join(", ")}` : ""}` };
+}
+
+/** Commits nobody reviewed must not be merged by an auto-merge armed earlier, nor unfinished ones be reviewed as done. */
+function holdBackPr(w, { git: { remoteHead, baseRef }, pr }) {
+  const slug = originSlug(w.repo);
+  const problem = pr.autoMerge ? disableAutoMerge(makeGhHelper(), slug, pr.number, w.repo) : null;
+  if (problem) return { ok: false, note: problem };
+  if (pr.isDraft || !subjectsSince(w, remoteHead ?? baseRef).includes(SAVED_WORK)) return { ok: true };
+  const toDraft = ["gh", "pr", "ready", String(pr.number), "-R", slug, "--undo"];
+  return denied(w, toDraft) ?? execute(w, "gh pr ready --undo", toDraft);
+}
+
+export function push(w, facts) {
+  const command = ["git", "push", "origin", `HEAD:refs/heads/${facts.git.pushTo}`];
+  const refused = denied(w, command);
+  if (refused) return refused;
+  const held = facts.pr?.state === "OPEN" ? holdBackPr(w, facts) : { ok: true };
+  if (!held.ok) return held;
+  const pushed = execute(w, "git push", command);
+  return pushed.ok ? { ok: true, note: `pushed to ${facts.git.pushTo}` } : pushed;
+}
+
+/** Commit subjects go in a code block: there an @name or a "closes #5" does nothing. */
+const prBody = (commits, { draft, issue }) => [
+  "**Summary**",
+  `The worker that made these commits did not open the PR itself.${draft ? ` "${SAVED_WORK}" is what it had not committed: it still has to be finished.` : ""}`,
+  "**Changes**",
+  commits.map((subject) => `    ${subject}`).join("\n"),
+  "**Verification**",
+  "No local check run is known for the last commit: CI and the review are its checks.",
+  ...(issue ? [`Closes #${issue}`] : []),
+].join("\n\n");
+
+function openIssue(slug, branch, cwd) {
+  const issue = branchIssue(branch);
+  return issue && makeGhHelper().json(["issue", "view", String(issue), "-R", slug, "--json", "state"], slug, { cwd })?.state === "OPEN" ? issue : null;
+}
+
+export function openPr(w, { git: { pushTo, base, baseRef } }) {
+  const slug = originSlug(w.repo);
+  const commits = subjectsSince(w, baseRef);
+  const draft = commits.includes(SAVED_WORK);
+  const title = commits.find((subject) => subject !== SAVED_WORK) ?? SAVED_WORK;
+  const body = prBody(commits, { draft, issue: openIssue(slug, pushTo, w.repo) });
+  const command = ["gh", "pr", "create", "-R", slug, "--head", pushTo, "--base", base, "--title", title, "--body", body, ...(draft ? ["--draft"] : [])];
+  const opened = denied(w, command) ?? execute(w, "gh pr create", command);
+  return opened.ok ? { ok: true, note: `opened ${firstLine(opened.out)}${draft ? " as a draft" : ""}` } : opened;
+}

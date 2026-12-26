@@ -37,9 +37,10 @@ function limitStep({ rotationLimit, waiting }) {
 
 export const turnIsOver = ({ turn }) => turn === "ended" || turn === "gone";
 
-function strayBranch({ branch, pushTo, ownBranch, isDefault, diverged }) {
+function strayBranch({ branch, pushTo, ownBranch, isDefault, pushesToDefault, diverged }) {
   if (!branch) return "HEAD is detached";
   if (isDefault) return `it is on the default branch ${branch}`;
+  if (pushesToDefault) return `it would push to the default branch ${pushTo}`;
   if (!ownBranch) return `${branch} is not its own branch`;
   if (diverged) return `origin's ${pushTo} has commits this worktree doesn't`;
   return null;
@@ -52,6 +53,8 @@ function needsRework({ isDraft, mergeable, checks }) {
   return null;
 }
 
+export const reworkNamePrefix = (number) => `pr-${number}-rework`;
+
 function workStep({ git, pr, turn, tries }, { maxTries }) {
   const gone = turn === "gone";
   const mayAsk = !gone && (tries.ask ?? 0) < maxTries;
@@ -63,7 +66,9 @@ function workStep({ git, pr, turn, tries }, { maxTries }) {
       : ["park", `it was asked ${maxTries} times to commit ${some(files)}`]);
   }
   if (!git.ahead && !pr) return ["uncommitted work", "park", `the agent is gone and left only untracked ${some(git.untracked)}`];
-  if (git.unpushed) return askOr("unpushed commits", `push to ${git.pushTo}`, ["push", `push to ${git.pushTo}`]);
+  if (git.unpushed) {
+    return askOr("unpushed commits", `push to ${git.pushTo}`, pr?.fork ? ["park", `#${pr.number} comes from a fork, so origin's ${git.pushTo} is not its branch`] : ["push", `push to ${git.pushTo}`]);
+  }
   if (!pr || pr.state === "MERGED") return askOr("no open PR", `open the PR for ${git.pushTo}`, ["open-pr", `open the PR for ${git.pushTo}`]);
   return null;
 }
@@ -76,6 +81,7 @@ export function reworkReason({ pr }) {
 function reviewStep(facts, { maxTries, maxReviewRounds }) {
   const { pr, review, role, turn, tries } = facts;
   const rework = `${reworkReason(facts)}: ${turn === "gone" ? "start a developer on it" : "tell the worker"}`;
+  if (pr.isDraft && turn === "gone" && facts.startedToFinish) return ["PR needs work", "park", `it was started to finish #${pr.number}, and left it a draft`];
   if (needsRework(pr)) return ["PR needs work", "rework", rework];
   if (isPassed(review)) return null;
   if (review.verdict) {
@@ -132,10 +138,7 @@ export function nextStep(facts, limits) {
   return { state, step, why };
 }
 
-/** `commit`, `push` and `open-pr` are only reported for now, so they use up nothing. */
-const UNCOUNTED = new Set(["none", "park", "commit", "push", "open-pr"]);
-
-export const isReportOnly = (step) => UNCOUNTED.has(step) && step !== "park";
+const UNCOUNTED = new Set(["none", "park"]);
 
 /** Turns a step that was taken for this turn, or too often, into none or park. An answer is counted per question instead. */
 export function withLimits(found, turnId, saved, { maxTries, maxActions }) {

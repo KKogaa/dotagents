@@ -79,6 +79,12 @@ export function list({ cwd, all = false, name, timeoutMs } = {}) {
   return json(run(["list", ...(all ? ["--all"] : []), "--json", ...(name ? [name] : [])], { cwd, timeoutMs }));
 }
 
+export function refusal(cwd, command) {
+  const r = run(["codemaxxing", "check", "--cwd", cwd, "--", ...command]);
+  if (r.code === 0) return null;
+  return r.code === 2 ? `refused by ${r.err.trim().split("\n")[0] || "a deny rule"}` : "workmux could not check it against the deny rules";
+}
+
 const stateDir = () => path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "workmux");
 
 /** The harness session in a pane, which `workmux status` leaves out: read from workmux's own state files. */
