@@ -30,7 +30,7 @@ function turnOf(w, agent, text) {
   return agent.status === "check" ? "limit" : "ended";
 }
 
-/** Two reads apart must agree: agy shows done for a moment when it yields to a subagent. */
+/** agy shows done for a moment when it yields to a subagent. */
 function readTurnFacts(w) {
   const look = () => {
     const agents = workmux.status();
@@ -56,13 +56,11 @@ function readTurnFacts(w) {
 
 const isAncestor = (worktree, older, newer) => gitTry(worktree, ["merge-base", "--is-ancestor", older, newer]) !== null;
 
-/** Reads the branch on origin itself: the local tracking ref can be old. */
 function remoteBranchHead(worktree, branch) {
   const out = gitTry(worktree, ["ls-remote", "origin", `refs/heads/${branch}`], { GIT_TERMINAL_PROMPT: "0" });
   return out === null ? { read: false } : { read: true, oid: out.split(/\s/)[0] || null };
 }
 
-/** The worktree against its base; `unreadable` when git can't say. */
 function readWorktree(w) {
   const base = String(w.base || defaultBase(w.repo)).replace(/^origin\//, "");
   const { branch, headOid: head, commitsAhead: ahead, baseRef } = inspectWorktree(w.path, base);
@@ -78,7 +76,6 @@ function readWorktree(w) {
   }
 }
 
-/** Its branch against origin's; a worker started with --pr has a local branch named unlike the PR's. */
 function readRemote(w, { branch, head, ahead }, pr) {
   const isItsPr = Boolean(w.pr) && w.pr === pr?.number;
   const remote = branch ? remoteBranchHead(w.path, isItsPr ? pr.headRefName : branch) : { read: true, oid: null };
@@ -150,7 +147,6 @@ function readWorkFacts(w, slug) {
   return { git: { ...git, ...remote }, ...(pr ? readPrFacts(w, slug, gh, pr, { head: git.head, baseRef }) : { pr: null }) };
 }
 
-/** What git, GitHub and the worker's window say, read only as far as the next step needs. */
 export function readFacts(w) {
   const known = {
     autonomy: workerAutonomy(w), recorded: Boolean(readWorkers()[targetOf(w)]), pruned: Boolean(w.pruned),

@@ -5,7 +5,6 @@ const some = (list) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ", ...
 
 const changedFiles = ({ tracked, untracked }) => [...tracked, ...untracked];
 
-/** Why finish leaves this worker alone whatever its turn came to, else null. */
 export function outOfScope({ autonomy, recorded, pruned, worktree }) {
   if (!recorded) return "it is not a worker fleet-worker started";
   if (pruned) return "it was already cleaned up";
@@ -24,7 +23,6 @@ const TURN_STEPS = {
   gate: ["waiting for an answer", "answer", "nobody will answer it: take the recommended option"],
 };
 
-/** True once the turn has ended or the agent is gone, so git and GitHub decide the next step. */
 export const turnIsOver = ({ turn }) => turn === "ended" || turn === "gone";
 
 function strayBranch({ branch, ownBranch, isDefault, diverged }) {
@@ -108,7 +106,6 @@ function decide(facts) {
   return workStep(facts) ?? reviewStep(facts) ?? passedStep(facts);
 }
 
-/** The one next step towards a merged or reviewed PR; no I/O, the first matching rule wins. */
 export function nextStep(facts) {
   const [state, step, why] = decide(facts);
   return { state, step, why };

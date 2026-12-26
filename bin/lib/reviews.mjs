@@ -65,7 +65,7 @@ const TRUSTED_AUTHORS = new Set(["OWNER", "COLLABORATOR"]);
 /** On a public repo anyone can post a signed verdict: only these authors' ones count. */
 const isTrusted = (entry) => TRUSTED_AUTHORS.has(entry.authorAssociation) || entry.viewerDidAuthor === true;
 
-/** Marks what the signed-in account wrote, which `gh pr view` says for comments but not for reviews. */
+/** `gh pr view` says `viewerDidAuthor` for comments but not for reviews. */
 export function markOwnPosts(gh, slug, pr) {
   const { reviews = [], comments = [] } = pr ?? {};
   if ([...reviews, ...comments].every(isTrusted)) return pr;
@@ -75,7 +75,6 @@ export function markOwnPosts(gh, slug, pr) {
   return { ...pr, reviews: reviews.map(mark), comments: comments.map(mark) };
 }
 
-/** From a trusted author, and signed or shaped like the reviewer's report. */
 function isReviewerReview(review) {
   if (!isTrusted(review)) return false;
   const body = String(review.body || "");
@@ -105,7 +104,6 @@ const postedAt = (entry) => Date.parse(entry.submittedAt || entry.createdAt) || 
 /** The reviewer's report posted as a PR comment, when the API refused the review. */
 const isReviewComment = (comment) => isTrusted(comment) && Boolean(signedMarker(comment));
 
-/** A PR's reviews and the reviews posted as comments, oldest first. */
 const reviewsAndComments = (pr) => [...(pr?.reviews || []), ...(pr?.comments || []).filter(isReviewComment).map((c) => ({ ...c, comments: [] }))]
   .sort((a, b) => postedAt(a) - postedAt(b));
 

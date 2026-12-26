@@ -52,7 +52,6 @@ function readReviews(gh, repo, pr, opts = {}) {
   };
 }
 
-/** The PR's reviews plus its own comments, where a review the API refused is posted; null when unreadable. */
 function readRounds(gh, repo, pr, opts) {
   const view = readReviews(gh, repo, pr, opts);
   const comments = view && listFrom(gh, repo, `issues/${pr}/comments`, opts);

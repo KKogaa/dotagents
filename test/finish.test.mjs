@@ -20,7 +20,6 @@ const ON = "⚡ Codemaxxing is ON for this project (/repo/.workmux.yaml)\n";
 const OFF = "Codemaxxing is OFF for this project (not set)\n";
 const DONE = { status: "done", updated_ts: 1 };
 
-/** reads: what workmux status says each time it is asked, the last one repeating. */
 function worker(t, { reads = [DONE], codemaxxing = ON, screen = "Final report: PR opened", pr = PR, record = {}, local = "feat",
   remoteHead = HEAD, lsRemote, status = "", ghFails = false, others = {}, live = [] } = {}) {
   const repo = folder(t, "repo-");

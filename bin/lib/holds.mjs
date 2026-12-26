@@ -81,7 +81,6 @@ export function removeHolds(gone, why) {
   for (const h of gone) appendLedger(h.repo, `hold released (${why}): ${describeHold(h)}`);
 }
 
-/** The holds on a PR: `active` ones still block it, `done` ones waited for a PR that has merged. */
 export function holdsOn(gh, target, cwd) {
   const mine = listHolds().filter((h) => holdMatches(h, target));
   const merged = (h) => h.until !== HUMAN &&

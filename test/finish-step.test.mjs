@@ -6,7 +6,6 @@ import { nextStep } from "../bin/lib/finish-step.mjs";
 
 const HEAD = "a".repeat(40);
 
-/** A codemaxxing worker that ended its turn with a green PR passed on its head commit. */
 const facts = ({ git, pr, review, ...over } = {}) => ({
   autonomy: "codemaxxing", personal: true, recorded: true, pruned: false, worktree: true, role: "implement", planner: false,
   turn: "ended", reported: true, blocked: null, holds: [], armed: false, tries: {},

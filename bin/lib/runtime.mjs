@@ -320,18 +320,13 @@ function trustProject(harness, repo) {
 
 const callerAutonomy = (dir) => workmux.autonomy(process.env.TMUX_PANE, dir);
 
-/** The orchestrator that spawns a worker, so the worker's autonomy can later be read from its switch. */
 function callerOrchestrator() {
   const pane = process.env.TMUX_PANE;
   const orchestrator = workmux.orchestratorId(pane);
   return orchestrator ? { pane, orchestrator } : null;
 }
 
-/**
- * A worker's autonomy as its orchestrator's switch, the project and the global setting say now, whatever its
- * prompt or record says. Attended when none can be read: tmux reuses pane ids, so a pane that no longer
- * carries the same orchestrator id is not asked.
- */
+/** tmux reuses pane ids, so a pane that no longer carries the same orchestrator id is not asked. */
 export function workerAutonomy(w) {
   if (!w.repo) return "attended";
   const { pane, orchestrator } = w.parent ?? {};
@@ -769,7 +764,6 @@ export function settle(w, agent, text = capture(w)) {
   return settled;
 }
 
-/** What a worker's turn came to, changing nothing; `finding` is a usage limit still to be recorded. */
 export function readTurn(w, agent, text) {
   const dialog = agent ? openClaudeDialog(text, w.harness) : null;
   if (dialog) return dialogResult(w, dialog);
@@ -826,7 +820,6 @@ function reportOffScreen(w, agent, text) {
   return messageReportsFinished(message) ? message : null;
 }
 
-/** The refused step a worker's report names, else null. */
 export const reportedBlock = (w, agent, text) => blockedReason((agent && reportOffScreen(w, agent, text)) ?? text);
 
 export const reportsFinished = (w, agent, text) => agent?.status === "done" &&
