@@ -163,6 +163,22 @@ function refuseDuplicate(story) {
 }
 
 export function notifyCmd(sel, text) {
+  const workers = readWorkers();
+  const known = workers[sel] || Object.values(workers).find((w) => w.name === sel);
+  if (!known || known.harness === "agy") {
+    const agent = known ? agentFor(known, workmux.status()) : workmux.status()?.find((a) => `${a.project}:${a.worktree}` === sel || a.worktree === sel);
+    const harness = known?.harness || (agent ? KIND_HARNESS[agent.agent_kind] : null);
+    if (harness === "agy") {
+      const w = known || { name: agent.worktree, project: agent.project, harness, model: null };
+      const screen = workmux.capture(sel, TERMINAL.capture_lines);
+      if (agyQuotaMenu(screen)) {
+        const res = quotaMenuResult(w, agent, screen);
+        console.error(`${program}: ${sel}: ${res.outcome}`);
+        process.exitCode = res.code;
+        return;
+      }
+    }
+  }
   process.exitCode = workmux.send(sel, text).code === 0 ? 0 : 1;
 }
 
@@ -695,7 +711,7 @@ function stopAutoAnswer(w, kind, id, count) {
   return { answered: false, outcome: `codemaxxing auto-answer stopped for ${kind} ${id} after ${count} attempts`, code: 1 };
 }
 
-const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(agyQuotaMenu(text));
+const quotaMenuOpen = (w, text) => w.harness === "agy" && Boolean(text) && Boolean(agyQuotaMenu(text));
 
 function quotaMenuResult(w, agent, text) {
   const f = classifyWorker(w, agent && asSnapshot(agent), text);
@@ -934,6 +950,9 @@ function watchTurn(w, { start, prevAt, timeout, interval, firstTurn, any }, pace
     if (agent) seen = true;
     const text = agent ? capture(w) : null;
     const runningFooter = isRunningFooter(text);
+    if (agent && quotaMenuOpen(w, text)) {
+      return { ...settle(w, agent, text), agent };
+    }
     if (agent?.status === "working" || runningFooter || agyBackgroundTask(text, w.harness)) sawWorking = true;
     const at = agentAt(agent) || 0;
     const fresh = prevAt !== null ? (at >= start && at > prevAt) : at >= start;

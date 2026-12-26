@@ -2,7 +2,7 @@
 import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerCmd, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
+import { answerCmd, notifyCmd, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
 import { writeState } from "../bin/lib/state.mjs";
 
 const RULE = "─".repeat(80);
@@ -102,13 +102,13 @@ const AGY_QUOTA_MENU = [
   "? for shortcuts            auto · Claude Opus 5.5 · high",
 ].join("\n");
 
-function agyMenuWorker(t, { codemaxxing = false, captureSeq, sendExit = 0 } = {}) {
+function agyMenuWorker(t, { codemaxxing = false, captureSeq, sendExit = 0, status = "check" } = {}) {
   const worktree = folder(t);
   let captures = 0;
   const f = fake(t, (name, args) => {
     if (name === "workmux" && args[0] === "status") {
-      return JSON.stringify({ agents: [{ worktree: "w", project: "proj", status: "check", pane_id: "%1",
-        workdir: worktree, updated_ts: Math.ceil(f.now() / 1000) + 1 }] });
+      return JSON.stringify({ agents: [{ worktree: "w", project: "proj", status, pane_id: "%1",
+        workdir: worktree, agent_kind: "agy", updated_ts: Math.ceil(f.now() / 1000) + 1 }] });
     }
     if (name === "workmux" && args[0] === "capture") return captureSeq ? captureSeq(captures++) : AGY_QUOTA_MENU;
     if (name === "workmux" && args[0] === "send") return { status: sendExit };
@@ -155,4 +155,19 @@ test("agy quota menu: rate-limit retry sends no keys when the menu appears befor
   });
   assert.equal(f.exit(() => waitFor("w", { json: true, interval: "5s", timeout: "1m", any: true, "retry-rate-limit": true, backoff: "5s", "max-retries": 1 })), 4, f.text());
   assert.deepEqual(f.ran(/^(workmux send|tmux send-keys)/), []);
+});
+
+test("agy quota menu: wait settles as usage limit even when status is working", (t) => {
+  const f = agyMenuWorker(t, { codemaxxing: true, status: "working" });
+  assert.equal(f.exit(() => waitFor("w", { json: true, interval: "5s", timeout: "1m", any: true })), 4, f.text());
+  assert.deepEqual(f.ran(/^(workmux send|tmux send-keys)/), []);
+});
+
+test("agy quota menu: notify sends no keys", (t) => {
+  const f = agyMenuWorker(t);
+  process.exitCode = undefined;
+  notifyCmd("proj:w", "PR failed");
+  assert.equal(process.exitCode, 4, f.text());
+  assert.deepEqual(f.ran(/^(workmux send|tmux send-keys)/), []);
+  process.exitCode = undefined;
 });

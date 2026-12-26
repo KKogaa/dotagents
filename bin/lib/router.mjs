@@ -1083,24 +1083,28 @@ function classifyText(harness, text, atMs, model = null) {
 
 function pickExhaustedRow(rows, key, now) {
   const cap = blockAtFor(key);
-  const future = rows.filter((r) => r.key === key && r.resets_at && Date.parse(r.resets_at) > now);
-  const blocked = future.filter((r) => typeof r.used_pct === "number" && r.used_pct >= cap);
-  if (blocked.length) return blocked.sort((a, b) => Date.parse(b.resets_at) - Date.parse(a.resets_at))[0];
-  const scored = future.filter((r) => typeof r.used_pct === "number");
-  const candidates = scored.length ? scored : future;
-  return candidates.sort((a, b) => (b.used_pct ?? -1) - (a.used_pct ?? -1) || Date.parse(a.resets_at) - Date.parse(b.resets_at))[0] ?? null;
+  const blocked = rows.filter((r) => r.key === key && r.resets_at && Date.parse(r.resets_at) > now &&
+    typeof r.used_pct === "number" && r.used_pct >= cap);
+  return blocked.sort((a, b) => Date.parse(b.resets_at) - Date.parse(a.resets_at))[0] ?? null;
 }
 
 function menuQuotaFinding(w, menu, atMs, now, { logFindings, quotaRows } = {}) {
   const at = new Date(atMs).toISOString();
-  const modelPool = w.model ? poolOf(w.harness, w.model) : null;
-  const logs = logFindings ?? agyLogFindings(now);
-  const logMatch = logs
-    .filter((f) => f.until && Date.parse(f.until) > now && (!modelPool || f.pool === modelPool))
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-  const pool = modelPool || logMatch?.pool || null;
+  const pool = (w.model ? poolOf(w.harness, w.model) : null) || menu.pool || null;
+  const logs = pool ? (logFindings ?? agyLogFindings(now)) : [];
+  const logMatch = pool
+    ? logs.filter((f) => f.until && Date.parse(f.until) > now && f.pool === pool)
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]
+    : null;
   if (logMatch) {
-    return { kind: "quota", pool, until: logMatch.until, reason: `${logMatch.reason} (from agy log)`, source: "capture", at };
+    return {
+      kind: "quota",
+      pool,
+      until: logMatch.until,
+      reason: `${logMatch.reason} (from agy log)`,
+      source: logMatch.source || "agy-log",
+      at: logMatch.at,
+    };
   }
   const key = pool ? `${w.harness}:${pool}` : w.harness;
   const rows = quotaRows ?? toktopQuota(now).rows;
@@ -1120,7 +1124,7 @@ export function classifyWorker(w, agent, text, opts = {}) {
   const atMs = agent?.atMs || now;
   const at = new Date(atMs).toISOString();
   if (w.harness === "agy" && text) {
-    const menu = agyQuotaMenu(text);
+    const menu = agyQuotaMenu(text, now);
     if (menu) return menuQuotaFinding(w, menu, atMs, now, opts);
   }
   const detail = agent?.detail ? String(agent.detail) : "";
@@ -1154,9 +1158,10 @@ export function sync({ dryRun = false, quiet = false, json = false }, source) {
     const isWorkingAgy = a.status === "working" && a.harness === "agy";
     if (a.status === "working" && !isWorkingAgy) continue;
     const w = known[a.target] || { name: a.name, project: a.project, harness: a.harness, model: null };
-    if (isWorkingAgy && !agyQuotaMenu(a.text)) continue;
+    const text = a.text;
+    if (isWorkingAgy && !agyQuotaMenu(text)) continue;
     result.scanned++;
-    const f = classifyWorker(w, a, a.text, { logFindings });
+    const f = classifyWorker(w, a, text, { logFindings });
     if (!f || f.kind === "rate-limit") continue;
     (f.kind === "suspected" ? suspected : findings).push({ ...f, harness: w.harness, session: targetOf(w) });
   }

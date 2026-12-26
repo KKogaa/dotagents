@@ -1,36 +1,42 @@
+import { TERMINAL } from "./config.mjs";
+
 const BORDER_STRIP = /^[\s│┃|]+|[\s│┃|]+$/g;
 const RULE_LINE = /^[─━╭╰╮╯═┄┅┈┉-]+$/;
 const STATUS_LINE = /^(?:.*\bfor shortcuts\b.*|auto\s*·.*|esc to (?:interrupt|cancel)\b.*|⏵⏵.*|PR #\d+(?:\s*·[^?]*)?)$/i;
 const MENU_TITLE = /^(?:[●⏺•✦⚠!]\s*)?Quota limit reached\b/i;
 const NOT_NOW_OPTION = /^(?:[>❯●•*]\s*)?(?:\d+[.)]\s*)?Not now\b/i;
 const MENU_FOOTER = /^Keyboard:.*\bNavigate\b/i;
-const RESET_LINE = /\b(resets?\s+[^\n]*?)(?:\.(?=\s|$)|$)/i;
+const RESET_LINE = /\b(resets?\s+[^\n]*?)(?:\.(?=\s|$)|$)/gi;
 const RELATIVE_RESET = /resets?\s+in\s+((?:\d+\s*[dhms]\s*)+)/i;
 const ISO_RESET = /resets?\s+(?:at|by|on)?\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))/i;
 const LOCAL_RESET = /resets?\s+(?:(today|tomorrow)\s+)?at\s+(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\.?)?/i;
-const MAX_MENU_LINES = 20;
 const UNIT_MS = { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3 };
 
 function durationMs(text) {
   let ms = 0;
-  for (const m of String(text).matchAll(/(\d+)\s*([dhms])/g)) ms += Number(m[1]) * UNIT_MS[m[2]];
+  for (const m of String(text).matchAll(/(\d+)\s*([dhms])/gi)) ms += Number(m[1]) * UNIT_MS[m[2].toLowerCase()];
   return ms || null;
 }
 
-export function agyQuotaMenu(text) {
+export function agyQuotaMenu(text, nowMs = Date.now()) {
   const lines = String(text || "")
     .split("\n")
     .map((l) => l.replace(BORDER_STRIP, ""))
     .filter((l) => l && !RULE_LINE.test(l));
   const end = lines.findLastIndex((l) => !STATUS_LINE.test(l));
   if (end < 0 || !MENU_FOOTER.test(lines[end])) return null;
-  const window = lines.slice(Math.max(0, end - MAX_MENU_LINES), end);
+  const maxLines = TERMINAL.quota_menu_lines;
+  const window = lines.slice(Math.max(0, end - maxLines), end);
   const titleIdx = window.findLastIndex((l) => MENU_TITLE.test(l));
   if (titleIdx < 0) return null;
   const body = window.slice(titleIdx + 1);
   if (!body.some((l) => NOT_NOW_OPTION.test(l))) return null;
-  const resetMatch = body.map((l) => RESET_LINE.exec(l)).find(Boolean);
-  return { resetText: resetMatch ? resetMatch[1].trim() : null };
+  const resetCandidates = body.flatMap((l) => Array.from(l.matchAll(RESET_LINE), (m) => m[1].trim()));
+  const resetText = resetCandidates.find((c) => parseLocalReset(c, nowMs)) ?? resetCandidates[0] ?? null;
+  const pool = body.some((l) => /\bthird-party\b/i.test(l)) ? "claude"
+    : body.some((l) => /\bindividual\b/i.test(l)) ? "gemini"
+    : null;
+  return { resetText, pool };
 }
 
 export function parseLocalReset(resetText, nowMs = Date.now()) {
