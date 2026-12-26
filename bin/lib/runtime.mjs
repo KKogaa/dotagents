@@ -9,6 +9,7 @@ import {
 import { lastAssistantMessage } from "./claude-transcript.mjs";
 import { agyQuotaMenu } from "./quota-screen.mjs";
 import * as workmux from "./workmux.mjs";
+import { looksSecret } from "./secrets.mjs";
 import { createPacer, lastSeqs, openWaiter } from "./events.mjs";
 import { die, parseDuration, program, shq } from "./cli.mjs";
 import { ROOT, CONFIG, CONFIG_SHA256, TERMINAL } from "./config.mjs";
@@ -2164,8 +2165,9 @@ export function runCleanup(opts, only = null) {
           }
         } else {
           item.action = "kill-failed";
-          item.skipReasons.push("workmux remove failed");
-          skipped.push({ worker: target, reasons: ["workmux remove failed"] });
+          const failed = `workmux remove failed (${workmux.removeFailure(kr, looksSecret)})`;
+          item.skipReasons.push(failed);
+          skipped.push({ worker: target, reasons: [failed] });
         }
       }
     }

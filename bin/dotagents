@@ -586,6 +586,8 @@ function checkCleanupTimer({ ok, warn, say }) {
  * The cleanup service and timer units setup writes, or null when workmux isn't on PATH.
  * PATH holds the resolved dirs of node, workmux and tmux, since systemd starts the
  * service without the login shell's PATH.
+ * KillMode=process keeps systemd from killing what a run leaves behind when it ends,
+ * such as a pre_remove hook's background rm.
  */
 function cleanupUnits() {
   const workmux = onPath("workmux");
@@ -610,6 +612,7 @@ function cleanupUnits() {
     "",
     "[Service]",
     "Type=oneshot",
+    "KillMode=process",
     `Environment="PATH=${pathDirs}"`,
     'Environment="LC_CTYPE=C.UTF-8"',
     `ExecStart=/bin/sh -c 'mkdir -p "${STATE_DIR}" && { echo "=== $(date -Iseconds) ==="; ${run} finish --all; ${run} cleanup --kill; } >> "${CLEANUP_LOG}" 2>&1'`,

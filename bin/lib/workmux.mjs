@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { shq } from "./cli.mjs";
 import { loadFleetConfig } from "./config-loader.mjs";
 
@@ -68,7 +69,22 @@ export function send(target, text, { wait = false, until, timeoutSeconds, file }
     wait ? { timeoutMs: (timeoutSeconds + 60) * 1000 } : {});
 }
 
-export const remove = (name, { cwd } = {}) => run(["remove", name, "--force", "--keep-branch"], { cwd });
+const removeSeconds = () => seconds("remove_timeout_seconds");
+
+export const remove = (name, { cwd } = {}) =>
+  run(["remove", name, "--force", "--keep-branch"], { cwd, timeoutMs: removeSeconds() * 1000 });
+
+const REASON_CHARS = 200;
+
+/** Why a `remove` failed, for the log: how it ended and the last line of its stderr, unless that looks secret. */
+export function removeFailure({ code, err, error }, looksSecret) {
+  const ended = error?.code === "ETIMEDOUT" ? `timed out after ${removeSeconds()}s`
+    : error ? error.code || "could not run"
+      : code === null ? "killed by a signal" : `exit ${code}`;
+  const line = stripVTControlCharacters(err).split("\n").map((l) => l.trim()).filter(Boolean).at(-1);
+  if (!line) return ended;
+  return `${ended}: ${looksSecret(line) ? "(stderr withheld: looks like a secret)" : line.slice(0, REASON_CHARS)}`;
+}
 
 function worktreePath(name, { cwd } = {}) {
   return run(["path", name], { cwd }).out.trim() || null;
