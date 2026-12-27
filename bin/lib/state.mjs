@@ -25,7 +25,7 @@ export function writeState(state) {
   fs.chmodSync(STATE, 0o600);
 }
 
-export const targetOf = (w) => `${w.project}:${w.name}`;
+export const targetOf = (w) => w.address ?? `${w.project}:${w.name}`;
 
 function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;

@@ -13,7 +13,7 @@ import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, readLookFacts, readTurn, reportedBlock, reportsFinished, resolveWorker, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, readLookFacts, readTurn, reportedBlock, reportsFinished, resolveWorktreeOwner, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendFinishLog, branchesOf, handedOffTo, isAhead, mergeArmed, quotaWait, quotaWaitText, readFinish, readWorkers, saveFinish, sleep, targetOf, unfinishedHandoff, workerLock,
@@ -320,7 +320,7 @@ export function finishCmd(sel, opts) {
   excludedWorktrees();
   if ([sel, opts.hook, opts.all].filter(Boolean).length !== 1) die("finish needs one of: a worker name, --hook, --all");
   if (!sel) return finishAutomatic(opts);
-  const result = finishWorker(resolveWorker(sel), { dryRun: Boolean(opts["dry-run"]), retry: Boolean(opts.retry) });
+  const result = finishWorker(resolveWorktreeOwner(sel), { dryRun: Boolean(opts["dry-run"]), retry: Boolean(opts.retry) });
   console.log(opts.json ? JSON.stringify(result, null, 2) : asText(result));
   if (result.failed) process.exit(1);
 }

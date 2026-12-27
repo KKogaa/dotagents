@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { agyQuotaMenu, parseLocalReset } from "../bin/lib/quota-screen.mjs";
-import { classifyWorker, soonestReset, sync } from "../bin/lib/router.mjs";
+import { classifyWorker, liveWorkerCounts, soonestReset, sync } from "../bin/lib/router.mjs";
+import { SOURCE } from "../bin/lib/runtime.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
 const toktop = (now) => JSON.stringify({ quotas: [{ harness: "claude-code", group: "all", window: "weekly", used_pct: 100,
@@ -79,6 +80,39 @@ test("sync detects an open agy quota menu even when status is working and reads 
   assert.equal(res.scanned, 1);
   assert.equal(reads, 1);
   assert.ok(readState().marks["agy:claude"], JSON.stringify(readState()));
+});
+
+function sharedWorktree(t, agents) {
+  const worktree = folder(t);
+  const f = fake(t, (name, args) => {
+    if (name !== "workmux") return { status: 1 };
+    if (args[0] === "status") {
+      return JSON.stringify({ agents: agents.map((a) => ({ worktree: "w", project: "demo", agent_kind: "agy", status: "check",
+        updated_ts: Math.ceil(f.now() / 1000), ...a })) });
+    }
+    if (args[0] === "capture") return args[1] === (agents[1].name ?? agents[1].pane_id) ? agyMenu() : "All set.";
+  });
+  writeState({ workers: { "demo:w": { ...AGY_WORKER, repo: worktree, path: worktree, branch: "feat", role: "implement" } } });
+  return f;
+}
+
+test("sync reads two agents in one worktree by name and records the limit on the one that shows it", (t) => {
+  const f = sharedWorktree(t, [{ name: "demo:w", pane_id: "%1" }, { name: "demo:lead", pane_id: "%2" }]);
+  assert.equal(sync({ quiet: true }, SOURCE).scanned, 2);
+  assert.deepEqual(f.ran(/^workmux capture/).map((c) => c.args[1]), ["demo:w", "demo:lead"]);
+  assert.equal(readState().marks["agy:claude"]?.session, "demo:lead", JSON.stringify(readState().marks));
+});
+
+test("sync reads agents by pane ID when workmux gives no names", (t) => {
+  const f = sharedWorktree(t, [{ pane_id: "%1" }, { pane_id: "%2" }]);
+  assert.equal(sync({ quiet: true }, SOURCE).scanned, 2);
+  assert.deepEqual(f.ran(/^workmux capture/).map((c) => c.args[1]), ["%1", "%2"]);
+  assert.equal(readState().marks["agy:claude"]?.session, "%2", JSON.stringify(readState().marks));
+});
+
+test("a live worker counts by its own status, not another agent's in its worktree", (t) => {
+  sharedWorktree(t, [{ name: "demo:lead", pane_id: "%2", status: "done" }, { name: "demo:w", pane_id: "%1", status: "working" }]);
+  assert.equal(liveWorkerCounts(readState(), SOURCE)["agy:claude"], 1);
 });
 
 test("agy quota menu quoted higher up on the screen is not a usage limit", (t) => {

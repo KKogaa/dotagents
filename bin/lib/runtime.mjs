@@ -31,7 +31,7 @@ import {
 } from "./router.mjs";
 
 export const asSnapshot = (a) => ({
-  target: `${a.project}:${a.worktree}`, name: a.worktree, project: a.project, harness: KIND_HARNESS[a.agent_kind],
+  target: `${a.project}:${a.worktree}`, address: addressOf(a), name: a.worktree, project: a.project, harness: KIND_HARNESS[a.agent_kind],
   status: a.status, detail: a.detail, atMs: agentAt(a),
   get text() {
     return capture(this);
@@ -177,34 +177,60 @@ function refuseDuplicate(story) {
 
 export function notifyCmd(sel, text) {
   const workers = readWorkers();
-  const known = workers[sel] || Object.values(workers).find((w) => w.name === sel);
+  const recorded = workers[sel] || Object.values(workers).find((w) => w.name === sel);
+  const agents = recorded ? [] : workmux.status() || [];
+  const live = recorded ? [] : agentsAt(sel, agents);
+  if (live.length > 1) {
+    console.error(`${program}: ${ambiguous(sel, live)}`);
+    process.exitCode = 1;
+    return;
+  }
+  const known = recorded || (live.length ? workerOf(live[0], agents) : null);
   const look = known && isCodemaxxing(known) && waitsOnLook(known, agentFor(known, workmux.status()), capture(known));
   if (look) {
     console.error(`${program}: ${sel}: not sent: ${look.outcome}`);
     process.exitCode = look.code;
     return;
   }
-  if (!known || known.harness === "agy") {
-    const agent = known ? agentFor(known, workmux.status()) : workmux.status()?.find((a) => `${a.project}:${a.worktree}` === sel || a.worktree === sel);
-    const harness = known?.harness || (agent ? KIND_HARNESS[agent.agent_kind] : null);
-    if (harness === "agy") {
-      const w = known || { name: agent.worktree, project: agent.project, harness, model: null };
-      const screen = workmux.capture(sel, TERMINAL.capture_lines);
-      if (agyQuotaMenu(screen)) {
-        const res = quotaMenuResult(w, agent, screen);
-        console.error(`${program}: ${sel}: ${res.outcome}`);
-        process.exitCode = res.code;
-        return;
-      }
+  const w = known || (live.length ? unrecorded(live[0]) : null);
+  if (w?.harness === "agy") {
+    const screen = capture(w);
+    if (agyQuotaMenu(screen)) {
+      const res = quotaMenuResult(w, agentFor(w, workmux.status()), screen);
+      console.error(`${program}: ${sel}: ${res.outcome}`);
+      process.exitCode = res.code;
+      return;
     }
   }
-  process.exitCode = workmux.send(sel, text).code === 0 ? 0 : 1;
+  process.exitCode = workmux.send(w ? targetOf(w) : sel, text).code === 0 ? 0 : 1;
 }
 
 const WORKER_RULES = path.join(ROOT, ".rulesync", "skills", "fleet", "references", "worker-rules.md");
 
-export const agentFor = (w, agents) => (agents || []).find((a) => a.worktree === w.name &&
+const addressOf = (a) => a.name ?? a.pane_id;
+
+const agentsIn = (w, agents) => (agents || []).filter((a) => a.worktree === w.name &&
   (!a.project || !w.project || a.project === w.project));
+
+export function agentFor(w, agents) {
+  const inWorktree = agentsIn(w, agents);
+  const own = inWorktree.find((a) => addressOf(a) === targetOf(w));
+  return own ?? (w.address ? undefined : inWorktree[0]);
+}
+
+function agentsAt(sel, agents) {
+  const exact = agents.filter((a) => a.name === sel || a.pane_id === sel);
+  return exact.length ? exact : agents.filter((a) => a.worktree === sel || `${a.project}:${a.worktree}` === sel);
+}
+
+const ambiguous = (sel, agents) => `worker "${sel}" is ambiguous; use one of: ${agents.map(addressOf).join(", ")}`;
+
+const workerOf = (agent, agents) => Object.values(readWorkers()).find((w) => !w.pruned && agentFor(w, agents) === agent);
+
+const unrecorded = (a) => ({
+  name: a.worktree, address: addressOf(a), project: a.project, repo: a.project_path, path: a.workdir, branch: a.branch,
+  harness: KIND_HARNESS[a.agent_kind] || a.agent_kind || null, model: null, role: null, agent: null,
+});
 
 const TURN_ENDED = new Set(["done", "waiting", "check"]);
 
@@ -239,14 +265,18 @@ export function resolveWorker(sel) {
   const known = Object.values(readWorkers()).filter((w) => w.name === name && (!project || w.project === project));
   if (known.length > 1) die(`worker "${sel}" is ambiguous; use one of: ${known.map(targetOf).join(", ")}`);
   if (known.length) return known[0];
-  const live = (workmux.status() || []).filter((a) => a.worktree === name && (!project || a.project === project));
-  if (live.length > 1) die(`worker "${sel}" is ambiguous; use project:name`);
+  const agents = workmux.status() || [];
+  const live = agentsAt(String(sel), agents);
+  if (live.length > 1) die(ambiguous(sel, live));
   if (!live.length) die(`no worker "${sel}" (not started by fleet-worker and no live workmux agent)`);
-  const a = live[0];
-  return {
-    name, project: a.project, repo: a.project_path, path: a.workdir, branch: a.branch,
-    harness: KIND_HARNESS[a.agent_kind] || a.agent_kind || null, model: null, role: null, agent: null,
-  };
+  return workerOf(live[0], agents) ?? unrecorded(live[0]);
+}
+
+export function resolveWorktreeOwner(sel) {
+  const w = resolveWorker(sel);
+  const sharing = w.address ? agentsIn(w, workmux.status()) : [];
+  if (sharing.length > 1) die(`${targetOf(w)} shares its worktree with other agents (${sharing.map(addressOf).join(", ")}); this command acts on the whole worktree`);
+  return w;
 }
 
 export const originDefault = (repo) => gitTry(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim().replace(/^origin\//, "") || null;
