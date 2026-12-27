@@ -63,9 +63,9 @@ export function addSupportsMeta(key) {
 
 export const sendSupports = (word) => new RegExp(`\\b${word}\\b`).test(help("send"));
 
-export function send(target, text, { wait = false, until, timeoutSeconds, file } = {}) {
+export function send(target, text, { wait = false, until, timeoutSeconds, file, ifIdle = false } = {}) {
   const waiting = wait ? ["--wait", "--until", until, "--timeout", String(timeoutSeconds)] : [];
-  return run(["send", target, ...waiting, ...(file ? ["--file", file] : ["--", text])],
+  return run(["send", target, ...waiting, ...(ifIdle ? ["--if-idle"] : []), ...(file ? ["--file", file] : ["--", text])],
     wait ? { timeoutMs: (timeoutSeconds + 60) * 1000 } : {});
 }
 
@@ -214,6 +214,13 @@ export function sessionOf(pane) {
 }
 
 export const orchestratorId = (pane) => windowOption(pane, "@workmux_orchestrator") || null;
+
+export function orchestratorPanes() {
+  const r = spawnSync("tmux", ["list-panes", "-a", "-F", "#{pane_id} #{@workmux_orchestrator}"],
+    { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  if (r.status !== 0) return null;
+  return r.stdout.split("\n").map((line) => line.trim().split(" ")).filter(([, id]) => id).map(([pane, orchestrator]) => ({ pane, orchestrator }));
+}
 
 /** Outside a repo `workmux codemaxxing status` prints the global line and then exits non-zero, so ignore its exit code. */
 function folderCodemaxxing(dir) {

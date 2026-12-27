@@ -6,6 +6,7 @@ import { finishCmd } from "./finish.mjs";
 import {
   answerCmd, autonomyCmd, cleanup, holdCmd, listCmd, releaseCmd, notifyCmd, sendCmd, spawnCmd, waitFor,
 } from "./runtime.mjs";
+import { noticesCmd } from "./notices-deliver.mjs";
 import { handoff } from "./rotate.mjs";
 
 setProgram("fleet-worker");
@@ -25,6 +26,7 @@ const commands = {
     if (opts.kill && !opts.self) syncRecentBoards();
   },
   notify: () => notifyCmd(pos[0] || die("notify needs a worker name"), pos[1] || die("notify needs a text")),
+  notices: () => noticesCmd(opts),
   list: () => listCmd(pos[0]),
   hold: () => holdCmd(pos[0] || die("hold needs a PR number"), opts),
   release: () => releaseCmd(pos[0] || die("release needs a PR number or a branch"), opts),

@@ -84,15 +84,21 @@ function tryAcquire(file, token) {
   };
 }
 
-export function acquireSpawnLock() {
-  fs.mkdirSync(path.dirname(STATE), { recursive: true, mode: 0o700 });
-  const attempts = Math.ceil(TERMINAL.spawn_lock_timeout_seconds * 1000 / TERMINAL.spawn_lock_poll_ms);
+export function waitForLock(file, timeoutMs) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const attempts = Math.ceil(timeoutMs / TERMINAL.spawn_lock_poll_ms);
   const token = randomUUID();
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const release = tryAcquire(SPAWN_LOCK, token);
+    const release = tryAcquire(file, token);
     if (release) return release;
     sleep(TERMINAL.spawn_lock_poll_ms);
   }
+  return null;
+}
+
+export function acquireSpawnLock() {
+  const release = waitForLock(SPAWN_LOCK, TERMINAL.spawn_lock_timeout_seconds * 1000);
+  if (release) return release;
   throw new FleetError(`timed out waiting for the spawn lock (${TERMINAL.spawn_lock_timeout_seconds}s)`, 3);
 }
 

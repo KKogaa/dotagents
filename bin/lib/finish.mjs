@@ -9,6 +9,8 @@ import {
   DEFAULT_BASE_BRANCHES, checkResults, gitTry, inspectWorktree, isInPr, isPersonalSlug, makeGhHelper, resolvePrForWorker, uncommittedPaths,
 } from "./git.mjs";
 import { describeHold, holdsOn, isLookHold } from "./holds.mjs";
+import { deliverNotices } from "./notices-deliver.mjs";
+import { MODES } from "./notices.mjs";
 import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
@@ -264,8 +266,6 @@ export function finishWorker(w, { dryRun = false, retry = false, trigger = "type
 
 const shown = (value) => (typeof value === "string" ? value : JSON.stringify(value));
 
-const MODES = ["off", "dry-run", "on"];
-
 function automaticMode(name) {
   const mode = CONFIG.finish[name];
   return MODES.includes(mode) ? mode : die(`finish.${name} "${mode}" is not off, dry-run or on: nothing done`);
@@ -306,13 +306,23 @@ function sweep(how) {
   });
 }
 
+function deliverAfterwards(orchestrator) {
+  try {
+    deliverNotices(orchestrator);
+  } catch (e) {
+    console.error(`warning: notices not delivered: ${e.message}`);
+  }
+}
+
 function finishAutomatic(opts) {
   if (opts.retry) die("--retry needs a worker name");
   const mode = automaticMode("mode");
   const how = { rotate: automaticMode("rotate"), dryRun: mode === "dry-run" || Boolean(opts["dry-run"]) };
-  const results = mode === "off" ? [] : (opts.hook ? finishHooked : sweep)(how);
+  const orchestrator = opts.hook ? process.env.WORKMUX_ORCHESTRATOR : undefined;
+  const results = mode === "off" || orchestrator ? [] : (opts.hook ? finishHooked : sweep)(how);
   if (opts.json) console.log(JSON.stringify(results, null, 2));
   else results.filter((result) => !isUnchangedParked(result)).forEach((result) => console.log(asLine(result)));
+  if (!opts["dry-run"]) deliverAfterwards(orchestrator);
   if (results.some((result) => result.failed)) process.exit(1);
 }
 

@@ -305,7 +305,8 @@ turn end and in a sweep every 10 minutes. It is off on a new machine until you t
 3. **Check:** `bin/dotagents doctor`, section "Finishing stopped workers", names whatever is missing.
    `fleet-worker finish <worker> --dry-run` shows the next step for one worker.
 4. **Turn off:** set `"mode": "off"` (and `"rotate": "off"`). That stops both the turn-end hook and the
-   sweep; a `finish <worker>` you type still acts.
+   sweep from taking steps; a `finish <worker>` you type still acts. Notices to orchestrators have their
+   own switch: with `"notify": "on"` both still deliver the pending ones, and `"notify": "off"` stops that.
 
 To leave some workers alone, list their worktree paths in `finish.exclude` in that file (a leading `~` is
 allowed): no finish acts on them, a typed one included.

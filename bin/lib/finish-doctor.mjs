@@ -4,7 +4,7 @@ import * as workmux from "./workmux.mjs";
 
 const MODES = ["off", "dry-run", "on"];
 const WORKMUX_CONFIG = "~/.config/workmux/config.yaml";
-const HOOK = "fleet-worker finish --hook";
+export const HOOK = "fleet-worker finish --hook";
 const HOOK_BLOCK = `on_turn_end:\n  command: "~/.aiglobal/bin/${HOOK}"`;
 export const INSTALL_WORKMUX = "cargo install --git https://github.com/KKogaa/workmux --locked";
 
@@ -20,6 +20,7 @@ export function readFinishFacts({ installed, workmuxVersion }) {
       version: workmuxVersion,
       turnEnd: workmux.turnEndStatus(),
       denyCheck: workmux.supportsDenyCheck(),
+      sendIfIdle: workmux.sendSupports("if-idle"),
     },
   };
 }
@@ -55,6 +56,19 @@ function workmuxChecks(wm, mode) {
   ];
 }
 
+function notifyChecks({ mode, notify } = {}, wm, overlayPath) {
+  if (notify === "on" && mode !== "on" && MODES.includes(mode)) {
+    return [result("warn", `finish.notify is on but finish.mode is not, so a stopped worker gets no step to report: set finish.mode to "on" in ${overlayPath}`)];
+  }
+  const setting = settingCheck("notify", notify, overlayPath, "an orchestrator is told when a worker needs it or finishes");
+  if (notify !== "on" || !wm) return [setting];
+  return [
+    setting,
+    ...(wm.sendIfIdle ? [] : [result("warn", `workmux ${wm.version} has no \`send --if-idle\`, so no notice is sent: update with ${INSTALL_WORKMUX}`)]),
+    ...(wm.turnEnd && !wm.turnEnd.orchestrators ? [result("warn", `a busy orchestrator gets its notices only from the 10-minute sweep: set on_turn_end.orchestrators: true in ${WORKMUX_CONFIG}`)] : []),
+  ];
+}
+
 export function finishChecks(facts, finish, overlayPath) {
   return [
     facts.dotagents
@@ -63,5 +77,6 @@ export function finishChecks(facts, finish, overlayPath) {
     settingCheck("mode", finish?.mode, overlayPath, "the turn-end hook and the sweep take steps"),
     rotateCheck(finish, overlayPath),
     ...workmuxChecks(facts.workmux, finish?.mode),
+    ...notifyChecks(finish, facts.workmux, overlayPath),
   ];
 }
