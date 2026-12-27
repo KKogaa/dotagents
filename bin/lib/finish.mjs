@@ -10,7 +10,7 @@ import {
 } from "./git.mjs";
 import { describeHold, holdsOn, isLookHold } from "./holds.mjs";
 import { deliverNotices } from "./notices-deliver.mjs";
-import { MODES } from "./notices.mjs";
+import { addNotice, MODES } from "./notices.mjs";
 import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
@@ -231,7 +231,16 @@ function runFinish(w, { dryRun, retry, trigger, rotate, unlock }) {
   const next = withLimits(nextStep(facts, LIMITS), facts.turnId, saved, LIMITS);
   if (isRotation(next) && rotate === "off") return { ...next, step: "none", why: "finish.rotate is off", taken: false, facts };
   if (dryRun || (isRotation(next) && rotate !== "on")) return { ...next, dryRun: true, taken: false, facts };
-  return { ...takeStep(w, next, facts, { head, unlock, finishOther: (other) => finishWorker(other, { trigger, rotate }) }), facts };
+  const result = { ...takeStep(w, next, facts, { head, unlock, finishOther: (other) => finishWorker(other, { trigger, rotate }) }), facts };
+  if (result.state === "held" && facts.pr) {
+    const slug = originSlug(w.repo);
+    const human = (facts.holds ?? []).filter((h) => h.includes(" held until the human releases it: "));
+    if (slug && human.length) {
+      const hold = human.join("; ");
+      addNotice(w, { kind: "held", pr: { slug, number: facts.pr.number }, reason: hold, key: `${slug}#${facts.pr.number}:${facts.pr.head}:${hold}` });
+    }
+  }
+  return result;
 }
 
 const BUSY = { state: "busy", step: "none", why: "another fleet-worker command is on it", taken: false };

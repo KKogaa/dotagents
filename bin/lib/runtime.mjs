@@ -22,6 +22,8 @@ import {
   STATE, FleetError, sleep, targetOf, acquireSpawnLock, createSpawnReservation, readSpawnReservations, markSpawnReservationCreated, releaseSpawnReservation, readState, writeState, readWorkers, saveWorker, forgetWorker, branchesOf, saveHandoff, handedOffTo, workerLock, appendLedger, mergeArmed, readFinish, saveFinish, isAhead, quotaWait, quotaWaitText, readLastLook, saveLastLook,
 } from "./state.mjs";
 import { LOOK_REASON, addHold, undoHold, removeHolds, stopAutoMerge, describeHold, holdMatches, isLookHold, listHolds, parseHoldUntil } from "./holds.mjs";
+import { addNotice, moveNotices, noticesIn } from "./notices.mjs";
+import { deliverNotices } from "./notices-deliver.mjs";
 import { asksSomething, lookInDialog, lookInMessage, lookKey, lookOnScreen } from "./look.mjs";
 import {
   gitTry, git, uncommittedPaths, isPersonalSlug, parseRepoSlug, branchHasIssue, branchIssue, makeGhHelper, inspectWorktree, checkResults, isInPr, resolvePrForWorker,
@@ -871,11 +873,18 @@ export function readLookFacts(w, agent, text) {
 
 export function recordLook(w, { question, hold, isNew }) {
   if (!isNew) return hold;
+  const key = lookKey(w, question);
   const on = hold ?? addHold({
     slug: slugOrPath(w.repo), repo: w.repo, ...(w.pr ? { pr: w.pr } : { branch: w.pushTo ?? w.branch }), until: "human", reason: `${LOOK_REASON}: ${oneLine(question, 300)}`,
   }).hold;
-  saveLastLook(targetOf(w), { key: lookKey(w, question), question, runId: w.runId ?? null });
+  saveLastLook(targetOf(w), { key, question, runId: w.runId ?? null });
   appendLedger(w.repo, `waiting on the human (codemaxxing): ${targetOf(w)} asks about the look: ${oneLine(question, 300)}`);
+  addNotice(w, {
+    kind: "look",
+    pr: on?.pr ? { slug: on.slug, number: on.pr } : null,
+    reason: question,
+    key: `${w.runId ?? targetOf(w)}\n${key}`,
+  });
   const problem = !hold && w.pr ? stopAutoMerge(makeGhHelper(), on.slug, w.pr, w.repo) : null;
   if (problem) appendLedger(w.repo, `${targetOf(w)} is held for the look, but ${problem}`);
   return on;
@@ -1140,8 +1149,26 @@ function pruneAfterWait(w, res, firstTurn) {
   };
 }
 
+function tellCallerNotices(w) {
+  try {
+    const parent = w.parent?.orchestrator;
+    if (!parent) return;
+    if (workmux.orchestratorId(process.env.TMUX_PANE) === parent) {
+      const target = targetOf(w);
+      if (noticesIn("pending").some((n) => n.orchestrator === parent && n.worker === target)) {
+        moveNotices((n) => n.orchestrator === parent && n.worker === target, "pending", "seen");
+      }
+      return;
+    }
+    deliverNotices(parent);
+  } catch (e) {
+    console.error(`warning: notices not updated: ${e.message}`);
+  }
+}
+
 function report(w, { outcome, code, cleanup, lastOutput, gate, gateEvent }, start, opts, retries = 0) {
   if (gate !== undefined || gateEvent !== undefined) recordGate(w, gate, gateEvent);
+  tellCallerNotices(w);
   const agent = agentFor(w, workmux.status());
   const r = {
     worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
@@ -1928,6 +1955,26 @@ function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }
   }
 }
 
+function ownedByOther(w, pr, workers) {
+  return Boolean(pr) && workers.some((other) =>
+    other.role !== "review" && targetOf(other) !== targetOf(w) && other.repo === w.repo && !handedOffTo(targetOf(other)) &&
+    (other.pr === pr.number || (!pr.isCrossRepository && branchesOf(other).includes(pr.headRefName))));
+}
+
+function recordCleanupNotice(w, { reason, slug, pr, log = null, owned = false, workers = [] }) {
+  const ref = pr && slug ? { slug, number: pr.number } : null;
+  if (reason === "self-finished") {
+    if (w.role === "review" && (owned || ownedByOther(w, pr, workers))) return;
+    addNotice(w, { kind: "finished", pr: ref, log, key: w.runId ?? targetOf(w) });
+  } else if (reason === "pr-ready-for-merge" && ref) {
+    addNotice(w, { kind: "ready", pr: ref, key: `${slug}#${pr.number}:${pr.headRefOid}` });
+  } else if (reason === "pr-merged" && ref) {
+    addNotice(w, { kind: "merged", pr: ref, key: `${slug}#${pr.number}:merged` });
+  } else if (reason === "dead-spawn" || reason === "worktree-gone") {
+    addNotice(w, { kind: "died", pr: ref, reason, key: w.runId ?? targetOf(w) });
+  }
+}
+
 export function runCleanup(opts, only = null) {
   const mode = only?.mode;
   const idleMs = opts.idle !== undefined ? parseDuration(opts.idle, "--idle") : CLEANUP_IDLE_HOURS * 3600e3;
@@ -2025,6 +2072,7 @@ export function runCleanup(opts, only = null) {
         if (recordOutcome(w, { pr, ghFailed, reason: "worktree-gone", agent, handoffs, now })) recordedRunIds.add(w.runId);
         removeWorkerTmp(w.tmpDir);
         forgetWorker(w);
+        if (!w.pruned && !handoffs[target]) recordCleanupNotice(w, { reason: "worktree-gone", slug, pr });
       }
       continue;
     }
@@ -2159,6 +2207,7 @@ export function runCleanup(opts, only = null) {
           if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);
           }
+          recordCleanupNotice(w, { reason, slug, pr, log, owned: Boolean(only?.owned), workers });
           item.action = "scheduled";
           item.log = log;
           killed.push(target);
@@ -2182,6 +2231,7 @@ export function runCleanup(opts, only = null) {
           if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);
           }
+          recordCleanupNotice(w, { reason, slug, pr, log, owned: Boolean(only?.owned), workers });
           item.action = "killed";
           killed.push(target);
           if (log) {

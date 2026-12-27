@@ -8,6 +8,8 @@ import { parseArgs } from "../bin/lib/cli.mjs";
 import { workerState } from "../bin/lib/foreman.mjs";
 import { addHold, listHolds } from "../bin/lib/holds.mjs";
 import { lookInMessage, lookOnScreen } from "../bin/lib/look.mjs";
+import { CONFIG } from "../bin/lib/config.mjs";
+import { noticesIn } from "../bin/lib/notices.mjs";
 import { handoff } from "../bin/lib/rotate.mjs";
 import { answerCmd, holdCmd, notifyCmd, releaseCmd, sendCmd, sendContinue, waitFor } from "../bin/lib/runtime.mjs";
 import { readWorkers, writeState } from "../bin/lib/state.mjs";
@@ -68,6 +70,7 @@ function session(t, { screen, status = "done", codemaxxing = true, closes = true
         updated_ts: state.at ?? Math.ceil(f.now() / 1000) + 1 }] });
     }
     if (name === "workmux" && args[0] === "capture") return state.screen;
+    if (name === "tmux" && args[0] === "list-panes") return "%9 orch-1\n";
     if (name === "tmux" && args[0] === "send-keys") {
       if (closes) Object.assign(state, { screen: "Final report: done", status: "done" });
       return "";
@@ -280,3 +283,16 @@ for (const [what, screen, status, expected] of [
     assert.equal(workerState(readWorkers()["proj:w"], agents).state, expected);
   });
 }
+
+test("a new look question records one look notice for the worker's orchestrator", (t) => {
+  const saved = CONFIG.finish.notify;
+  CONFIG.finish.notify = "on";
+  t.after(() => { CONFIG.finish.notify = saved; });
+  const s = session(t, { screen: PLAIN, pr: 7, parent: { pane: "%9", orchestrator: "orch-1" } });
+  assert.equal(wait(s), 2, s.text());
+  assert.equal(wait(s), 2, s.text());
+  const pending = noticesIn("pending");
+  assert.equal(pending.length, 1);
+  assert.deepEqual([pending[0].kind, pending[0].orchestrator, pending[0].pr], ["look", "orch-1", { slug: "KKogaa/proj", number: 7 }]);
+  assert.match(pending[0].reason, /mock/);
+});

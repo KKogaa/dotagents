@@ -4,6 +4,8 @@ import { agentState, assistant, transcript, user } from "./transcripts.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addHold } from "../bin/lib/holds.mjs";
+import { CONFIG } from "../bin/lib/config.mjs";
+import { noticesIn } from "../bin/lib/notices.mjs";
 import { cleanup, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
@@ -267,3 +269,61 @@ for (const [what, hours, kept] of [["just started", 1, true], ["was left unfinis
     assert.equal(w.removals().length, kept ? 0 : 1, w.text());
   });
 }
+
+const withNotify = (t) => {
+  const saved = CONFIG.finish.notify;
+  CONFIG.finish.notify = "on";
+  t.after(() => { CONFIG.finish.notify = saved; });
+};
+
+const PARENT = { pane: "%9", orchestrator: "orch-1" };
+
+test("cleanup records finished with log, ready, merged, and died notices, and skips failed removals and merge-armed", (t) => {
+  withNotify(t);
+  const fin = finishedWorker(t, { screen: "Final report: plan ready", fresh: true, record: { parent: PARENT, runId: "r-fin" } });
+  assert.deepEqual(fin.run().killed, ["proj:w"], fin.text());
+  const [finNotice] = noticesIn("pending");
+  assert.deepEqual([finNotice.kind, finNotice.orchestrator, Boolean(finNotice.log)], ["finished", "orch-1", true]);
+
+  const readyPr = { ...open, reviews: [{ authorAssociation: "OWNER", submittedAt: "2026-01-01T00:00:00Z",
+    body: `Ready to merge\n<!-- dotagents-review verdict=ready commit=${HEAD} blocker=0 important=0 suggestion=0 -->\n<sub>reviewed by the dotagents reviewer</sub>` }], comments: [] };
+  const ready = finishedWorker(t, { ahead: 1, onRemote: true, pr: readyPr, slug: "acme/proj", record: { parent: PARENT, runId: "r-ready" } });
+  assert.deepEqual(ready.run().killed, ["proj:w"], ready.text());
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.pr]), [["ready", { slug: "acme/proj", number: 7 }]]);
+
+  const m = finishedWorker(t, { ahead: 1, pr: merged, record: { parent: PARENT, runId: "r-merged" } });
+  assert.deepEqual(m.run().killed, ["proj:w"], m.text());
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.pr]), [["merged", { slug: "KKogaa/proj", number: 7 }]]);
+
+  const failed = finishedWorker(t, { ahead: 1, pr: merged, removal: { status: 1, stderr: "busy" }, record: { parent: PARENT, runId: "r-fail" } });
+  assert.deepEqual(failed.run().killed, []);
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const dead = finishedWorker(t, { agents: false, record: { parent: PARENT, runId: "r-dead" } });
+  assert.deepEqual(dead.run().killed, ["proj:w"], dead.text());
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.reason]), [["died", "dead-spawn"]]);
+
+  const gone = finishedWorker(t, { agents: false, record: { path: "/no/such/worktree", parent: PARENT, runId: "r-gone" } });
+  assert.equal(gone.run().candidates[0].action, "forgotten");
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.reason]), [["died", "worktree-gone"]]);
+
+  const oldPruned = finishedWorker(t, { agents: false, record: { path: "/no/such/worktree", parent: PARENT, runId: "r-pruned", pruned: { at: "2020-01-01T00:00:00Z" } } });
+  assert.equal(oldPruned.run().candidates[0].action, "forgotten");
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const armed = finishedWorker(t, { ahead: 1, onRemote: true, pr: { ...open, autoMergeRequest: {} }, record: { parent: PARENT, runId: "r-armed" } });
+  assert.deepEqual(armed.run().killed, ["proj:w"], armed.text());
+  assert.deepEqual(noticesIn("pending"), []);
+});
+
+test("an owned reviewer sends no finished notice, while an on-demand reviewer does", (t) => {
+  withNotify(t);
+  const owned = finishedWorker(t, { screen: "Final report: reviewed", fresh: true, pr: open, record: { role: "review", pr: 7, branch: "pr-7", parent: PARENT, runId: "r-rev1" } });
+  writeState({ ...readState(), workers: { ...readState().workers, "proj:dev": { name: "dev", project: "proj", repo: readState().workers["proj:w"].repo, role: "implement", pr: 7, branch: "feat" } } });
+  assert.deepEqual(owned.run().killed, ["proj:w"], owned.text());
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const onDemand = finishedWorker(t, { screen: "Final report: reviewed", fresh: true, pr: open, record: { role: "review", pr: 7, branch: "pr-7", parent: PARENT, runId: "r-rev2" } });
+  assert.deepEqual(onDemand.run().killed, ["proj:w"], onDemand.text());
+  assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["finished"]);
+});

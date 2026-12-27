@@ -11,6 +11,7 @@ import {
 } from "./git.mjs";
 import { recordFromReviews } from "./finding-kinds.mjs";
 import { activeHolds, describeHold, disableAutoMerge } from "./holds.mjs";
+import { addNotice } from "./notices.mjs";
 
 const WORKER_CLI = path.join(ROOT, "bin", "lib", "worker-cli.mjs");
 export const MERGE_CLI = path.join(ROOT, "bin", "fleet-merge");
@@ -162,7 +163,11 @@ function reportUnmerged(gh, m, why) {
   const key = mergeKey(m.slug, m.pr);
   updateMerge(key, { status: "failed", note: why });
   noteInLedger(m, `${fix} ${next}`);
-  if (m.autonomy === "codemaxxing" && !alive && why !== "it was closed") spawnMergeFixer(gh, key, m, fix);
+  if (why === "it was closed") {
+    return notifyMerge(gh, m, { kind: "closed", reason: why, key: `${m.slug}#${m.pr}:closed` });
+  }
+  if (m.autonomy === "codemaxxing" && !alive) return spawnMergeFixer(gh, key, m, fix);
+  if (!alive) notifyMerge(gh, m, { kind: "unmerged", reason: why, key: `${m.slug}#${m.pr}:${m.head}:${why}` });
 }
 
 /** A hold placed after arming: stop without calling a fixer, since nothing is broken. False to try again. */
@@ -175,6 +180,9 @@ function stopForHold(gh, m, holds, { expired, armed }) {
   const why = holds.map(describeHold).join("; ");
   updateMerge(mergeKey(m.slug, m.pr), { status: problem ? "failed" : "held", note: why });
   noteInLedger(m, `PR #${m.pr} (${m.slug}) is held: ${why}. ${problem || `Run fleet-merge ${m.pr} after the release.`}`);
+  if (holds.some((h) => h.until === "human")) {
+    notifyMerge(gh, m, { kind: "unmerged", reason: why, key: `${m.slug}#${m.pr}:${m.head}:${why}` });
+  }
   return true;
 }
 
@@ -182,18 +190,34 @@ function stopForHold(gh, m, holds, { expired, armed }) {
 function spawnMergeFixer(gh, key, m, fix) {
   const used = readState().merges?.[key]?.fixAttempts || 0;
   if (used >= MERGE.max_fix_attempts) {
-    return noteInLedger(m, `PR #${m.pr} (${m.slug}): ${used} fixer attempt(s) failed: escalate to the human.`);
+    const why = `${used} fixer attempt(s) failed`;
+    noteInLedger(m, `PR #${m.pr} (${m.slug}): ${why}: escalate to the human.`);
+    return notifyMerge(gh, m, { kind: "unmerged", reason: why, key: `${m.slug}#${m.pr}:${m.head}:${why}` });
   }
   const r = fleetWorker(["spawn", "developer", "--pr", String(m.pr), "--repo", m.repo, "--name", `pr-${m.pr}-fix${used + 1}`,
     "--codemaxxing", "--no-sync", "--json", ...parentArgs(m.parent),
     "--prompt", `${fix} Fix it, push, get the review again, then run ~/.aiglobal/bin/fleet-merge ${m.pr}.`],
     { cwd: m.repo, env: gh.envFor(m.slug) });
   if (r.status !== 0) {
-    const why = r.stderr.trim().split("\n")[0].replace(/^fleet-worker: /, "");
-    return noteInLedger(m, `PR #${m.pr} (${m.slug}): could not start a fixer (${why}): escalate to the human.`);
+    const reason = r.stderr.trim().split("\n")[0].replace(/^fleet-worker: /, "");
+    const why = `could not start a fixer (${reason})`;
+    noteInLedger(m, `PR #${m.pr} (${m.slug}): ${why}: escalate to the human.`);
+    return notifyMerge(gh, m, { kind: "unmerged", reason: why, key: `${m.slug}#${m.pr}:${m.head}:${why}` });
   }
   updateMerge(key, { fixAttempts: used + 1 });
   noteInLedger(m, `PR #${m.pr} (${m.slug}): started codemaxxing fixer ${JSON.parse(r.stdout).worker} (attempt ${used + 1} of ${MERGE.max_fix_attempts}).`);
+}
+
+function noticeTarget(m) {
+  const [project = "", name = `pr-${m.pr}`] = (m.worker ?? "").split(":");
+  return { address: m.worker ?? `${path.basename(m.repo)}:pr-${m.pr}`, project, name, repo: m.repo, parent: m.parent };
+}
+
+function notifyMerge(gh, m, notice) {
+  addNotice(noticeTarget(m), { ...notice, pr: { slug: m.slug, number: m.pr } });
+  if (m.parent?.orchestrator && CONFIG.finish?.notify === "on") {
+    fleetWorker(["notices", "--deliver", "--orchestrator", m.parent.orchestrator], { cwd: m.repo, env: gh.envFor(m.slug) });
+  }
 }
 
 function noteInLedger(m, line) {
@@ -223,6 +247,7 @@ function finishMerged(gh, m, left) {
   }
   updateMerge(mergeKey(m.slug, m.pr), { status: "merged" });
   saveKinds(gh, m);
+  notifyMerge(gh, m, { kind: "merged", key: `${m.slug}#${m.pr}:merged` });
   if (left && left.headRefOid !== m.head) {
     return noteInLedger(m, `PR #${m.pr} (${m.slug}) merged at ${left.headRefOid.slice(0, 7)}, but only ` +
       `${m.head.slice(0, 7)} was reviewed: check the later commits.`);

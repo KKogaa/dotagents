@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CONFIG } from "../bin/lib/config.mjs";
 import { finishCmd } from "../bin/lib/finish.mjs";
+import { noticesIn } from "../bin/lib/notices.mjs";
 import { cleanup, listCmd, spawnCmd } from "../bin/lib/runtime.mjs";
 import { handoff } from "../bin/lib/rotate.mjs";
 import { handedOffTo, readState, sleep, workerLock, writeState } from "../bin/lib/state.mjs";
@@ -542,8 +543,11 @@ test("an attended worker and a transient rate limit are not rotated", (t) => {
 });
 
 test("with nothing available it says so once, waits for the reset and then starts a new worker", (t) => {
-  const h = limited(t, { ...noneFree, dirty: " M src/a.js\0" });
+  const h = limited(t, { ...noneFree, dirty: " M src/a.js\0", old: { ...noneFree.old, parent: { pane: "%9", orchestrator: "orch-1" }, runId: "r-lim" } });
   const clock = `${h.until.slice(11, 16)}Z`;
+  const savedNotify = CONFIG.finish.notify;
+  CONFIG.finish.notify = "on";
+  t.after(() => { CONFIG.finish.notify = savedNotify; });
   const r = h.finish();
   assert.deepEqual([r.code, r.step, r.taken], [0, "rotate", false], JSON.stringify(r));
   assert.deepEqual([h.saved().wait.until, h.saved().tries.rotate, h.saved().actions], [h.until, 0, 0]);
@@ -551,16 +555,20 @@ test("with nothing available it says so once, waits for the reset and then start
   assert.match(h.lines()[0], new RegExp(`waiting for quota until ${clock}: no harness available.*claude-code`));
   assert.equal(h.listed().waiting, `waiting for quota until ${clock}`);
   assert.deepEqual(fs.readdirSync(path.join(STATE_DIR, "handoffs")).filter((f) => f.endsWith(".patch")), []);
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.orchestrator]), [["limit", "orch-1"]]);
 
   const again = h.finish();
   assert.deepEqual([again.step, again.why], ["none", `waiting for quota until ${clock}`]);
   assert.deepEqual([h.lines().length, h.added().length], [1, 0]);
+  assert.equal(noticesIn("pending").length, 1);
 
   sleep(3 * HOUR);
   assert.equal(h.listed().waiting, undefined);
   assert.equal(h.finish().taken, true, h.text());
   assert.deepEqual(h.w.events, ["add", "remove old"]);
   assert.equal(h.replacement().harness, "claude-code");
+  assert.equal(h.replacement().parent.orchestrator, "orch-1");
+  assert.equal(noticesIn("pending").filter((n) => n.kind === "finished").length, 0);
 });
 
 test("with no known reset it tries again on every sweep and logs it once", (t) => {

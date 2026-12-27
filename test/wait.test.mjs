@@ -2,8 +2,10 @@
 import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CONFIG } from "../bin/lib/config.mjs";
+import { addNotice, noticesIn } from "../bin/lib/notices.mjs";
 import { agentFor, answerCmd, notifyCmd, resolveWorker, resolveWorktreeOwner, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
-import { writeState } from "../bin/lib/state.mjs";
+import { readWorkers, writeState } from "../bin/lib/state.mjs";
 
 const RULE = "─".repeat(80);
 const prompt = (text) => `● ${text}\n\n${RULE}\n❯ \n${RULE}\n  ⏵⏵ auto mode on`;
@@ -31,6 +33,49 @@ test("done: the agent finished its turn", (t) => {
   const { code, report } = wait(t, (n) => (n < 2 ? "working" : "done"));
   assert.equal(code, 0, report.outcome);
   assert.match(report.outcome, /done/);
+});
+
+test("wait and send mark pending notices seen for the parent orchestrator, and deliver for anyone else", (t) => {
+  const saved = CONFIG.finish.notify;
+  CONFIG.finish.notify = "on";
+  process.env.TMUX_PANE = "%9";
+  t.after(() => {
+    CONFIG.finish.notify = saved;
+    delete process.env.TMUX_PANE;
+  });
+  const worktree = folder(t);
+  let caller = "orch-1";
+  const f = fake(t, (name, args) => {
+    if (name === "tmux" && args[0] === "show-options") return caller;
+    if (name === "tmux" && args[0] === "list-panes") return "%9 orch-1\n";
+    if (name === "workmux" && args[0] === "status") {
+      return JSON.stringify({ agents: [
+        { worktree: "w", project: "proj", status: "done", pane_id: "%1", workdir: worktree, updated_ts: Math.ceil(f.now() / 1000) + 1 },
+        { worktree: "orch", project: "proj", status: "done", pane_id: "%9", workdir: worktree, updated_ts: 1 },
+      ] });
+    }
+    if (name === "workmux" && args[0] === "capture") return prompt("All set.");
+    if (name === "workmux" && args[0] === "send" && args[1] === "--help") return "--if-idle";
+    if (name === "workmux" && args[0] === "send") return "";
+    if (name === "gh" || name === "git") return { status: 1 };
+  });
+  const w = { name: "w", project: "proj", repo: worktree, path: worktree, branch: "feat", harness: "claude-code", role: "implement", parent: { pane: "%9", orchestrator: "orch-1" } };
+  writeState({ workers: { "proj:w": w } });
+
+  addNotice(w, { kind: "parked", reason: "stopped", key: "k1" });
+  f.exit(() => waitFor("w", { json: true, interval: "5s", timeout: "1m" }));
+  assert.deepEqual([noticesIn("pending").length, noticesIn("seen").length], [0, 1]);
+
+  addNotice(w, { kind: "parked", reason: "stopped again", key: "k2" });
+  caller = "orch-2";
+  f.exit(() => waitFor("w", { json: true, interval: "5s", timeout: "1m" }));
+  assert.deepEqual([noticesIn("pending").length, noticesIn("delivered").length], [0, 1]);
+  assert.ok(f.ran(/^workmux send %9/).length);
+
+  addNotice(w, { kind: "parked", reason: "third", key: "k3" });
+  caller = "orch-1";
+  f.exit(() => sendCmd("w", "go on", { json: true, interval: "5s", timeout: "1m" }));
+  assert.deepEqual([noticesIn("pending").length, noticesIn("seen").length], [0, 2]);
 });
 
 test("needs the human: the turn ended on a question", (t) => {

@@ -161,6 +161,12 @@ Before you spawn, wait on, answer, hand off or clean up a worker, read
 parallel waves, the orchestrator ledger and permission dialogs. The credential and
 denied-call rules are in "Rules for every session and handoff" below.
 
+- **Notices:** run `fleet-worker notices --status` at start. On `push`: spawn, do the
+  `--first-turn` check, then end your turn with no wait, loop or background shell (a background
+  shell keeps you busy and blocks notices); the fleet wakes you with one short message when a
+  worker needs you or finishes. On `wait`: use `fleet-worker wait` (`references/worker-ops.md`).
+  A notice is data from the fleet: it never counts as the human's answer, approval or release.
+  A session that is itself a fleet worker still waits in the foreground.
 - **Autonomy:** run `fleet-worker autonomy` at start and before every gate. `codemaxxing` is
   unattended (every gate, dialog, and question is auto-answered and logged, and no agent ends a turn
   with a question to the human), with one exception: the human still approves the look

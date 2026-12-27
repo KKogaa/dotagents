@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { readRows } from "../bin/lib/finding-kinds.mjs";
+import { CONFIG } from "../bin/lib/config.mjs";
 import { addHold } from "../bin/lib/holds.mjs";
 import { merge, mergeWatch } from "../bin/lib/merge.mjs";
+import { addNotice, noticesIn } from "../bin/lib/notices.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
 const SLUG = "KKogaa/proj";
@@ -207,3 +209,69 @@ for (const [what, notify, next] of [
     assert.match(fs.readFileSync(path.join(STATE_DIR, "orchestrators", `${path.basename(f.dir)}.md`), "utf8"), next);
   });
 }
+
+const withNotify = (t) => {
+  const saved = CONFIG.finish.notify;
+  CONFIG.finish.notify = "on";
+  t.after(() => { CONFIG.finish.notify = saved; });
+};
+
+test("merge records merged (shared key with finish) and triggers delivery", (t) => {
+  withNotify(t);
+  const f = github(t);
+  assert.equal(watch(f, { worker: "proj:w", parent: PARENT }).status, "merged");
+  addNotice({ name: "w", project: "proj", repo: f.dir, parent: PARENT }, { kind: "merged", pr: { slug: SLUG, number: 5 }, key: `${SLUG}#5:merged` });
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.orchestrator, n.pr]), [["merged", "id-1", { slug: SLUG, number: 5 }]]);
+  assert.equal(f.ran(/^worker-cli notices --deliver --orchestrator id-1$/).length, 1);
+});
+
+test("merge records closed, unmerged when nobody is left or human hold stops it, and none for a live worker or started fixer", (t) => {
+  withNotify(t);
+  const closed = github(t, { pr: { state: "CLOSED" } });
+  watch(closed, { worker: "proj:w", parent: PARENT });
+  assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["closed"]);
+
+  const attended = github(t, { pr: { statusCheckRollup: RED } });
+  watch(attended, { worker: "proj:w", parent: PARENT, autonomy: "attended" });
+  assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["unmerged"]);
+
+  const maxed = github(t, { pr: { statusCheckRollup: RED } });
+  watch(maxed, { worker: "proj:w", parent: PARENT, autonomy: "codemaxxing", fixAttempts: 2 });
+  assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["unmerged"]);
+  assert.match(noticesIn("pending")[0].reason, /fixer attempt/);
+
+  const noStart = github(t, { pr: { statusCheckRollup: RED } });
+  const origSpawn = noStart.calls;
+  void origSpawn;
+  const f2 = fake(t, (name, args) => {
+    if (name === "git" && args.includes("--show-toplevel")) return noStart.dir;
+    if (name === "git" && args.includes("--git-common-dir")) return `${noStart.dir}/.git`;
+    if (name === "git" && args.includes("get-url")) return `https://github.com/${SLUG}.git`;
+    if (name === "worker-cli" && args[0] === "spawn") return { status: 3, stderr: "fleet-worker: no disk space\n" };
+    if (name === "worker-cli" && args[0] === "list") return "[]";
+    if (name === "gh" && args[0] === "auth") return TOKEN;
+    if (name === "gh" && args[1] === "view") return JSON.stringify(view({ statusCheckRollup: RED }));
+  });
+  armed(noStart.dir, { worker: "proj:w", parent: PARENT, autonomy: "codemaxxing" }, f2.now());
+  f2.exit(() => mergeWatch(KEY, "t1"));
+  assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["unmerged"]);
+  assert.match(noticesIn("pending")[0].reason, /could not start a fixer/);
+
+  const started = github(t, { pr: { statusCheckRollup: RED } });
+  watch(started, { worker: "proj:w", parent: PARENT, autonomy: "codemaxxing" });
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const live = github(t, { pr: { statusCheckRollup: RED }, workers: [{ target: "proj:w", alive: true }], notify: 0 });
+  watch(live, { worker: "proj:w", parent: PARENT });
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const prHold = github(t);
+  addHold({ slug: SLUG, repo: prHold.dir, pr: 5, reason: "merge order", until: 4 });
+  watch(prHold, { worker: "proj:w", parent: PARENT });
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const humanHold = github(t);
+  addHold({ slug: SLUG, repo: humanHold.dir, pr: 5, reason: "live job", until: "human" });
+  watch(humanHold, { worker: "proj:w", parent: PARENT });
+  assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["unmerged"]);
+});
