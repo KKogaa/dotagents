@@ -311,9 +311,8 @@ function finishAutomatic(opts) {
   const mode = automaticMode("mode");
   const how = { rotate: automaticMode("rotate"), dryRun: mode === "dry-run" || Boolean(opts["dry-run"]) };
   const results = mode === "off" ? [] : (opts.hook ? finishHooked : sweep)(how);
-  const shownResults = results.filter((result) => !isUnchangedParked(result));
-  if (opts.json) console.log(JSON.stringify(shownResults, null, 2));
-  else shownResults.forEach((result) => console.log(asLine(result)));
+  if (opts.json) console.log(JSON.stringify(results, null, 2));
+  else results.filter((result) => !isUnchangedParked(result)).forEach((result) => console.log(asLine(result)));
   if (results.some((result) => result.failed)) process.exit(1);
 }
 

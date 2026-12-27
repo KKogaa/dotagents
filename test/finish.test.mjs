@@ -865,14 +865,20 @@ test("an unchanged parked worker is not logged again on sweeps or hooks", (t) =>
   assert.equal(ledgerLines(w).length, 1);
 
   w.output.length = 0;
-  assert.equal(automatic(t, w, "on", { all: true, json: true }), 0, w.text());
-  assert.deepEqual(JSON.parse(w.text()), []);
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(w.text(), "");
   assert.equal(logged().length, 1);
   assert.equal(ledgerLines(w).length, 1);
 
   w.output.length = 0;
-  assert.equal(automatic(t, w, "on", { hook: true, json: true }), 0, w.text());
-  assert.deepEqual(JSON.parse(w.text()), []);
+  assert.equal(automatic(t, w, "on", { all: true, json: true }), 0, w.text());
+  assert.deepEqual(JSON.parse(w.text()).map((r) => [r.worker, r.state, r.step]), [["proj:w", "parked", "none"]]);
+  assert.equal(logged().length, 1);
+  assert.equal(ledgerLines(w).length, 1);
+
+  w.output.length = 0;
+  assert.equal(automatic(t, w, "on", { hook: true }), 0, w.text());
+  assert.equal(w.text(), "");
   assert.equal(logged().length, 1);
   assert.equal(ledgerLines(w).length, 1);
 
