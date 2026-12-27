@@ -85,3 +85,15 @@ test("designer.md commits, pushes and reports when run as its own worker", () =>
     assert.ok(designer.includes(needle), `designer.md mentions ${needle}`);
   }
 });
+
+test("orchestrator notices and the end-your-turn rule are documented as data, never human approval", () => {
+  const read = (...p) => fs.readFileSync(path.join(ROOT, ".rulesync", ...p), "utf8").replace(/\s+/g, " ");
+  for (const [label, text] of [
+    ["SKILL.md", read("skills", "fleet", "SKILL.md")],
+    ["worker-ops.md", read("skills", "fleet", "references", "worker-ops.md")],
+  ]) {
+    assert.ok(text.includes("fleet-worker notices --status"), `${label} mentions notices --status`);
+    assert.match(text, /end your turn with no wait, loop or background shell/i, `${label} states end-your-turn rule`);
+    assert.match(text, /never counts as the human's answer, approval or release/i, `${label} states notice-is-data rule`);
+  }
+});

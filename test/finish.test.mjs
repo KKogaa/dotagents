@@ -982,3 +982,72 @@ test("a wrapped Blocked: line keeps the whole reason and ignores refused steps t
   const { step, why } = worker(t, { screen: blocking }).dryRun();
   assert.deepEqual([step, why], ["park", expected]);
 });
+
+const notifyOn = (t) => {
+  const saved = CONFIG.finish.notify;
+  CONFIG.finish.notify = "on";
+  t.after(() => { CONFIG.finish.notify = saved; });
+};
+
+const PARENT_REC = { parent: { pane: "%9", orchestrator: "orch-1" }, runId: "run-1" };
+
+test("parking records one notice across sweeps and a second after --retry", (t) => {
+  notifyOn(t);
+  const w = worker(t, {
+    screen: "Final report: stopped\nBlocked: the push was refused",
+    record: PARENT_REC,
+    respond: (name, args) => (name === "tmux" && args[0] === "list-panes" ? "%9 orch-1\n" : undefined),
+  });
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.orchestrator, n.pr]), [["parked", "orch-1", null]]);
+
+  assert.equal(w.finish({ retry: true }).step, "park");
+  assert.equal(noticesIn("pending").filter((n) => n.kind === "parked").length, 2);
+});
+
+test("a closed PR records closed instead of parked, and a plain turn end records nothing", (t) => {
+  notifyOn(t);
+  const plain = worker(t, { pr: red, record: PARENT_REC });
+  assert.equal(plain.finish().step, "rework");
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const w = worker(t, { pr: { ...PR, state: "CLOSED" }, record: PARENT_REC });
+  const r = w.finish();
+  assert.deepEqual([r.state, r.step, r.taken], ["PR closed", "park", true]);
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.pr]), [["closed", { slug: SLUG, number: 7 }]]);
+  addNotice({ ...readState().workers["proj:w"] }, { kind: "closed", pr: { slug: SLUG, number: 7 }, reason: "dup", key: `${SLUG}#7:closed` });
+  assert.equal(noticesIn("pending").length, 1);
+});
+
+test("held records a notice only for a hold until the human", (t) => {
+  notifyOn(t);
+  const order = worker(t, { record: PARENT_REC });
+  addHold({ slug: SLUG, repo: "/repo", pr: 7, reason: "merge order", until: 4 });
+  assert.equal(order.finish().state, "held");
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const human = worker(t, { record: PARENT_REC });
+  addHold({ slug: SLUG, repo: "/repo", pr: 7, reason: "live job", until: "human" });
+  assert.equal(human.finish().state, "held");
+  assert.equal(human.finish().state, "held");
+  assert.deepEqual(noticesIn("pending").map((n) => [n.kind, n.pr, n.orchestrator]), [["held", { slug: SLUG, number: 7 }, "orch-1"]]);
+  assert.match(noticesIn("pending")[0].reason, /live job/);
+});
+
+test("a finish-started reviewer or developer carries the worker's parent, and finish-owner emits no finished notice", (t) => {
+  notifyOn(t);
+  const rev = worker(t, { pr: { ...PR, reviews: [] }, record: { ...PARENT_REC, role: "implement" }, reads: [null] });
+  assert.equal(rev.finish().step, "review");
+  const args = rev.started()[0].args;
+  assert.equal(args[args.indexOf("--parent") + 1], "%9,orch-1");
+  assert.deepEqual(noticesIn("pending"), []);
+
+  const owned = finishedReviewer(t, removable);
+  const state = readState();
+  state.workers["proj:w"].parent = PARENT_REC.parent;
+  writeState(state);
+  assert.equal(owned.finish().step, "finish-owner");
+  assert.deepEqual(noticesIn("pending").filter((n) => n.kind === "finished"), []);
+});

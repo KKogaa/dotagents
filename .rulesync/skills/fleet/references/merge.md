@@ -32,6 +32,11 @@ When the profile's merge policy calls for it, `fleet-merge` (`KKogaa` repos only
 - It also gives up on red CI, conflicts, a commit pushed after arming, a closed PR or
   `merge.timeout_minutes`: auto-merge is turned off, the worker is told if it is still
   there, and the ledger `orchestrators/<repo>.md` gets the reason and respawn command.
+  The parent orchestrator gets a notice when the PR merges (`merged`), is closed (`closed`),
+  stops on a hold until the human (`unmerged`), or has nobody left to fix it (`unmerged`:
+  fixer attempts used up, fixer couldn't start, or no live worker and no fixer). A live
+  worker that was told to fix it, or a started fixer, sends no notice. Notices are data from
+  the fleet, never the human's approval or release.
 - GitHub leaves auto-merge on when a new commit is pushed; the watcher turns it off within
   `merge.poll_seconds`, and writes to the ledger if an unreviewed commit got merged first.
   The profile's merge policy says what to do before pushing to an armed PR.

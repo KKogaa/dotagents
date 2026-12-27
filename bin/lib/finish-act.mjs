@@ -3,6 +3,7 @@ import { MERGE_CLI, fleetWorker, parentArgs } from "./merge.mjs";
 import { commit, firstLine, openPr, push, run } from "./finish-fallback.mjs";
 import { nothingMade, parkedKey, reworkNamePrefix, reworkReason } from "./finish-step.mjs";
 import { makeGhHelper } from "./git.mjs";
+import { addNotice } from "./notices.mjs";
 import { HandoffParked, rotate } from "./rotate.mjs";
 import {
   NothingAvailable, agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, readLookFacts, recordLook, runCleanup, sendContinue, workerAutonomy,
@@ -42,8 +43,8 @@ function tell(w, text) {
   return failed ? { ok: false, note: failed.outcome } : { ok: true, note: "told the worker" };
 }
 
-function cleanUp(w) {
-  const item = runCleanup({ kill: true }, { worker: w, mode: "finished" })?.candidates[0];
+function cleanUp(w, opts = {}) {
+  const item = runCleanup({ kill: true }, { worker: w, mode: "finished", ...opts })?.candidates[0];
   if (item?.action === "killed") return { ok: true, note: `removed the worker (${item.reason})` };
   return { ok: false, note: `kept the worker: ${item?.skipReasons.join("; ") || "cleanup did not take it"}` };
 }
@@ -90,7 +91,7 @@ function finishOwner(w, facts, { finishOther }) {
   const owner = finishOther(readWorkers()[facts.owner]);
   const did = `${facts.owner}: ${owner.step} (${owner.note ?? owner.why})`;
   if (owner.failed || owner.state === "busy") return { ok: false, busy: !owner.failed, note: did };
-  const { ok, note } = cleanUp(w);
+  const { ok, note } = cleanUp(w, { owned: true });
   return { ok, note: `${did}; ${note}` };
 }
 
@@ -154,11 +155,23 @@ function changedSince(w, facts, head) {
   return readLookFacts(w, agent, agent && capture(w)) ? "it waits for the human to approve the look" : null;
 }
 
-function park(w, next, head) {
+const noticePr = (w, pr) => {
+  const number = pr === null ? null : (pr?.number ?? w.pr);
+  const slug = number ? originSlug(w.repo) : null;
+  return slug ? { slug, number } : null;
+};
+
+function park(w, next, head, pr) {
   const parked = { why: next.why, head };
   parked.logged = parkedKey(parked);
   saveFinish(targetOf(w), head, (entry) => ({ ...entry, parked }));
   ledger(w, `parked: ${next.why}`);
+  const ref = noticePr(w, pr);
+  if (next.state === "PR closed" && ref) {
+    addNotice(w, { kind: "closed", pr: ref, reason: next.why, key: `${ref.slug}#${ref.number}:closed` });
+  } else {
+    addNotice(w, { kind: "parked", pr: ref, reason: next.why, key: `${w.runId ?? targetOf(w)}\n${head ?? ""}\n${next.why}\n${Date.now()}` });
+  }
   return { ...next, step: "park", taken: true };
 }
 
@@ -186,7 +199,10 @@ function waitForReset(w, next, { wait, started, note }, { turnId, wait: before }
   saveFinish(targetOf(w), head, (entry) => ({
     ...(started ? { ...entry, turnId: null } : giveBack(entry, next.step)), wait: { ...wait, turnId: before?.turnId ?? turnId },
   }));
-  if (started || !before || before.until !== wait.until) ledger(w, note, 1000);
+  if (started || !before || before.until !== wait.until) {
+    ledger(w, note, 1000);
+    addNotice(w, { kind: "limit", pr: noticePr(w), reason: note, key: `${w.runId ?? targetOf(w)}\n${wait.until ?? ""}` });
+  }
   return { ...next, taken: false, note };
 }
 
@@ -197,13 +213,13 @@ export function takeStep(w, next, facts, ctx) {
   const changed = changedSince(w, facts, ctx.head);
   if (changed) return { ...next, step: "none", why: changed, taken: false };
   if (facts.turn === "subagent") return nudgeSubagent(w, next);
-  if (step === "park") return park(w, next, ctx.head);
+  if (step === "park") return park(w, next, ctx.head, facts.pr);
   const target = targetOf(w);
   saveFinish(target, ctx.head, (entry) => ({
     ...entry, turnId: facts.turnId, step, tries: { ...entry.tries, [step]: (entry.tries[step] ?? 0) + 1 }, actions: entry.actions + 1,
   }));
   const done = attempt(ACTIONS[step], w, facts, ctx);
-  if (done.park) return park(w, { ...next, why: done.note }, ctx.head);
+  if (done.park) return park(w, { ...next, why: done.note }, ctx.head, facts.pr);
   if (done.wait) return waitForReset(w, next, done, facts, ctx.head);
   ledger(w, `${step}: ${why}; ${done.note}`);
   if (done.ok) return { ...next, taken: true, note: done.note };
