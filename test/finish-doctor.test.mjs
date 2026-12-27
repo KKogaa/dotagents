@@ -43,9 +43,17 @@ test("off and dry-run are not failures, and name the override that turns finishi
 
 test("rotate on without mode on is not reported as rotating", () => {
   for (const mode of ["off", "dry-run"]) {
-    const results = notOk(checks({}, { ...ON, mode }));
-    assert.deepEqual(results.map((r) => r.level), ["skip", "warn"]);
+    const results = notOk(checks({}, { ...ON, mode, notify: "dry-run" }));
+    assert.deepEqual(results.map((r) => r.level), ["skip", "warn", "skip"]);
     assert.match(results[1].message, /nothing is rotated: set finish\.mode to "on" in \/cfg\/local\.json/);
+  }
+});
+
+test("notify on without mode on is not reported as telling anyone", () => {
+  for (const mode of ["off", "dry-run"]) {
+    const results = notOk(checks({}, { ...ON, mode, rotate: "off" }));
+    assert.deepEqual(results.map((r) => r.level), ["skip", "skip", "warn"]);
+    assert.match(results[2].message, /finish\.notify is on but finish\.mode is not.*set finish\.mode to "on" in \/cfg\/local\.json/);
   }
 });
 

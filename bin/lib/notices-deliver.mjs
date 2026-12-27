@@ -9,8 +9,6 @@ import { STATE, FleetError, sleep, waitForLock } from "./state.mjs";
 import * as workmux from "./workmux.mjs";
 
 const LOG = path.join(path.dirname(STATE), "notices.jsonl");
-const DELIVERY_LOCK_WAIT_MS = 40_000;
-const MAX_ITEMS = 10;
 const IF_IDLE = "if-idle";
 const NOTHING_TYPED = new Set([2, 3, 4, 5, 7, 8, 11]);
 const READABLE_HARNESSES = ["claude-code", "agy"];
@@ -57,7 +55,7 @@ function findOrchestrator(orchestrator) {
 }
 
 function sendTo(orchestrator, pane) {
-  const keys = pendingOf(orchestrator).slice(0, MAX_ITEMS).map((n) => n.key);
+  const keys = pendingOf(orchestrator).slice(0, CONFIG.finish.notify_max_items).map((n) => n.key);
   const isShown = (n) => keys.includes(n.key);
   const shown = moveNotices(isShown, "pending", "sending").sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
   if (!shown.length) return null;
@@ -95,7 +93,8 @@ function deliverLocked(orchestrator) {
 }
 
 function deliverTo(orchestrator) {
-  const release = waitForLock(`${STATE}.notices-lock-${orchestrator.replace(/[^\w.-]/g, "_")}`, DELIVERY_LOCK_WAIT_MS);
+  const lock = `${STATE}.notices-lock-${orchestrator.replace(/[^\w.-]/g, "_")}`;
+  const release = waitForLock(lock, CONFIG.finish.notify_delivery_lock_seconds * 1000);
   if (!release) return attempt(orchestrator, pendingOf(orchestrator), "pending", "another delivery is running");
   try {
     return deliverLocked(orchestrator);

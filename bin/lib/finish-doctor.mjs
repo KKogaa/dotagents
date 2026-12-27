@@ -56,7 +56,10 @@ function workmuxChecks(wm, mode) {
   ];
 }
 
-function notifyChecks({ notify } = {}, wm, overlayPath) {
+function notifyChecks({ mode, notify } = {}, wm, overlayPath) {
+  if (notify === "on" && mode !== "on" && MODES.includes(mode)) {
+    return [result("warn", `finish.notify is on but finish.mode is not, so a stopped worker gets no step to report: set finish.mode to "on" in ${overlayPath}`)];
+  }
   const setting = settingCheck("notify", notify, overlayPath, "an orchestrator is told when a worker needs it or finishes");
   if (notify !== "on" || !wm) return [setting];
   return [

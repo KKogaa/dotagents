@@ -9,11 +9,7 @@ import { STATE, FleetError, appendLedger, targetOf, waitForLock } from "./state.
 export const MODES = ["off", "dry-run", "on"];
 
 const FILE = path.join(path.dirname(STATE), "notices.json");
-const LOCK_WAIT_MS = 10_000;
-const REASON_CHARS = 200;
 const HOUR_MS = 3_600_000;
-const KEEP_MS = 30 * 24 * HOUR_MS;
-const UNDELIVERED_MS = 24 * HOUR_MS;
 
 const NEXT = {
   parked: ({ worker }) => `workmux capture ${shq(dataLine(worker))} -n 60, fix the cause, then fleet-worker finish ${shq(dataLine(worker))} --retry`,
@@ -54,14 +50,15 @@ function readNotices() {
 }
 
 function writeNotices(all) {
-  const notices = Object.fromEntries(Object.entries(all).filter(([, n]) => n.status === "pending" || ageOf(n.statusAt) < KEEP_MS));
+  const keepMs = CONFIG.finish.notify_keep_days * 24 * HOUR_MS;
+  const notices = Object.fromEntries(Object.entries(all).filter(([, n]) => n.status === "pending" || ageOf(n.statusAt) < keepMs));
   const temporary = `${FILE}.${randomUUID()}`;
   fs.writeFileSync(temporary, `${JSON.stringify({ version: 1, notices }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   fs.renameSync(temporary, FILE);
 }
 
 function updateNotices(change) {
-  const release = waitForLock(`${FILE}.lock`, LOCK_WAIT_MS);
+  const release = waitForLock(`${FILE}.lock`, CONFIG.finish.notify_store_lock_seconds * 1000);
   if (!release) throw new FleetError("timed out waiting for the notices lock", 3);
   try {
     const notices = readNotices();
@@ -82,7 +79,7 @@ function storeNotice(w, { kind, pr = null, reason = "", log = null, key }) {
   const at = stamp();
   updateNotices((notices) => {
     notices[id] ??= {
-      orchestrator, pane, worker: targetOf(w), runId: w.runId ?? null, repo: w.repo, pr, kind, reason: dataLine(reason, REASON_CHARS), log,
+      orchestrator, pane, worker: targetOf(w), runId: w.runId ?? null, repo: w.repo, pr, kind, reason: dataLine(reason, CONFIG.finish.notify_reason_chars), log,
       at, status: mode === "on" ? "pending" : "dry-run", statusAt: at,
     };
   });
@@ -114,6 +111,7 @@ export const moveToLedger = (matches, from, to, why) => moveNotices(matches, fro
   appendLedger(n.repo, `notice for orchestrator ${n.orchestrator}, ${why}: ${headline(n)}${n.reason ? `: "${n.reason}"` : ""}`));
 
 export function expireNotices() {
-  const isOld = (n) => ageOf(n.at) > UNDELIVERED_MS;
-  if (noticesIn("pending").some(isOld)) moveToLedger(isOld, "pending", "ledger", "not delivered in 24 h");
+  const hours = CONFIG.finish.notify_expire_hours;
+  const isOld = (n) => ageOf(n.at) > hours * HOUR_MS;
+  if (noticesIn("pending").some(isOld)) moveToLedger(isOld, "pending", "ledger", `not delivered in ${hours} h`);
 }
