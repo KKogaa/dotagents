@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { addHold } from "../bin/lib/holds.mjs";
 import { CONFIG } from "../bin/lib/config.mjs";
 import { noticesIn } from "../bin/lib/notices.mjs";
-import { cleanup, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
+import { cleanup, runCleanup, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
 import { readState, writeState } from "../bin/lib/state.mjs";
 
 const HEAD = "a".repeat(40);
@@ -326,4 +326,14 @@ test("an owned reviewer sends no finished notice, while an on-demand reviewer do
   const onDemand = finishedWorker(t, { screen: "Final report: reviewed", fresh: true, pr: open, record: { role: "review", pr: 7, branch: "pr-7", parent: PARENT, runId: "r-rev2" } });
   assert.deepEqual(onDemand.run().killed, ["proj:w"], onDemand.text());
   assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["finished"]);
+
+  const afterPruned = finishedWorker(t, { screen: "Final report: reviewed", fresh: true, pr: open, record: { role: "review", pr: 7, branch: "pr-7", parent: PARENT, runId: "r-rev3" } });
+  writeState({ ...readState(), workers: { ...readState().workers, "proj:dev": { name: "dev", project: "proj", repo: readState().workers["proj:w"].repo, role: "implement", pr: 7, branch: "feat", pruned: { at: "2026-01-01T00:00:00Z" } } } });
+  assert.deepEqual(afterPruned.run().killed, ["proj:w"], afterPruned.text());
+  assert.deepEqual(noticesIn("pending").map((n) => n.kind), ["finished"]);
+
+  const atLimit = finishedWorker(t, { agents: false, record: { parent: PARENT, runId: "r-lim-rep" } });
+  const rep = readState().workers["proj:w"];
+  assert.deepEqual(runCleanup({ kill: true }, { worker: rep, mode: "never-started", atLimit: true }).killed, ["proj:w"], atLimit.text());
+  assert.deepEqual(noticesIn("pending"), []);
 });

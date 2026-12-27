@@ -1149,11 +1149,15 @@ function pruneAfterWait(w, res, firstTurn) {
   };
 }
 
-function tellCallerNotices(w) {
+const REPORTED_CODES = new Set([0, 2, 4, 6, 7]);
+
+function tellCallerNotices(w, code, outcome) {
   try {
     const parent = w.parent?.orchestrator;
     if (!parent) return;
     if (workmux.orchestratorId(process.env.TMUX_PANE) === parent) {
+      const sawOutcome = REPORTED_CODES.has(code) && !String(outcome).startsWith("not sent: the question you are answering");
+      if (!sawOutcome) return;
       const target = targetOf(w);
       if (noticesIn("pending").some((n) => n.orchestrator === parent && n.worker === target)) {
         moveNotices((n) => n.orchestrator === parent && n.worker === target, "pending", "seen");
@@ -1168,7 +1172,7 @@ function tellCallerNotices(w) {
 
 function report(w, { outcome, code, cleanup, lastOutput, gate, gateEvent }, start, opts, retries = 0) {
   if (gate !== undefined || gateEvent !== undefined) recordGate(w, gate, gateEvent);
-  tellCallerNotices(w);
+  tellCallerNotices(w, code, outcome);
   const agent = agentFor(w, workmux.status());
   const r = {
     worker: targetOf(w), harness: w.harness, status: agent?.status || "gone", outcome,
@@ -1957,11 +1961,11 @@ function refreshOutcomes({ gh, slugOf, onlyRepo, recordedRunIds, handoffs, now }
 
 function ownedByOther(w, pr, workers) {
   return Boolean(pr) && workers.some((other) =>
-    other.role !== "review" && targetOf(other) !== targetOf(w) && other.repo === w.repo && !handedOffTo(targetOf(other)) &&
+    other.role !== "review" && targetOf(other) !== targetOf(w) && other.repo === w.repo && !other.pruned && !handedOffTo(targetOf(other)) &&
     (other.pr === pr.number || (!pr.isCrossRepository && branchesOf(other).includes(pr.headRefName))));
 }
 
-function recordCleanupNotice(w, { reason, slug, pr, log = null, owned = false, workers = [] }) {
+function recordCleanupNotice(w, { reason, slug, pr, log = null, owned = false, atLimit = false, workers = [] }) {
   const ref = pr && slug ? { slug, number: pr.number } : null;
   if (reason === "self-finished") {
     if (w.role === "review" && (owned || ownedByOther(w, pr, workers))) return;
@@ -1970,7 +1974,7 @@ function recordCleanupNotice(w, { reason, slug, pr, log = null, owned = false, w
     addNotice(w, { kind: "ready", pr: ref, key: `${slug}#${pr.number}:${pr.headRefOid}` });
   } else if (reason === "pr-merged" && ref) {
     addNotice(w, { kind: "merged", pr: ref, key: `${slug}#${pr.number}:merged` });
-  } else if (reason === "dead-spawn" || reason === "worktree-gone") {
+  } else if ((reason === "dead-spawn" && !atLimit) || reason === "worktree-gone") {
     addNotice(w, { kind: "died", pr: ref, reason, key: w.runId ?? targetOf(w) });
   }
 }
@@ -2231,7 +2235,7 @@ export function runCleanup(opts, only = null) {
           if (recordOutcome(w, { pr, ghFailed: prGhFailed, reason, agent, handoffs, now, finalText, reportSaved: Boolean(log) })) {
             recordedRunIds.add(w.runId);
           }
-          recordCleanupNotice(w, { reason, slug, pr, log, owned: Boolean(only?.owned), workers });
+          recordCleanupNotice(w, { reason, slug, pr, log, owned: Boolean(only?.owned), atLimit: Boolean(only?.atLimit), workers });
           item.action = "killed";
           killed.push(target);
           if (log) {

@@ -76,6 +76,27 @@ test("wait and send mark pending notices seen for the parent orchestrator, and d
   caller = "orch-1";
   f.exit(() => sendCmd("w", "go on", { json: true, interval: "5s", timeout: "1m" }));
   assert.deepEqual([noticesIn("pending").length, noticesIn("seen").length], [0, 2]);
+
+  const busyWt = folder(t);
+  let statusNow = "working";
+  const f2 = fake(t, (name, args) => {
+    if (name === "tmux" && args[0] === "show-options") return "orch-1";
+    if (name === "workmux" && args[0] === "status") {
+      return JSON.stringify({ agents: [{ worktree: "w", project: "proj", status: statusNow, pane_id: "%1", workdir: busyWt, updated_ts: Math.ceil(f2.now() / 1000) + 1 }] });
+    }
+    if (name === "workmux" && args[0] === "capture") return prompt("Working...");
+    if (name === "gh" || name === "git") return { status: 1 };
+  });
+  const w2 = { name: "w", project: "proj", repo: busyWt, path: busyWt, branch: "feat", harness: "claude-code", role: "implement", parent: { pane: "%9", orchestrator: "orch-1" } };
+  writeState({ workers: { "proj:w": w2 } });
+  addNotice(w2, { kind: "parked", reason: "wait-timeout", key: "k4" });
+  assert.equal(f2.exit(() => waitFor("w", { json: true, interval: "5s", timeout: "10s" })), 5);
+  assert.equal(noticesIn("pending").length, 1);
+
+  statusNow = "done";
+  writeState({ workers: { "proj:w": { ...w2, gate: { at: 1, hash: "other" } } } });
+  assert.equal(f2.exit(() => sendCmd("w", "yes", { json: true, interval: "5s", timeout: "10s" })), 2);
+  assert.equal(noticesIn("pending").length, 1);
 });
 
 test("needs the human: the turn ended on a question", (t) => {

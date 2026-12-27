@@ -241,8 +241,6 @@ test("merge records closed, unmerged when nobody is left or human hold stops it,
   assert.match(noticesIn("pending")[0].reason, /fixer attempt/);
 
   const noStart = github(t, { pr: { statusCheckRollup: RED } });
-  const origSpawn = noStart.calls;
-  void origSpawn;
   const f2 = fake(t, (name, args) => {
     if (name === "git" && args.includes("--show-toplevel")) return noStart.dir;
     if (name === "git" && args.includes("--git-common-dir")) return `${noStart.dir}/.git`;
