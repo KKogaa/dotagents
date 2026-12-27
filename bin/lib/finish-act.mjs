@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { MERGE_CLI, fleetWorker, parentArgs } from "./merge.mjs";
 import { commit, firstLine, openPr, push, run } from "./finish-fallback.mjs";
-import { nothingMade, reworkNamePrefix, reworkReason } from "./finish-step.mjs";
+import { nothingMade, parkedKey, reworkNamePrefix, reworkReason } from "./finish-step.mjs";
 import { makeGhHelper } from "./git.mjs";
 import { HandoffParked, rotate } from "./rotate.mjs";
 import {
@@ -13,7 +13,7 @@ import {
 import * as workmux from "./workmux.mjs";
 
 const NOBODY = "Nobody will answer you, so don't end your turn with a question or an offer.";
-const REFUSED = "If a step was refused, don't retry it: write `Blocked: <why>` as the report's last line.";
+const REFUSED = "If a refused step stops you from finishing, don't retry it: write `Blocked: <why>` as the report's last line.";
 const REPORT = "end with a message that starts with `Final report:`";
 
 const askText = (facts) => (facts.planner || nothingMade(facts)
@@ -155,7 +155,9 @@ function changedSince(w, facts, head) {
 }
 
 function park(w, next, head) {
-  saveFinish(targetOf(w), head, (entry) => ({ ...entry, parked: { why: next.why, head } }));
+  const parked = { why: next.why, head };
+  parked.logged = parkedKey(parked);
+  saveFinish(targetOf(w), head, (entry) => ({ ...entry, parked }));
   ledger(w, `parked: ${next.why}`);
   return { ...next, step: "park", taken: true };
 }

@@ -56,6 +56,8 @@ function needsRework({ isDraft, mergeable, checks }) {
 
 export const reworkNamePrefix = (number) => `pr-${number}-rework`;
 
+export const parkedKey = (parked) => (parked ? `${parked.head ?? ""}\n${parked.why ?? ""}` : null);
+
 function workStep({ git, pr, turn, tries }, { maxTries }) {
   const gone = turn === "gone";
   const mayAsk = !gone && (tries.ask ?? 0) < maxTries;
