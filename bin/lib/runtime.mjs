@@ -209,23 +209,28 @@ const WORKER_RULES = path.join(ROOT, ".rulesync", "skills", "fleet", "references
 
 const addressOf = (a) => a.name ?? a.pane_id;
 
+const answersTo = (sel, a) => a.name === sel || a.pane_id === sel;
+
 const agentsIn = (w, agents) => (agents || []).filter((a) => a.worktree === w.name &&
   (!a.project || !w.project || a.project === w.project));
 
 export function agentFor(w, agents) {
   const inWorktree = agentsIn(w, agents);
-  const own = inWorktree.find((a) => addressOf(a) === targetOf(w));
+  const own = inWorktree.find((a) => answersTo(targetOf(w), a));
   return own ?? (w.address ? undefined : inWorktree[0]);
 }
 
 function agentsAt(sel, agents) {
-  const exact = agents.filter((a) => a.name === sel || a.pane_id === sel);
+  const exact = agents.filter((a) => answersTo(sel, a));
   return exact.length ? exact : agents.filter((a) => a.worktree === sel || `${a.project}:${a.worktree}` === sel);
 }
 
 const ambiguous = (sel, agents) => `worker "${sel}" is ambiguous; use one of: ${agents.map(addressOf).join(", ")}`;
 
-const workerOf = (agent, agents) => Object.values(readWorkers()).find((w) => !w.pruned && agentFor(w, agents) === agent);
+const runsWorker = (w, agent, agents) => agentFor(w, agents) === agent &&
+  (answersTo(targetOf(w), agent) || agentsIn(w, agents).length === 1);
+
+const workerOf = (agent, agents) => Object.values(readWorkers()).find((w) => !w.pruned && runsWorker(w, agent, agents));
 
 const unrecorded = (a) => ({
   name: a.worktree, address: addressOf(a), project: a.project, repo: a.project_path, path: a.workdir, branch: a.branch,
@@ -257,8 +262,8 @@ export function reserveChoice(target, skip, story, refuse) {
 export const capture = (w, lines = TERMINAL.capture_lines) => workmux.capture(targetOf(w), lines);
 
 /**
- * A worker by name or project:name: the one fleet-route started, else a live workmux agent
- * (harness from its agent kind; model unknown).
+ * A worker by name or project:name: the one fleet-route started, else a live workmux agent by
+ * its worktree, its own name or its pane ID (harness from its agent kind; model unknown).
  */
 export function resolveWorker(sel) {
   const [project, name] = String(sel).includes(":") ? String(sel).split(":", 2) : [null, String(sel)];
