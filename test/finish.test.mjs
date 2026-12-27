@@ -852,3 +852,84 @@ test("finish takes one of a worker, --hook and --all, and --retry only with a wo
   assert.equal(automatic(t, w, "on", { all: true, retry: true }), 1);
   assert.deepEqual(w.calls, []);
 });
+
+const ledgerLines = (w) => {
+  const file = path.join(STATE_DIR, "orchestrators", `${path.basename(readState().workers["proj:w"].repo)}.md`);
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : [];
+};
+
+test("an unchanged parked worker is not logged again on sweeps or hooks", (t) => {
+  const w = worker(t, { screen: "Final report: stopped\nBlocked: the push was refused" });
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.deepEqual(logged().map((r) => [r.state, r.step, r.taken]), [["blocked", "park", true]]);
+  assert.equal(ledgerLines(w).length, 1);
+
+  w.output.length = 0;
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(w.text(), "");
+  assert.equal(logged().length, 1);
+  assert.equal(ledgerLines(w).length, 1);
+
+  w.output.length = 0;
+  assert.equal(automatic(t, w, "on", { all: true, json: true }), 0, w.text());
+  assert.deepEqual(JSON.parse(w.text()).map((r) => [r.worker, r.state, r.step]), [["proj:w", "parked", "none"]]);
+  assert.equal(logged().length, 1);
+  assert.equal(ledgerLines(w).length, 1);
+
+  w.output.length = 0;
+  assert.equal(automatic(t, w, "on", { hook: true }), 0, w.text());
+  assert.equal(w.text(), "");
+  assert.equal(logged().length, 1);
+  assert.equal(ledgerLines(w).length, 1);
+
+  const typed = w.finish();
+  assert.deepEqual([typed.code, typed.state, typed.step], [0, "parked", "none"]);
+  assert.equal(typed.quiet, undefined);
+  assert.equal(logged().length, 1);
+});
+
+test("a parked worker logs once when pre-existing without logged key, and wakes on new commit, --retry, or changed cause", (t) => {
+  const w = worker(t, { pr: red });
+  withEntry(w, { tries: { rework: 2 }, parked: { why: "old cause", head: HEAD } });
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(logged().length, 1);
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(logged().length, 1);
+
+  withEntry(w, { ...w.entry(), parked: { ...w.entry().parked, why: "new cause" } });
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(logged().length, 2);
+  assert.match(logged().at(-1).why, /new cause/);
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(logged().length, 2);
+
+  withEntry(w, { head: OTHER, tries: { rework: 2 }, actions: 2, parked: { why: "new cause", head: OTHER, logged: `${OTHER}\nnew cause` } });
+  assert.equal(automatic(t, w, "on", { all: true }), 0, w.text());
+  assert.equal(logged().length, 3);
+  assert.equal(logged().at(-1).step, "rework");
+
+  withEntry(w, { tries: { rework: 2 }, parked: { why: "tried", head: HEAD, logged: `${HEAD}\ntried` } });
+  assert.equal(w.finish({ retry: true }).step, "rework");
+  assert.equal(logged().length, 4);
+});
+
+test("a wrapped Blocked: line keeps the whole reason and ignores refused steps that did not stop the work", (t) => {
+  const nonBlocking = [
+    "Final report: done",
+    "Blocked: board claim 99 was refused because #99 is labelled blocked; I didn't retry it, and it didn't stop the",
+    "work.",
+  ].join("\n");
+  assert.equal(blockedReason(nonBlocking), null);
+  assert.equal(worker(t, { screen: nonBlocking }).dryRun().step, "merge");
+
+  const blocking = [
+    "Final report: stopped",
+    "Blocked: publishing the review was refused by a deny rule; I didn't retry it, so PR #42 has no",
+    "review published.",
+    "Checks: green",
+  ].join("\n");
+  const expected = "publishing the review was refused by a deny rule; I didn't retry it, so PR #42 has no review published.";
+  assert.equal(blockedReason(blocking), expected);
+  const { step, why } = worker(t, { screen: blocking }).dryRun();
+  assert.deepEqual([step, why], ["park", expected]);
+});

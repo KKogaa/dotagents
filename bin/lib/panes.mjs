@@ -153,13 +153,27 @@ function reportLines(text) {
 
 const BLOCKED = /^(?:[-*•]\s+)?(?:\*\*)?Blocked:(?:\*\*)?\s*(\S.*)$/;
 const NOT_BLOCKED = /^(?:none|nothing|no|n\/a)\W*$/i;
+const NON_BLOCKING = /\bdid(?:n['’]t|\s+not)\s+(?:stop|block)\s+(?:the\s+(?:work|task|pr|fix|implementation|story)|me\s+from\s+finishing|us\s+from\s+finishing)\b/i;
 const USER_PROMPT = /^[>❯]\s/;
+const BLOCK_BOUNDARY = /^(?:[-*•]\s+|#+\s|[>❯●⏺▸]\s|<!--|<sub\b|NEEDS DIRECTION:|Final report:|[*_`]*[A-Z][A-Za-z0-9 /-]{0,30}[*_`]*:\s)/;
+
+function readBlockedLine(lines, start) {
+  const first = lines[start].match(BLOCKED)?.[1];
+  if (!first) return null;
+  const parts = [first];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || BLOCK_BOUNDARY.test(line) || NEXT_TURN.test(line)) break;
+    parts.push(line);
+  }
+  return parts.join(" ");
+}
 
 export function blockedReason(text) {
   const lines = reportLines(text) ?? [];
   const thisTurn = lines.slice(lines.findLastIndex((l) => USER_PROMPT.test(l)) + 1);
-  const reasons = thisTurn.map((l) => l.match(BLOCKED)?.[1]).filter(Boolean);
-  return reasons.find((why) => !NOT_BLOCKED.test(why)) ?? null;
+  const reasons = thisTurn.map((_, i) => readBlockedLine(thisTurn, i)).filter(Boolean);
+  return reasons.find((why) => !NOT_BLOCKED.test(why) && !NON_BLOCKING.test(why)) ?? null;
 }
 
 const QUESTION_FORM = /copilot needs information/i;

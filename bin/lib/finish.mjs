@@ -4,7 +4,7 @@ import path from "node:path";
 import { die } from "./cli.mjs";
 import { CONFIG } from "./config.mjs";
 import { takeStep } from "./finish-act.mjs";
-import { isRotation, nextStep, outOfScope, reworkNamePrefix, turnIsOver, withLimits } from "./finish-step.mjs";
+import { isRotation, nextStep, outOfScope, parkedKey, reworkNamePrefix, turnIsOver, withLimits } from "./finish-step.mjs";
 import {
   DEFAULT_BASE_BRANCHES, checkResults, gitTry, inspectWorktree, isInPr, isPersonalSlug, makeGhHelper, resolvePrForWorker, uncommittedPaths,
 } from "./git.mjs";
@@ -234,12 +234,28 @@ function runFinish(w, { dryRun, retry, trigger, rotate, unlock }) {
 
 const BUSY = { state: "busy", step: "none", why: "another fleet-worker command is on it", taken: false };
 
+const isUnchangedParked = (result) =>
+  result.state === "parked" && Boolean(result.facts?.parked?.logged) && result.facts.parked.logged === parkedKey(result.facts.parked);
+
+function skipParkedLog(target, result, dryRun) {
+  if (result.state !== "parked") return false;
+  const key = parkedKey(result.facts?.parked);
+  if (!key) return false;
+  if (result.facts.parked.logged === key) return true;
+  if (!dryRun) {
+    saveFinish(target, result.facts.parked.head, (entry) => (
+      entry.parked && parkedKey(entry.parked) === key ? { ...entry, parked: { ...entry.parked, logged: key } } : entry
+    ));
+  }
+  return false;
+}
+
 export function finishWorker(w, { dryRun = false, retry = false, trigger = "typed", turn, rotate = "on" } = {}) {
   const worker = targetOf(w);
   const unlock = dryRun ? null : workerLock(worker);
   try {
     const result = { worker, trigger, turn, dryRun, ...(dryRun || unlock ? runFinish(w, { dryRun, retry, trigger, rotate, unlock }) : BUSY) };
-    appendFinishLog(result);
+    if (!skipParkedLog(worker, result, dryRun)) appendFinishLog(result);
     return result;
   } finally {
     unlock?.();
@@ -296,7 +312,7 @@ function finishAutomatic(opts) {
   const how = { rotate: automaticMode("rotate"), dryRun: mode === "dry-run" || Boolean(opts["dry-run"]) };
   const results = mode === "off" ? [] : (opts.hook ? finishHooked : sweep)(how);
   if (opts.json) console.log(JSON.stringify(results, null, 2));
-  else results.forEach((result) => console.log(asLine(result)));
+  else results.filter((result) => !isUnchangedParked(result)).forEach((result) => console.log(asLine(result)));
   if (results.some((result) => result.failed)) process.exit(1);
 }
 
