@@ -7,7 +7,7 @@ import { tryAppendFact } from "./facts.mjs";
 import { gitTry } from "./git.mjs";
 import { classifyWorker, markActive, poolOf, printBalanced, quotaFor, recordFinding, soonestReset } from "./router.mjs";
 import {
-  AUTONOMY_LINE, FIRST_TURN_TIMEOUT, NothingAvailable, agentFor, asSnapshot, capture, chooseOrThrow, exportChanges, finalLog, hasQuotaMark, isCodemaxxing, oneLine, pacing, pollTurn, pushBranch, refuseLookHandoff, reserveChoice, resolveWorker, runCleanup, sendContinue, spawnWorker, stampNow, stillWorking, targetByDifficulty, trustRefusal, workerWindowOpen,
+  AUTONOMY_LINE, FIRST_TURN_TIMEOUT, NothingAvailable, agentFor, asSnapshot, capture, chooseOrThrow, exportChanges, finalLog, hasQuotaMark, isCodemaxxing, oneLine, pacing, pollTurn, pushBranch, refuseLookHandoff, reserveChoice, resolveWorktreeOwner, runCleanup, sendContinue, spawnWorker, stampNow, stillWorking, targetByDifficulty, trustRefusal, workerWindowOpen,
 } from "./runtime.mjs";
 import {
   STATE, FleetError, appendLedger, handedOffTo, isAhead, readState, readWorkers, releaseSpawnReservation, saveFinish, saveHandoff, sleep, targetOf, workerLock,
@@ -387,7 +387,7 @@ export function handoff(sel, opts) {
     if (opts.why !== undefined && !HANDOFF_REASONS.includes(opts.why)) {
       throw new FleetError(`invalid --why ${opts.why}; allowed: ${HANDOFF_REASONS.join(", ")}`);
     }
-    w = resolveWorker(sel);
+    w = resolveWorktreeOwner(sel);
     const target = targetOf(w);
     if (!w.repo || !w.branch) throw new FleetError(`worker ${sel} has no repo or branch to continue from`);
     const to = opts.spawn ? null : handedOffTo(target);

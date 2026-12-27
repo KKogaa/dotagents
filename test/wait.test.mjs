@@ -2,7 +2,7 @@
 import { fake, folder } from "./fakes.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerCmd, notifyCmd, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
+import { agentFor, answerCmd, notifyCmd, resolveWorker, resolveWorktreeOwner, sendCmd, waitFor } from "../bin/lib/runtime.mjs";
 import { writeState } from "../bin/lib/state.mjs";
 
 const RULE = "─".repeat(80);
@@ -190,4 +190,84 @@ test("agy quota menu: notify sends no keys", (t) => {
   assert.equal(process.exitCode, 4, f.text());
   assert.deepEqual(f.ran(/^(workmux send|tmux send-keys)/), []);
   process.exitCode = undefined;
+});
+
+const agentIn = (worktree, a) => ({ worktree, project: "proj", status: "done", agent_kind: "claude", ...a });
+
+function shared(t, agents) {
+  const worktree = folder(t);
+  const f = fake(t, (name, args) => (name === "workmux" && args[0] === "status" ? JSON.stringify({ agents }) : ""));
+  writeState({ workers: { "proj:w": { name: "w", project: "proj", repo: worktree, path: worktree, branch: "feat",
+    harness: "claude-code", role: "implement" } } });
+  return f;
+}
+
+test("agentFor finds a worker's own agent when another one shares its worktree", () => {
+  const w = { name: "w", project: "proj" };
+  const own = agentIn("w", { name: "proj:w", pane_id: "%2" });
+  const other = agentIn("w", { name: "proj:lead", pane_id: "%1" });
+  assert.equal(agentFor(w, [other, own]), own);
+  assert.equal(agentFor(w, [agentIn("w", { pane_id: "%1" }), agentIn("w", { pane_id: "%2" })])?.pane_id, "%1");
+});
+
+test("agentFor still finds an agent known by its pane ID once it has a name", () => {
+  const named = agentIn("main", { name: "proj:lead", pane_id: "%5" });
+  assert.equal(agentFor({ name: "main", project: "proj", address: "%5" }, [named]), named);
+});
+
+test("agentFor gives nothing for an agent that ended, not its neighbour", () => {
+  const w = { name: "main", project: "proj", address: "proj:lead-a" };
+  assert.equal(agentFor(w, [agentIn("main", { name: "proj:lead-b", pane_id: "%2" })]), undefined);
+});
+
+const LEADS = [agentIn("main", { name: "proj:lead-a", pane_id: "%1" }), agentIn("main", { name: "proj:lead-b", pane_id: "%2" })];
+
+test("notify reaches one of two agents in a worktree by name or pane ID", (t) => {
+  const f = shared(t, LEADS);
+  notifyCmd("proj:lead-b", "PR failed");
+  notifyCmd("%1", "PR failed");
+  assert.deepEqual(f.ran(/^workmux send/).map((c) => c.args[1]), ["proj:lead-b", "proj:lead-a"]);
+  assert.equal(process.exitCode, 0);
+  process.exitCode = undefined;
+});
+
+test("notify sends nothing for a worktree with two agents and names them", (t) => {
+  const f = shared(t, LEADS);
+  notifyCmd("proj:main", "PR failed");
+  const code = process.exitCode;
+  process.exitCode = undefined;
+  assert.equal(code, 1);
+  assert.deepEqual(f.ran(/^workmux send/), []);
+  assert.match(f.text(), /ambiguous; use one of: proj:lead-a, proj:lead-b/);
+});
+
+test("a worktree with two agents is ambiguous and the error names them", (t) => {
+  const f = shared(t, [agentIn("main", { pane_id: "%1" }), LEADS[1]]);
+  assert.equal(f.exit(() => resolveWorker("proj:main")), 1);
+  assert.match(f.text(), /ambiguous; use one of: %1, proj:lead-b/);
+});
+
+test("a recorded worker's pane ID gives the worker", (t) => {
+  shared(t, [...LEADS, agentIn("w", { name: "proj:w", pane_id: "%3" })]);
+  assert.equal(resolveWorker("%3").role, "implement");
+});
+
+test("notify by pane ID reaches that agent, not the recorded worker of its worktree", (t) => {
+  const f = shared(t, [agentIn("w", { pane_id: "%1" }), agentIn("w", { pane_id: "%2" })]);
+  notifyCmd("%1", "PR failed");
+  notifyCmd("%2", "PR failed");
+  process.exitCode = undefined;
+  assert.deepEqual(f.ran(/^workmux send/).map((c) => c.args[1]), ["%1", "%2"]);
+});
+
+test("a command on the whole worktree refuses an agent that shares it", (t) => {
+  const f = shared(t, LEADS);
+  assert.equal(f.exit(() => resolveWorktreeOwner("proj:lead-a")), 1);
+  assert.match(f.text(), /shares its worktree with other agents \(proj:lead-a, proj:lead-b\)/);
+});
+
+test("a command on the whole worktree refuses an agent left there after the recorded worker ended", (t) => {
+  const f = shared(t, [agentIn("w", { name: "proj:w/2", pane_id: "%2" }), agentIn("w", { name: "proj:w/3", pane_id: "%3" })]);
+  assert.equal(f.exit(() => resolveWorktreeOwner("proj:w/2")), 1);
+  assert.match(f.text(), /shares its worktree with other agents/);
 });

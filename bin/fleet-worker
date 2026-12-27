@@ -170,4 +170,6 @@
 //       without a name every hold is also printed on stderr.
 //
 // <worker> is the workmux worktree name, or <project>:<name> when names repeat across repos.
+// An agent's own name or pane ID, as `workmux status` shows it, works too: use it when agents
+// share a worktree.
 import "./lib/worker-cli.mjs";

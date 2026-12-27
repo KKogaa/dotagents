@@ -502,6 +502,8 @@ function addWorkerKeys(counts, w) {
   for (const k of markKeys(w.harness, w.model)) counts[k] = (counts[k] || 0) + 1;
 }
 
+const snapshotFor = (target, agents) => agents.find((s) => s.address === target) ?? agents.find((s) => s.target === target);
+
 export function liveWorkerCounts(state, source) {
   const workers = Object.values(state.workers || {});
   const agents = source.snapshots();
@@ -509,7 +511,7 @@ export function liveWorkerCounts(state, source) {
   if (agents) {
     for (const w of workers) {
       if (!w.harness || !CONFIG.harnesses[w.harness]) continue;
-      const a = agents.find((s) => s.target === targetOf(w));
+      const a = snapshotFor(targetOf(w), agents);
       if (!a || (a.status !== "working" && a.status !== "waiting")) continue;
       addWorkerKeys(counts, w);
     }
@@ -1178,7 +1180,8 @@ export function sync({ dryRun = false, quiet = false, json = false }, source) {
     if (!a.harness) continue;
     const isWorkingAgy = a.status === "working" && a.harness === "agy";
     if (a.status === "working" && !isWorkingAgy) continue;
-    const w = known[a.target] || { name: a.name, project: a.project, harness: a.harness, model: null };
+    const w = (snapshotFor(a.target, agents) === a && known[a.target]) ||
+      { name: a.name, address: a.address, project: a.project, harness: a.harness, model: null };
     const text = a.text;
     if (isWorkingAgy && !agyQuotaMenu(text)) continue;
     result.scanned++;
