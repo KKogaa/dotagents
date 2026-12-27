@@ -8,6 +8,7 @@ import path from "node:path";
 import { CONFIG } from "../bin/lib/config.mjs";
 import { finishCmd } from "../bin/lib/finish.mjs";
 import { addHold, listHolds } from "../bin/lib/holds.mjs";
+import { addNotice, noticesIn } from "../bin/lib/notices.mjs";
 import { blockedReason } from "../bin/lib/panes.mjs";
 import { readState, workerLock, writeState } from "../bin/lib/state.mjs";
 
@@ -683,16 +684,64 @@ test("a question finish can't answer parks the worker", (t) => {
 const logged = () => (fs.existsSync(FINISH_LOG) ? fs.readFileSync(FINISH_LOG, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
 
 function automatic(t, w, mode, opts, env = {}) {
-  const saved = CONFIG.finish.mode;
   CONFIG.finish.mode = mode;
   Object.assign(process.env, { WORKMUX_WORKTREE: readState().workers["proj:w"].path, WORKMUX_TURN: "tmux:default:%1:1", ...env });
   t.after(() => {
-    CONFIG.finish.mode = saved;
+    CONFIG.finish.mode = "dry-run";
     delete process.env.WORKMUX_WORKTREE;
     delete process.env.WORKMUX_TURN;
+    delete process.env.WORKMUX_ORCHESTRATOR;
   });
   return w.exit(() => finishCmd(undefined, opts));
 }
+
+function withNotice(t, respond = () => {}) {
+  CONFIG.finish.notify = "on";
+  t.after(() => { CONFIG.finish.notify = "dry-run"; });
+  const w = worker(t, { pr: red, respond: (name, args) => {
+    if (name === "tmux" && args[0] === "list-panes") return "%9 orch-1\n";
+    if (name === "workmux" && args.join(" ") === "send --help") return "--if-idle";
+    return respond(name, args);
+  }, live: [{ worktree: "main", project: "proj", pane_id: "%9", ...DONE }] });
+  addNotice({ ...readState().workers["proj:w"], parent: { pane: "%9", orchestrator: "orch-1" } }, { kind: "limit", key: "a" });
+  return { ...w, notices: () => w.ran(/^workmux send %9 --if-idle/).length };
+}
+
+test("finish.notify is dry-run unless the config says otherwise", () => assert.equal(CONFIG.finish.notify, "dry-run"));
+
+for (const flag of ["hook", "all"]) {
+  test(`--${flag} delivers notices after its steps, and --dry-run doesn't`, (t) => {
+    const w = withNotice(t);
+    automatic(t, w, "on", { [flag]: true, "dry-run": true });
+    assert.deepEqual([w.notices(), noticesIn("pending").length], [0, 1]);
+    assert.equal(automatic(t, w, "on", { [flag]: true }), 0, w.text());
+    assert.equal(w.notices(), 1);
+    assert.match(w.sends().at(-1).line, /^workmux send %9/);
+    assert.equal(logged().at(-1).taken, true);
+  });
+}
+
+test("a failed step still delivers notices before exit 1", (t) => {
+  const w = withNotice(t, (name, args) => {
+    if (name === "workmux" && args[0] === "capture") throw new Error("no such pane");
+  });
+  assert.equal(automatic(t, w, "on", { all: true }), 1, w.text());
+  assert.equal(w.notices(), 1);
+});
+
+test("a notice that can't be delivered never fails finish", (t) => {
+  const w = withNotice(t);
+  CONFIG.finish.notify = "On";
+  assert.equal(automatic(t, w, "on", { hook: true }), 0, w.text());
+  assert.match(w.text(), /warning: notices not delivered: finish\.notify "On"/);
+});
+
+test("--hook for an orchestrator only delivers, even in a worker's folder", (t) => {
+  const w = withNotice(t);
+  assert.equal(automatic(t, w, "on", { hook: true }, { WORKMUX_ORCHESTRATOR: "orch-1" }), 0, w.text());
+  assert.deepEqual([w.notices(), w.sends().filter((c) => c.args[1] !== "%9" && c.args[1] !== "--help").length], [1, 0]);
+  assert.deepEqual([logged(), w.entry(), w.ran(/^gh /)], [[], undefined, []]);
+});
 
 test("finish.mode is dry-run unless the config says otherwise", () => assert.equal(CONFIG.finish.mode, "dry-run"));
 

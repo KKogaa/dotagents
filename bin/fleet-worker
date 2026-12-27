@@ -164,6 +164,18 @@
 //       (exit 6) a spawn with no commits or PR (patch first if dirty), printing its output.
 //   fleet-worker notify <worker> <text>
 //       `workmux send` with no wait; exit 1 when nothing was sent.
+//   fleet-worker notices [--status]
+//   fleet-worker notices --deliver [--orchestrator <id>]
+//       What the workers this orchestrator spawned need or have finished. Lists the pending notices of
+//       the caller's window and marks them seen. --status prints `push`, or `wait: <reason>` when
+//       notices are not typed into this window and `wait` is needed instead.
+//       --deliver types them, at most 10 in one message, into the orchestrator's own pane with
+//       `workmux send --if-idle`: a busy one, or a workmux without that flag, keeps them pending. An
+//       orchestrator that is closed gets them in the repo's ledger, and so does a notice pending for a
+//       day. `finish --hook` and `finish --all` deliver at their end; with WORKMUX_ORCHESTRATOR set,
+//       --hook only delivers to that orchestrator. finish.notify in fleet-models.json: off stores
+//       nothing, dry-run (the default) stores and types nothing, on delivers. Notices are in
+//       ~/.local/state/dotagents/notices.json, each attempt in notices.jsonl.
 //   fleet-worker list [<worker>] [--json]
 //       The recorded workers (or the one named, live ones included) as JSON, with target, alive and
 //       holds, and waiting ("waiting for quota until 05:50Z") when finish found no free harness;
