@@ -10,7 +10,7 @@ description: >-
   developer and tech-lead agents before UI work, or directly for "design this",
   "how should this screen look" or "give the app a design system".
 claudecode:
-  tools: Read, Write, Edit, Grep, Glob, Bash, WebSearch, WebFetch, AskUserQuestion
+  tools: Agent, Read, Write, Edit, Grep, Glob, Bash, WebSearch, WebFetch, AskUserQuestion
   model: inherit
 opencode:
   mode: all

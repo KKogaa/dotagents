@@ -27,6 +27,7 @@ don't substitute another workflow for it.
 |---|---|---|
 | A rough idea, "explore this", a new epic, "create the backlog" | `product-owner` | Runs `product-explorer` subagents for discovery, then writes epics and stories on a GitHub Project after the human approves. |
 | Visual design: a design system, how a screen should look | `designer` | Mocks directions for the human to pick, documents or applies `docs/design-system.md`; never writes product code. `developer` and `tech-lead` call it before UI work. |
+| Generate image assets for a product | `asset-maker` | Reads `docs/design-system.md`, writes the prompt, generates via `bin/fleet-asset`, inspects every image, never writes product code. `developer` and `designer` may call it. |
 | A new project: stack, ADRs, repo setup, walking skeleton, CI, AGENTS.md; or one technical decision that needs an ADR | `tech-lead` | Run after `product-owner` for a new product. |
 | Plan before any code (see "Plan first") | `planner` | Read-only on code; writes a plan file the human approves. |
 | Implement a story, bug, refactor, or task through to a PR; "work on #N", "next story", "keep going"; follow up on a PR's CI and review comments | `developer` | Uses pstack playbooks (`feature`, `bug-fix`, `refactoring`, `investigation`) and principles inside the dotagents SDLC shell: runs `e2e` when `.claude/fleet.md` has an E2E section, verifies acceptance criteria and checks, asks before pushing, opens the PR, and runs the single reviewer gate. |
@@ -225,7 +226,7 @@ Claude Code `sonnet`, OpenCode `zai-coding-plan/glm-5.3-flash`):
 | `implement` | developer | agy `gemini-helium-medium` | Claude Code `sonnet` (medium), Claude Code `opus` (medium), agy `claude-opus-5-5-medium`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `hard` | developer, high-risk or hard stories | Claude Code `opus` (high) | agy `claude-opus-5-5-high`, agy `gemini-helium-high`, Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.4` |
 | `light` | developer, picked per task | agy `gemini-4-neon-low` | Claude Code `sonnet` (medium), Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
-| `scout` | product-explorer, review-verifier, comment-sicko, e2e | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
+| `scout` | product-explorer, review-verifier, comment-sicko, e2e, asset-maker | agy `gemini-4-neon-low` | Claude Code `sonnet` (low), agy `claude-opus-5-5-low`, Copilot `auto`, OpenCode `zai-coding-plan/glm-5.3-flash` |
 
 `light` is opt-in: spawn `developer` with `fleet-worker spawn light ...` (not
 `spawn developer`) only for mechanical, low-risk tasks such as `no-comments` cleanup,

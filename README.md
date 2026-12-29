@@ -10,7 +10,7 @@ All sources live in `.rulesync/`:
 
 | Folder | Contents |
 |---|---|
-| `subagents/` | `product-owner` and `product-explorer` (idea → discovery → GitHub backlog), `designer` (design directions the human picks, under codemaxxing too, `docs/design-system.md`, screen specs; no product code), `tech-lead` (decisions, repo, walking skeleton, CI), `planner` (story/bug → plan file the human approves, which `developer` builds from without planning again), `developer` with its `e2e` subagent (story/bug/refactor → PR using pstack playbooks and principles inside the dotagents SDLC shell: push gate, deployed e2e, CI and review follow-up), `comment-sicko` (deletes comments from a diff for `no-comments`), `reviewer` (single verifier gate to Done: the fleet's own review workflow in every project, verified by `review-verifier`) |
+| `subagents/` | `product-owner` and `product-explorer` (idea → discovery → GitHub backlog), `designer` (design directions the human picks, under codemaxxing too, `docs/design-system.md`, screen specs; no product code), `asset-maker` (generates and inspects image assets via `bin/fleet-asset`; no product code), `tech-lead` (decisions, repo, walking skeleton, CI), `planner` (story/bug → plan file the human approves, which `developer` builds from without planning again), `developer` with its `e2e` subagent (story/bug/refactor → PR using pstack playbooks and principles inside the dotagents SDLC shell: push gate, deployed e2e, CI and review follow-up), `comment-sicko` (deletes comments from a diff for `no-comments`), `reviewer` (single verifier gate to Done: the fleet's own review workflow in every project, verified by `review-verifier`) |
 | `skills/` | `fleet` (routes work to the agents above and picks the harness and model, in this session or in workmux workers), `how` (read-only codebase walkthrough), `grilling` (frontier-round design-tree interview), language best-practices (`java-best-practices`, `quarkus-best-practices`, `python-best-practices`, `go-best-practices`), `dotagents` (drives the installer), `fleet-improve` (proposes fleet model changes as a PR from run data), `pr-to-develop`, `no-comments` (adapted from pstack for Java/checkstyle), plus curated external skills: cherry-picked `pstack` skills (`sharpen`, `reframe`, `why`, `architect`, `blast-radius`, `tdd`, `correct`, `unslop`, `typescript-best-practices`), `mattpocock/skills` design/architecture skills (`domain-modeling`, `grill-with-docs`, `codebase-design`, `improve-codebase-architecture`), and `design`/`design-system`. `fleet/profiles/` holds one profile per GitHub owner (account, base branch, branch name, PR format) |
 | `rules/` | global instructions (kept local, see below) |
 
@@ -368,6 +368,33 @@ model across all harnesses (agy, Claude Code, OpenCode); helper subagents
 in agy (resolves to `gemini-3.5-flash-lite`, measured 2026-12-07; `flash` resolves to
 `gemini-4-hydrogen-tiered-high`), `sonnet` in Claude Code, and
 `zai-coding-plan/glm-5.3-flash` in OpenCode.
+
+## Image assets and adding a provider
+
+`asset-maker` generates images through `bin/fleet-asset` so providers are swappable
+without editing the agent. The default provider comes from `assets.provider` in
+`fleet-models.json` (`agy`), overridable in `$XDG_CONFIG_HOME/dotagents/fleet-models.local.json`:
+
+```bash
+bin/fleet-asset providers [--json]
+bin/fleet-asset generate --prompt "..." --output path/to/image.jpg [--aspect-ratio 16:9] [--ref ref.png] [--provider agy] [--json]
+```
+
+Unsupported options or unknown providers fail loudly and never fall back to another
+provider.
+
+To add a provider (for example, a hosted API):
+
+1. Create `bin/lib/asset-providers/<name>.mjs` exporting `name`, `capabilities`
+   (`aspectRatios`, `referenceImages`, `outputSize`, `transparency`), and
+   `generate({ prompt, aspectRatio, references, size, transparent, outputPath, config, deps })`
+   returning `{ provider, path, width, height, format, prompt, aspectRatio, references }`
+   (include `model` only when the provider actually reports it).
+2. Register it in `BUILTIN_PROVIDERS` inside `bin/lib/assets.mjs`.
+3. Select it with `"assets": { "provider": "<name>", "providers": { "<name>": { ... } } }`
+   in `fleet-models.json` or your local overlay, or pass `--provider <name>`.
+
+No change to `.rulesync/subagents/asset-maker.md` is needed.
 
 ## Adding external skills and agents
 
