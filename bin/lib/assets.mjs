@@ -37,7 +37,6 @@ function assertSupported(adapter, { aspectRatio, references, size, transparent }
   }
 }
 
-// refuses before generating: nothing is converted, and an existing file is only replaced on request
 function assertDestination(adapter, outputPath, overwrite) {
   const formats = adapter.capabilities.outputFormats;
   const extensions = formats.flatMap(formatExtensions);

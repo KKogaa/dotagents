@@ -66,7 +66,6 @@ function parseConversationId(stdout) {
   return null;
 }
 
-// agy can exit 0 with no image and say why only in its final text
 function parseReply(stdout) {
   let response = "";
   let streamed = "";
@@ -82,8 +81,7 @@ function parseReply(stdout) {
   return (response.trim() || streamed).replace(/\s+/g, " ").trim();
 }
 
-// keeps the part that names the error when the reply is long
-function excerpt(reason) {
+function excerptAroundError(reason) {
   const at = Math.max(reason.search(QUOTA_ERROR), reason.search(CAPACITY_ERROR));
   const start = Math.max(0, Math.min(at - 100, reason.length - MAX_REASON_CHARS));
   return reason.slice(start, start + MAX_REASON_CHARS);
@@ -110,7 +108,6 @@ function findGeneratedImages(conversationDir) {
   return found.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
 }
 
-// one agy run: { sourcePath, conversationId }, or { failure, reason } when it gave no image
 function runAgy({ spawnSync, command, args, maxBuffer, brainDir }) {
   const result = spawnSync(command, args, { encoding: "utf8", maxBuffer });
 
@@ -145,7 +142,7 @@ function runWithCapacityRetries(run, { retries, waitSeconds, sleep }) {
       continue;
     }
     const prefix = capacity ? `capacity error after ${attempt} tries: ` : "";
-    const detail = outcome.reason ? `: ${excerpt(outcome.reason)}` : "";
+    const detail = outcome.reason ? `: ${excerptAroundError(outcome.reason)}` : "";
     throw new Error(`${prefix}${outcome.failure}${detail}`);
   }
 }
