@@ -32,12 +32,24 @@ and capabilities first if you are unsure what is supported:
   --output "<destination path>" \
   [--aspect-ratio "<ratio>"] \
   [--ref "<reference image path>"] \
+  [--overwrite] \
   --json
 ```
 
 Do not invoke any image-generation provider command directly, and do not work
 around an unsupported option or unknown provider error by switching providers.
 Report the error to your caller instead.
+
+The output extension must match a format the provider writes (`outputFormats` in
+`providers --json`); nothing is converted. If the requested destination has another
+extension, report the extensions that work instead of renaming the file yourself.
+
+An existing destination is refused. Pass `--overwrite` only to retry an image you
+made in this task, or when the brief says to replace the file.
+
+A capacity error (`capacity error after <n> tries`) has already been retried for
+you. It is not one of your 3 attempts: report it to your caller and stop, don't
+loop.
 
 ## Workflow
 

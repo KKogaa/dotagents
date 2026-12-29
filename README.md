@@ -377,17 +377,26 @@ without editing the agent. The default provider comes from `assets.provider` in
 
 ```bash
 bin/fleet-asset providers [--json]
-bin/fleet-asset generate --prompt "..." --output path/to/image.jpg [--aspect-ratio 16:9] [--ref ref.png] [--provider agy] [--json]
+bin/fleet-asset generate --prompt "..." --output path/to/image.jpg [--aspect-ratio 16:9] [--ref ref.png] [--provider agy] [--overwrite] [--json]
 ```
 
 Unsupported options or unknown providers fail loudly and never fall back to another
 provider.
 
+The `--output` extension must match a format the provider writes (`agy`: JPEG, so
+`.jpg` or `.jpeg`). Anything else fails before generating; nothing is converted. An
+existing file is only replaced with `--overwrite`.
+
+When the provider has no image, the error carries its reason. `agy` retries a
+capacity error (HTTP 503) after a wait, set by `capacity_retries` (2) and
+`capacity_wait_seconds` (30) under `assets.providers.agy`. Quota and other errors
+are not retried.
+
 To add a provider (for example, a hosted API):
 
 1. Create `bin/lib/asset-providers/<name>.mjs` exporting `name`, `capabilities`
-   (`aspectRatios`, `referenceImages`, `outputSize`, `transparency`), and
-   `generate({ prompt, aspectRatio, references, size, transparent, outputPath, config, deps })`
+   (`aspectRatios`, `referenceImages`, `outputSize`, `transparency`, `outputFormats`: `png`, `jpeg`, `webp`), and
+   `generate({ prompt, aspectRatio, references, size, transparent, outputPath, overwrite, config, deps })`
    returning `{ provider, path, width, height, format, prompt, aspectRatio, references }`
    (include `model` only when the provider actually reports it).
 2. Register it in `BUILTIN_PROVIDERS` inside `bin/lib/assets.mjs`.
