@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import * as agyProvider from "./asset-providers/agy.mjs";
+import { formatExtensions } from "./image-size.mjs";
 
 export const DEFAULT_PROVIDER = "agy";
 
@@ -34,6 +37,19 @@ function assertSupported(adapter, { aspectRatio, references, size, transparent }
   }
 }
 
+function assertDestination(adapter, outputPath, overwrite) {
+  const formats = adapter.capabilities.outputFormats;
+  const extensions = formats.flatMap(formatExtensions);
+  if (!extensions.includes(path.extname(outputPath).toLowerCase())) {
+    throw new Error(
+      `provider "${adapter.name}" writes ${formats.join(", ")}: --output "${outputPath}" must end in ${extensions.join(" or ")}`,
+    );
+  }
+  if (!overwrite && fs.lstatSync(path.resolve(outputPath), { throwIfNoEntry: false })) {
+    throw new Error(`"${outputPath}" already exists: pass --overwrite to replace it, or choose another path`);
+  }
+}
+
 export function listProviders({ config = {}, providers = BUILTIN_PROVIDERS } = {}) {
   const active = config?.assets?.provider || DEFAULT_PROVIDER;
   return Object.values(providers).map((adapter) => ({
@@ -56,6 +72,8 @@ export function generateAsset(request, { config = {}, providers = BUILTIN_PROVID
 
   const adapter = resolveProvider(request?.provider, config, providers);
   assertSupported(adapter, { aspectRatio, references, size, transparent });
+  const overwrite = Boolean(request?.overwrite);
+  assertDestination(adapter, outputPath, overwrite);
 
   const providerConfig = config?.assets?.providers?.[adapter.name] || {};
   return adapter.generate({
@@ -65,6 +83,7 @@ export function generateAsset(request, { config = {}, providers = BUILTIN_PROVID
     size,
     transparent,
     outputPath,
+    overwrite,
     config: providerConfig,
     deps,
   });

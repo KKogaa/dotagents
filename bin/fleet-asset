@@ -3,7 +3,7 @@
 //
 //   fleet-asset generate --prompt <text> --output <path>
 //       [--aspect-ratio <ratio>] [--ref <path> ...] [--provider <name>]
-//       [--size <WxH>] [--transparent] [--json]
+//       [--overwrite] [--size <WxH>] [--transparent] [--json]
 //   fleet-asset providers [--json]
 import path from "node:path";
 import { printHelp, setProgram } from "./lib/cli.mjs";
@@ -12,7 +12,7 @@ import { generateAsset, listProviders } from "./lib/assets.mjs";
 
 setProgram("fleet-asset");
 
-const BOOLEAN_FLAGS = new Set(["--json", "--transparent", "--help"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--transparent", "--overwrite", "--help"]);
 const VALUE_FLAGS = new Set(["--prompt", "--output", "--aspect-ratio", "--ref", "--provider", "--size"]);
 
 function parseAssetArgs(argv) {
@@ -71,7 +71,7 @@ try {
         const cap = p.capabilities;
         const mark = p.default ? " (default)" : "";
         console.log(
-          `${p.name}${mark}: ratios=${cap.aspectRatios.join(",")} refs=${cap.referenceImages} size=${cap.outputSize} transparency=${cap.transparency}`,
+          `${p.name}${mark}: ratios=${cap.aspectRatios.join(",")} refs=${cap.referenceImages} size=${cap.outputSize} transparency=${cap.transparency} formats=${cap.outputFormats.join(",")}`,
         );
       }
     }
@@ -85,6 +85,7 @@ try {
         provider: opts.provider,
         size: opts.size,
         transparent: opts.transparent,
+        overwrite: opts.overwrite,
       },
       { config: CONFIG },
     );

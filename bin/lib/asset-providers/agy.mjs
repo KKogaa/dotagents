@@ -2,7 +2,7 @@ import { spawnSync as defaultSpawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readImageFileSize } from "../image-size.mjs";
+import { formatExtensions, readImageFileSize } from "../image-size.mjs";
 
 export const name = "agy";
 
@@ -11,11 +11,19 @@ export const capabilities = Object.freeze({
   referenceImages: true,
   outputSize: false,
   transparency: false,
+  outputFormats: Object.freeze(["jpeg"]),
 });
 
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 const DEFAULT_MAX_BUFFER_BYTES = 20 * 1024 * 1024;
 const SAFE_CONVERSATION_ID = /^[a-zA-Z0-9_-]+$/;
+
+const QUOTA_ERROR = /RESOURCE_EXHAUSTED|\b429\b|quota/i;
+const CAPACITY_ERROR = /HTTP 503|UNAVAILABLE \(|no capacity available|MODEL_CAPACITY_EXHAUSTED/i;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 function defaultBrainDir() {
   return path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
@@ -55,6 +63,31 @@ function parseConversationId(stdout) {
   return null;
 }
 
+function parseReply(stdout) {
+  let response = "";
+  let streamed = "";
+  for (const line of String(stdout || "").split(/\r?\n/)) {
+    const event = parseJsonLine(line.trim());
+    if (event?.event === "result") {
+      response = [event.result?.error, event.result?.response].filter((part) => typeof part === "string").join(" ");
+    } else if (event?.event === "step_update") {
+      const step = event.step_update || event;
+      if (step.step_type === "agent_response" && typeof step.text_delta === "string") streamed += step.text_delta;
+    }
+  }
+  return (response.trim() || streamed).replace(/\s+/g, " ").trim();
+}
+
+function excerptAroundError(reason, maxChars = reason.length) {
+  const at = Math.max(reason.search(QUOTA_ERROR), reason.search(CAPACITY_ERROR));
+  const start = Math.max(0, Math.min(at - 100, reason.length - maxChars));
+  return reason.slice(start, start + maxChars);
+}
+
+function isCapacityError(reason) {
+  return !QUOTA_ERROR.test(reason) && CAPACITY_ERROR.test(reason);
+}
+
 function findGeneratedImages(conversationDir) {
   if (!fs.existsSync(conversationDir)) return [];
   const found = [];
@@ -72,25 +105,16 @@ function findGeneratedImages(conversationDir) {
   return found.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
 }
 
-export function generate({ prompt, aspectRatio, references = [], outputPath, config = {}, deps = {} }) {
-  const spawnSync = deps.spawnSync || defaultSpawnSync;
-  const brainDir = deps.brainDir || config.brain_dir || defaultBrainDir();
-  const command = config.command || "agy";
-  const imageName = path.basename(outputPath, path.extname(outputPath)).replace(/[^a-zA-Z0-9_-]/g, "_") || "asset";
-  const resolvedRefs = references.map((ref) => path.resolve(ref));
-  const fullPrompt = buildImagePrompt({ prompt, aspectRatio, references: resolvedRefs, imageName });
-
-  const result = spawnSync(command, ["-p", fullPrompt, "--output-format", "stream-json"], {
-    encoding: "utf8",
-    maxBuffer: config.max_buffer_bytes || DEFAULT_MAX_BUFFER_BYTES,
-  });
+function runAgy({ spawnSync, command, args, maxBuffer, brainDir }) {
+  const result = spawnSync(command, args, { encoding: "utf8", maxBuffer });
 
   if (result.error) {
     throw new Error(`agy provider failed to launch "${command}": ${result.error.message}`);
   }
   if (result.status !== 0) {
-    const detail = String(result.stderr || result.stdout || "").trim().slice(0, 400);
-    throw new Error(`agy provider exited with status ${result.status}${detail ? `: ${detail}` : ""}`);
+    const reply = [parseReply(result.stdout), String(result.stderr || "").trim()].filter(Boolean).join(" ");
+    const reason = reply || String(result.stdout || "").trim();
+    return { failure: `agy provider exited with status ${result.status}`, reason };
   }
 
   const conversationId = parseConversationId(result.stdout);
@@ -101,18 +125,59 @@ export function generate({ prompt, aspectRatio, references = [], outputPath, con
   const conversationDir = path.join(brainDir, conversationId);
   const images = findGeneratedImages(conversationDir);
   if (!images.length) {
-    throw new Error(`agy provider produced no image files in ${conversationDir}`);
+    return { failure: `agy provider produced no image files in ${conversationDir}`, reason: parseReply(result.stdout) };
   }
+  return { sourcePath: images[0].path, conversationId };
+}
 
-  const sourcePath = images[0].path;
+function runWithCapacityRetries(run, { retries, waitSeconds, sleep, maxReasonChars }) {
+  let outcome = run();
+  let tries = 1;
+  for (; tries <= retries && outcome.failure && isCapacityError(outcome.reason); tries++) {
+    sleep(waitSeconds * 1000);
+    outcome = run();
+  }
+  if (!outcome.failure) return outcome;
+  const prefix = isCapacityError(outcome.reason) ? `capacity error after ${tries} tries: ` : "";
+  const detail = outcome.reason ? `: ${excerptAroundError(outcome.reason, maxReasonChars)}` : "";
+  throw new Error(`${prefix}${outcome.failure}${detail}`);
+}
+
+export function generate({ prompt, aspectRatio, references = [], outputPath, overwrite = false, config = {}, deps = {} }) {
+  const spawnSync = deps.spawnSync || defaultSpawnSync;
+  const brainDir = deps.brainDir || config.brain_dir || defaultBrainDir();
+  const command = config.command || "agy";
+  const imageName = path.basename(outputPath, path.extname(outputPath)).replace(/[^a-zA-Z0-9_-]/g, "_") || "asset";
+  const resolvedRefs = references.map((ref) => path.resolve(ref));
+  const fullPrompt = buildImagePrompt({ prompt, aspectRatio, references: resolvedRefs, imageName });
+
+  const run = () =>
+    runAgy({
+      spawnSync,
+      command,
+      args: ["-p", fullPrompt, "--output-format", "stream-json"],
+      maxBuffer: config.max_buffer_bytes || DEFAULT_MAX_BUFFER_BYTES,
+      brainDir,
+    });
+  const { sourcePath, conversationId } = runWithCapacityRetries(run, {
+    retries: config.capacity_retries ?? 0,
+    waitSeconds: config.capacity_wait_seconds ?? 0,
+    maxReasonChars: config.max_reason_chars,
+    sleep: deps.sleep || sleepSync,
+  });
+
   const size = readImageFileSize(sourcePath);
   if (!size) {
     throw new Error(`could not read image dimensions from ${sourcePath}`);
   }
 
+  if (!formatExtensions(size.format).includes(path.extname(outputPath).toLowerCase())) {
+    throw new Error(`agy returned ${size.format} data, which "${outputPath}" does not name; the image is at ${sourcePath}`);
+  }
+
   const targetPath = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.copyFileSync(sourcePath, targetPath);
+  fs.copyFileSync(sourcePath, targetPath, overwrite ? 0 : fs.constants.COPYFILE_EXCL);
 
   return {
     provider: name,

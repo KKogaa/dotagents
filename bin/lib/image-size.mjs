@@ -72,6 +72,12 @@ function readWebpSize(buf) {
   return null;
 }
 
+const FORMAT_EXTENSIONS = { png: [".png"], jpeg: [".jpg", ".jpeg"], webp: [".webp"] };
+
+export function formatExtensions(format) {
+  return FORMAT_EXTENSIONS[format] || [];
+}
+
 export function readImageSize(buf) {
   return readPngSize(buf) || readJpegSize(buf) || readWebpSize(buf);
 }
