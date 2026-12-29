@@ -40,7 +40,8 @@ const MARKER = ".managed-by-dotagents";
 // Which fleet agents each agent may start (agy's `agents` allowlist). Kept explicit:
 // matching names in the instructions would let the read-only reviewer start developer.
 const SUBAGENTS = {
-  developer: ["designer", "e2e", "comment-sicko", "reviewer"],
+  developer: ["designer", "asset-maker", "e2e", "comment-sicko", "reviewer"],
+  designer: ["asset-maker"],
   reviewer: ["review-verifier"],
   "product-owner": ["product-explorer"],
   "tech-lead": ["designer", "product-explorer"],

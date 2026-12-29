@@ -20,6 +20,9 @@
     "ramp": { "ramp_start": 50, "reserve_pct": 5, "full_within": { "five_hour": 3600, "weekly": 86400 } }
   },
   "workers": { "tmp_dir": null, "min_free_gb": 10 },
+  "assets": {
+    "provider": "agy"
+  },
   "merge": { "grace_seconds": 90, "timeout_minutes": 60, "poll_seconds": 30, "max_poll_seconds": 300, "lookup_timeout_ms": 10000 },
   "finish": { "mode": "dry-run", "rotate": "dry-run", "notify": "dry-run", "notify_settle_seconds": 10, "notify_max_items": 10, "notify_reason_chars": 200, "notify_expire_hours": 24, "notify_keep_days": 30, "notify_store_lock_seconds": 10, "notify_delivery_lock_seconds": 40, "settle_seconds": 20, "max_tries": 2, "max_actions": 12, "max_review_rounds": 3, "fallback_timeout_seconds": 600, "secret_patterns": [], "exclude": [] },
   "handoff": { "max_tries": 2, "max_rotations": 4, "final_lines": 300 },
@@ -294,8 +297,8 @@
       ]
     },
     "scout": {
-      "description": "Read-only searching, verifying, E2E running and mechanical cleanup: product-explorer, review-verifier, comment-sicko, e2e.",
-      "agents": ["product-explorer", "review-verifier", "comment-sicko", "e2e"],
+      "description": "Read-only searching, verifying, E2E running, asset generation and mechanical cleanup: product-explorer, review-verifier, comment-sicko, e2e, asset-maker.",
+      "agents": ["product-explorer", "review-verifier", "comment-sicko", "e2e", "asset-maker"],
       "candidates": [
         { "harness": "agy", "model": "gemini-4-neon-low" },
         { "harness": "claude-code", "model": "sonnet", "effort": "low" },
