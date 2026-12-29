@@ -205,6 +205,12 @@ test("agy adapter fails cleanly on non-zero exit, missing conversation_id, or no
     () => generateAsset({ prompt: "x", outputPath: path.join(dir, "c.jpg") }, { deps: { spawnSync: noImg.spawnSync, brainDir } }),
     /produced no image files/,
   );
+
+  const traversal = makeFakeAgy({ brainDir, stdout: '{"event":"init","conversation_id":"../../etc"}\n' });
+  assert.throws(
+    () => generateAsset({ prompt: "x", outputPath: path.join(dir, "d.jpg") }, { deps: { spawnSync: traversal.spawnSync, brainDir } }),
+    /conversation_id/,
+  );
 });
 
 test("asset-maker agent names no provider-specific commands", () => {

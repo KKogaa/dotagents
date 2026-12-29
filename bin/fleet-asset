@@ -12,6 +12,9 @@ import { generateAsset, listProviders } from "./lib/assets.mjs";
 
 setProgram("fleet-asset");
 
+const BOOLEAN_FLAGS = new Set(["--json", "--transparent", "--help"]);
+const VALUE_FLAGS = new Set(["--prompt", "--output", "--aspect-ratio", "--ref", "--provider", "--size"]);
+
 function parseAssetArgs(argv) {
   const pos = [];
   const opts = { ref: [] };
@@ -21,9 +24,12 @@ function parseAssetArgs(argv) {
       pos.push(arg);
       continue;
     }
-    if (arg === "--json" || arg === "--transparent" || arg === "--help") {
+    if (BOOLEAN_FLAGS.has(arg)) {
       opts[arg.slice(2)] = true;
       continue;
+    }
+    if (!VALUE_FLAGS.has(arg)) {
+      throw new Error(`unknown option "${arg}"`);
     }
     const value = argv[++i];
     if (value === undefined) throw new Error(`missing value for ${arg}`);

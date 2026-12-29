@@ -14,6 +14,8 @@ export const capabilities = Object.freeze({
 });
 
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
+const DEFAULT_MAX_BUFFER_BYTES = 20 * 1024 * 1024;
+const SAFE_CONVERSATION_ID = /^[a-zA-Z0-9_-]+$/;
 
 function defaultBrainDir() {
   return path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
@@ -33,17 +35,20 @@ function buildImagePrompt({ prompt, aspectRatio, references, imageName }) {
   return lines.join("\n");
 }
 
+function parseJsonLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
 function parseConversationId(stdout) {
   for (const line of String(stdout || "").split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    let event;
-    try {
-      event = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
-    if (event?.event === "init" && typeof event.conversation_id === "string" && event.conversation_id) {
+    const event = parseJsonLine(trimmed);
+    if (event?.event === "init" && typeof event.conversation_id === "string" && SAFE_CONVERSATION_ID.test(event.conversation_id)) {
       return event.conversation_id;
     }
   }
@@ -77,7 +82,7 @@ export function generate({ prompt, aspectRatio, references = [], outputPath, con
 
   const result = spawnSync(command, ["-p", fullPrompt, "--output-format", "stream-json"], {
     encoding: "utf8",
-    maxBuffer: 20 * 1024 * 1024,
+    maxBuffer: config.max_buffer_bytes || DEFAULT_MAX_BUFFER_BYTES,
   });
 
   if (result.error) {

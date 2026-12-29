@@ -14,8 +14,7 @@ function readPngSize(buf) {
 
 function readJpegSize(buf) {
   if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
-  let offset = 2;
-  while (offset + 9 < buf.length) {
+  for (let offset = 2; offset + 9 < buf.length; ) {
     if (buf[offset] !== 0xff) {
       offset += 1;
       continue;
