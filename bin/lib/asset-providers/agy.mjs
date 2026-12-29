@@ -18,9 +18,6 @@ const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 const DEFAULT_MAX_BUFFER_BYTES = 20 * 1024 * 1024;
 const SAFE_CONVERSATION_ID = /^[a-zA-Z0-9_-]+$/;
 
-const DEFAULT_CAPACITY_RETRIES = 2;
-const DEFAULT_CAPACITY_WAIT_SECONDS = 30;
-const MAX_REASON_CHARS = 400;
 const QUOTA_ERROR = /RESOURCE_EXHAUSTED|\b429\b|quota/i;
 const CAPACITY_ERROR = /HTTP 503|UNAVAILABLE \(|no capacity available|MODEL_CAPACITY_EXHAUSTED/i;
 
@@ -81,10 +78,10 @@ function parseReply(stdout) {
   return (response.trim() || streamed).replace(/\s+/g, " ").trim();
 }
 
-function excerptAroundError(reason) {
+function excerptAroundError(reason, maxChars = reason.length) {
   const at = Math.max(reason.search(QUOTA_ERROR), reason.search(CAPACITY_ERROR));
-  const start = Math.max(0, Math.min(at - 100, reason.length - MAX_REASON_CHARS));
-  return reason.slice(start, start + MAX_REASON_CHARS);
+  const start = Math.max(0, Math.min(at - 100, reason.length - maxChars));
+  return reason.slice(start, start + maxChars);
 }
 
 function isCapacityError(reason) {
@@ -115,7 +112,8 @@ function runAgy({ spawnSync, command, args, maxBuffer, brainDir }) {
     throw new Error(`agy provider failed to launch "${command}": ${result.error.message}`);
   }
   if (result.status !== 0) {
-    const reason = parseReply(result.stdout) || String(result.stderr || result.stdout || "").trim();
+    const reply = [parseReply(result.stdout), String(result.stderr || "").trim()].filter(Boolean).join(" ");
+    const reason = reply || String(result.stdout || "").trim();
     return { failure: `agy provider exited with status ${result.status}`, reason };
   }
 
@@ -132,19 +130,17 @@ function runAgy({ spawnSync, command, args, maxBuffer, brainDir }) {
   return { sourcePath: images[0].path, conversationId };
 }
 
-function runWithCapacityRetries(run, { retries, waitSeconds, sleep }) {
-  for (let attempt = 1; ; attempt++) {
-    const outcome = run();
-    if (!outcome.failure) return outcome;
-    const capacity = isCapacityError(outcome.reason);
-    if (capacity && attempt <= retries) {
-      sleep(waitSeconds * 1000);
-      continue;
-    }
-    const prefix = capacity ? `capacity error after ${attempt} tries: ` : "";
-    const detail = outcome.reason ? `: ${excerptAroundError(outcome.reason)}` : "";
-    throw new Error(`${prefix}${outcome.failure}${detail}`);
+function runWithCapacityRetries(run, { retries, waitSeconds, sleep, maxReasonChars }) {
+  let outcome = run();
+  let tries = 1;
+  for (; tries <= retries && outcome.failure && isCapacityError(outcome.reason); tries++) {
+    sleep(waitSeconds * 1000);
+    outcome = run();
   }
+  if (!outcome.failure) return outcome;
+  const prefix = isCapacityError(outcome.reason) ? `capacity error after ${tries} tries: ` : "";
+  const detail = outcome.reason ? `: ${excerptAroundError(outcome.reason, maxReasonChars)}` : "";
+  throw new Error(`${prefix}${outcome.failure}${detail}`);
 }
 
 export function generate({ prompt, aspectRatio, references = [], outputPath, overwrite = false, config = {}, deps = {} }) {
@@ -164,8 +160,9 @@ export function generate({ prompt, aspectRatio, references = [], outputPath, ove
       brainDir,
     });
   const { sourcePath, conversationId } = runWithCapacityRetries(run, {
-    retries: config.capacity_retries ?? DEFAULT_CAPACITY_RETRIES,
-    waitSeconds: config.capacity_wait_seconds ?? DEFAULT_CAPACITY_WAIT_SECONDS,
+    retries: config.capacity_retries ?? 0,
+    waitSeconds: config.capacity_wait_seconds ?? 0,
+    maxReasonChars: config.max_reason_chars,
     sleep: deps.sleep || sleepSync,
   });
 

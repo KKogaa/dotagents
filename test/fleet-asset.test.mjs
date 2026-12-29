@@ -244,7 +244,8 @@ function run(t, fakeOptions, { request = {}, config = {} } = {}) {
 }
 
 test("a capacity error is retried with a wait, then reported with agy's reason and the tries", (t) => {
-  const { fake, waits, generate } = run(t, { imageBuffer: null, stdout: reply(CAPACITY) });
+  const { config } = loadFleetConfig({ root: ROOT, overlayPath: path.join(tempDir(t), "none.json") });
+  const { fake, waits, generate } = run(t, { imageBuffer: null, stdout: reply(CAPACITY) }, { config });
   assert.throws(generate, /^Error: capacity error after 3 tries: .*No capacity available for model/);
   assert.equal(fake.calls.length, 3);
   assert.deepEqual(waits, [30000, 30000]);
@@ -267,7 +268,7 @@ test("a retry that yields an image succeeds", (t) => {
   const spawnSync = (cmd, args) => (calls++ ? ok : busy).spawnSync(cmd, args);
   const result = generateAsset(
     { prompt: "x", outputPath: path.join(dir, "a.jpg") },
-    { deps: { spawnSync, brainDir, sleep: () => {} } },
+    { config: { assets: { providers: { agy: { capacity_retries: 1 } } } }, deps: { spawnSync, brainDir, sleep: () => {} } },
   );
   assert.equal(result.format, "jpeg");
   assert.equal(calls, 2);
@@ -293,10 +294,11 @@ test("an image file wins over an error status in the result line", (t) => {
 });
 
 test("an extension the provider does not write fails before generating", (t) => {
-  const { dir, fake, generate } = run(t, {}, { request: { outputPath: "a.png" } });
-  assert.throws(generate, /writes jpeg: --output "a.png" must end in \.jpg or \.jpeg/);
+  const outputPath = path.join(tempDir(t), "a.png");
+  const { fake, generate } = run(t, {}, { request: { outputPath } });
+  assert.throws(generate, /writes jpeg: --output ".*a\.png" must end in \.jpg or \.jpeg/);
   assert.equal(fake.calls.length, 0);
-  assert.equal(fs.existsSync(path.join(dir, "a.png")), false);
+  assert.equal(fs.existsSync(outputPath), false);
 });
 
 test("image bytes that do not match the extension are not copied", (t) => {
@@ -317,4 +319,11 @@ test("an existing destination is kept unless overwrite is asked for", (t) => {
 
   run(t, {}, { request: { outputPath, overwrite: true } }).generate();
   assert.equal(readImageSize(fs.readFileSync(outputPath)).format, "jpeg");
+});
+
+test("a 503 on stderr is seen even when stdout has a reply", (t) => {
+  const config = { assets: { providers: { agy: { capacity_retries: 1 } } } };
+  const { fake, generate } = run(t, { status: 1, stdout: reply("Starting up"), stderr: CAPACITY }, { config });
+  assert.throws(generate, /capacity error after 2 tries: .*Starting up.*No capacity available/);
+  assert.equal(fake.calls.length, 2);
 });

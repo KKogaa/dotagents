@@ -388,8 +388,9 @@ The `--output` extension must match a format the provider writes (`agy`: JPEG, s
 existing file is only replaced with `--overwrite`.
 
 When the provider has no image, the error carries its reason. `agy` retries a
-capacity error (HTTP 503) after a wait, set by `capacity_retries` (2) and
-`capacity_wait_seconds` (30) under `assets.providers.agy`. Quota and other errors
+capacity error (HTTP 503) after a wait, set by `capacity_retries` and
+`capacity_wait_seconds` under `assets.providers.agy` in `fleet-models.json` (which
+also caps the quoted reason with `max_reason_chars`). Quota and other errors
 are not retried.
 
 To add a provider (for example, a hosted API):
