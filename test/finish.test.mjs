@@ -8,6 +8,7 @@ import path from "node:path";
 import { CONFIG } from "../bin/lib/config.mjs";
 import { finishCmd } from "../bin/lib/finish.mjs";
 import { addHold, listHolds } from "../bin/lib/holds.mjs";
+import { releaseCmd } from "../bin/lib/runtime.mjs";
 import { addNotice, noticesIn } from "../bin/lib/notices.mjs";
 import { blockedReason } from "../bin/lib/panes.mjs";
 import { readState, workerLock, writeState } from "../bin/lib/state.mjs";
@@ -1051,3 +1052,32 @@ test("a finish-started reviewer or developer carries the worker's parent, and fi
   assert.equal(owned.finish().step, "finish-owner");
   assert.deepEqual(noticesIn("pending").filter((n) => n.kind === "finished"), []);
 });
+
+for (const [what, screen] of [
+  ["a NEEDS DIRECTION report", "Final report: mocks ready.\nNEEDS DIRECTION: pick A, B or C"],
+  ["a report that ends in a question", "Final report: mocks ready.\nNEEDS DIRECTION: should I build mock A or B?"],
+]) {
+  test(`after the human's release, ${what} no longer blocks finish; a different one holds again`, (t) => {
+    let shown = screen;
+    const s = worker(t, { pr: null, record: { agent: "designer", runId: "r1" }, respond: (name, args) => {
+      if (name === "workmux" && args[0] === "capture") return shown;
+      if (name === "git" && args.includes("rev-list")) return "0";
+      return name === "git" && args.includes("--show-toplevel") ? args[1] : undefined;
+    } });
+    assert.equal(s.finish().state, "waiting on the look");
+    const repo = listHolds()[0].repo;
+    const release = () => s.exit(() => releaseCmd("feat", { repo, human: true, look: true }));
+    assert.equal(release(), 0, s.text());
+    assert.deepEqual(listHolds(), []);
+    const after = () => {
+      s.output.length = 0;
+      return s.dryRun();
+    };
+    assert.equal(after().step, "cleanup", s.text());
+    assert.equal(release(), 1, "nothing is left to release");
+    shown = "Final report: new mocks.\nNEEDS DIRECTION: calm or bold?";
+    assert.equal(after().state, "waiting on the look");
+    assert.equal(s.finish().state, "waiting on the look");
+    assert.equal(listHolds().length, 1);
+  });
+}

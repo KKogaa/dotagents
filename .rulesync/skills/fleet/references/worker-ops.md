@@ -126,8 +126,16 @@ Your part of the two rules in [SKILL.md](../SKILL.md#the-look-and-the-request):
   It reads the worker's words, so it can miss one: then, or to hold a PR up front, run
   `fleet-worker hold <pr> --reason "look not approved" --until human` yourself (the reason must start
   with those words; another `--until human` hold blocks only the merge).
+- **What counts as asking.** A `NEEDS DIRECTION` line or a direct question about the look. For a
+  planner or product owner, a statement inside its report never does ("needs a new approval"); for
+  other roles, a final report that says it waits for the human's pick also does.
 - **After their pick,** and only then: `fleet-worker release <pr|branch> --human --look`, then `send`
-  or hand off their answer, quoted.
+  or hand off their answer, quoted. Send it right away: the release records that the question is
+  answered, so it no longer blocks `finish` or cleanup of a finished worker. A new or different
+  question holds again.
+- **Answered elsewhere or replaced.** When the human picked through another worker, or a newer
+  version replaced the mocks, run that release on the old worker's branch; nothing is inferred from
+  names or wording. It also records the answer for a hold already dropped without it.
 - **Differences.** For each one the designer lists, send it back or ask the human. You never
   approve one yourself.
 - **Before calling it done,** you open the real result (the running app, the deployed page, the
