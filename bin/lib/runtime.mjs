@@ -101,20 +101,37 @@ export function holdCmd(sel, opts) {
   }
 }
 
+function unreleasedLooks(targets) {
+  return Object.values(readWorkers()).filter((w) => {
+    const saved = w.repo && w.role !== "review" ? readLastLook(targetOf(w)) : null;
+    return saved && !saved.released && saved.runId === (w.runId ?? null) && targets.some((t) => holdMatches(t, holdTarget(w)));
+  });
+}
+
+function recordPick(repo, workers) {
+  for (const w of workers) {
+    saveLastLook(targetOf(w), { ...readLastLook(targetOf(w)), released: true });
+    appendLedger(repo, `the human released the look question of ${targetOf(w)}`);
+    console.log(`released the look question of ${targetOf(w)}`);
+  }
+}
+
 export function releaseCmd(sel, opts) {
   try {
     const { repo, slug } = holdRepo(opts);
     const pr = prNumber(sel);
     const here = listHolds().filter((h) => h.slug === slug);
-    const head = pr && here.some((h) => h.branch)
+    const head = pr && (opts.human || here.some((h) => h.branch))
       ? headBranch(slug, pr, repo)
       : null;
     const target = { slug, pr, branches: [pr ? head : sel] };
     const mine = here.filter((h) => holdMatches(h, target));
-    if (!mine.length) throw new FleetError(`no hold on ${slug} ${pr ? `#${pr}` : `branch ${sel}`}`);
     const free = mine.filter((h) => (opts.look ? opts.human && isLookHold(h) : opts.human || h.until !== "human"));
+    const asked = opts.human ? unreleasedLooks([...free.filter(isLookHold), { slug, pr, head, branch: pr ? head : sel }]) : [];
+    if (!mine.length && !asked.length) throw new FleetError(`no hold on ${slug} ${pr ? `#${pr}` : `branch ${sel}`}`);
     removeHolds(free, opts.human ? "by the human" : "release");
     for (const h of free) console.log(`released: ${describeHold(h)}`);
+    recordPick(repo, asked);
     const kept = mine.filter((h) => !free.includes(h));
     if (kept.length) {
       throw new FleetError(`${kept.map(describeHold).join("; ")}. Ask the human; only after their yes run \`fleet-worker release ${sel} --human${kept.every(isLookHold) ? " --look" : ""}\``);
@@ -845,18 +862,20 @@ function dialogResult(w, dialog) {
   };
 }
 
+const holdTarget = (w) => ({ slug: slugOrPath(w.repo), pr: w.pr, branches: [...branchesOf(w), pushBranch(w)] });
+
 function lookHoldOn(w) {
   if (!w.repo || w.role === "review") return null;
   const looks = listHolds().filter(isLookHold);
   if (!looks.length) return null;
-  const target = { slug: slugOrPath(w.repo), pr: w.pr, branches: [...branchesOf(w), pushBranch(w)] };
+  const target = holdTarget(w);
   return looks.find((h) => holdMatches(h, target)) ?? null;
 }
 
 function lookAsked(w, agent, text) {
-  const shown = lookOnScreen(text, w.harness);
+  const shown = lookOnScreen(text, w.harness, w.agent);
   if (shown || w.harness !== "claude-code" || !endedTurn(agent)) return shown;
-  return lookInMessage(lastAssistantMessage(agent.workdir, workmux.sessionId(agent.pane_id, agent.workdir)));
+  return lookInMessage(lastAssistantMessage(agent.workdir, workmux.sessionId(agent.pane_id, agent.workdir)), w.agent);
 }
 
 export function readLookFacts(w, agent, text) {
@@ -865,10 +884,19 @@ export function readLookFacts(w, agent, text) {
   const hold = lookHoldOn(w);
   const saved = readLastLook(targetOf(w));
   const isSaved = Boolean(saved) && saved.runId === (w.runId ?? null);
-  if (asked) return { question: asked, hold, isNew: !isSaved || saved.key !== lookKey(w, asked) };
+  if (asked) {
+    const isSame = isSaved && saved.key === lookKey(w, asked);
+    return { question: asked, hold, isNew: !isSame, released: !hold && isSame && Boolean(saved.released) };
+  }
   if (!hold) return null;
   const question = isSaved ? saved.question : (isAsking && asksSomething(text, w.harness) ? gateQuestion(text) : null);
   return { question, hold, isNew: false };
+}
+
+/** The look finish and cleanup still wait on: not the question the human already released. */
+export function pendingLook(w, agent, text) {
+  const look = readLookFacts(w, agent, text);
+  return look && !look.released ? look : undefined;
 }
 
 export function recordLook(w, { question, hold, isNew }) {
@@ -1114,7 +1142,8 @@ const finishedTurn = (w, agent, text) => agent?.status === "done" ||
 
 export const reportsFinished = (w, agent, text) => finishedTurn(w, agent, text) &&
   (finalReport(text) || reportOffScreen(w, agent, text)) &&
-  !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && !asksHuman(text) && !awaitsSubagent(text) &&
+  !isRunningFooter(text) && !openHumanPrompt(text, w.harness) && (!asksHuman(text) || Boolean(readLookFacts(w, agent, text)?.released)) &&
+  !awaitsSubagent(text) &&
   !agyBackgroundTask(text, w.harness);
 
 function pruneMode(w, res, firstTurn) {
@@ -2087,7 +2116,7 @@ export function runCleanup(opts, only = null) {
     const lastMs = Math.max(agentAt(agent) || 0, Date.parse(w.spawnedAt) || 0);
     const idlePastThreshold = !only && lastMs > 0 && (now - lastMs) > idleMs;
     const waitingOnHuman = !["self", "never-started", "rotated"].includes(mode) && (agent?.status === "waiting" ||
-      (endedOnItsOwn(agent?.status) && asksHuman(captureOnce())) || Boolean(lookHoldOn(w)));
+      (endedOnItsOwn(agent?.status) && asksHuman(captureOnce()) && !readLookFacts(w, agent, captureOnce())?.released) || Boolean(lookHoldOn(w)));
     if (waitingOnHuman && !idlePastThreshold) continue;
 
     const slug = slugOf(w.repo);

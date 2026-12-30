@@ -34,6 +34,9 @@
 //   fleet-worker release <pr|branch> [--human [--look]] [--repo dir]
 //       Drop the holds on it. --human lifts `--until human` holds, with --look only the ones on
 //       the look: an agent runs it only after the human said yes. Run fleet-merge afterwards.
+//       --human also records the worker's question about the look as answered (also when the pick
+//       came through another worker or newer mocks replaced these): the same question no longer
+//       blocks finish or cleanup, a different one holds again.
 //   fleet-worker wait <worker> [--timeout 10m] [--interval 5s] [--any] [--first-turn]
 //                    [--retry-rate-limit] [--backoff 90s] [--max-retries 5] [--json]
 //       Wait until the worker's turn ends (workmux status done, waiting or check). With workmux's

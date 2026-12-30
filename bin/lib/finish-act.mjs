@@ -6,7 +6,7 @@ import { makeGhHelper } from "./git.mjs";
 import { addNotice } from "./notices.mjs";
 import { HandoffParked, rotate } from "./rotate.mjs";
 import {
-  NothingAvailable, agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, readLookFacts, recordLook, runCleanup, sendContinue, workerAutonomy,
+  NothingAvailable, agentAt, agentFor, autoAnswer, capture, nudgeStalledSubagentWait, oneLine, originSlug, pendingLook, recordLook, runCleanup, sendContinue, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendLedger, quotaWaitText, readFinish, readWorkers, saveFinish, saveHandoff, targetOf, unconfirmedSource, workerLock,
@@ -152,7 +152,7 @@ function changedSince(w, facts, head) {
   const agent = agentFor(w, agents);
   if (facts.turn === "gone" && agent) return "its agent is back";
   if (agentAt(agent) !== facts.turnId) return "its turn changed while the facts were read";
-  return readLookFacts(w, agent, agent && capture(w)) ? "it waits for the human to approve the look" : null;
+  return pendingLook(w, agent, agent && capture(w)) ? "it waits for the human to approve the look" : null;
 }
 
 const noticePr = (w, pr) => {

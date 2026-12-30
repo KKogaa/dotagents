@@ -8,7 +8,7 @@ import { agyBackgroundTask } from "./panes.mjs";
 import { targetOf, readState, readWorkers, mergeArmed } from "./state.mjs";
 import { branchHasIssue, gitTry, isPersonalSlug, parseRepoSlug, makeGhHelper, ghCall, ghFail, GhUnavailable, GH_UNAVAILABLE_EXIT, PERSONAL_OWNER } from "./git.mjs";
 import { readLatestFacts } from "./facts.mjs";
-import { agentFor, capture, AUTONOMY_LINE, implementationRole, readLookFacts, settle, SOURCE } from "./runtime.mjs";
+import { agentFor, capture, AUTONOMY_LINE, implementationRole, pendingLook, settle, SOURCE } from "./runtime.mjs";
 import {
   KIND_HARNESS, QUOTA, WINDOW_SECONDS, blockAtFor, choose, effectiveCap, liveWorkerCounts,
   markActive, markKeys, poolOf, quotaFor, toktopQuota, windowName,
@@ -436,7 +436,7 @@ export function workerState(w, agents) {
   const text = capture(w);
   if (text === null) die(`could not read the output of ${targetOf(w)}`);
   const res = settle(w, agent, text);
-  if (res.code === 2 || readLookFacts(w, agent, text)?.question) return { state: "gated", detail: `${targetOf(w)} is waiting on the human` };
+  if (res.code === 2 || pendingLook(w, agent, text)?.question) return { state: "gated", detail: `${targetOf(w)} is waiting on the human` };
   return { state: res.done ? "ended" : "running" };
 }
 

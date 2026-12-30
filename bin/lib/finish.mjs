@@ -15,7 +15,7 @@ import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, readLookFacts, readTurn, reportedBlock, reportsFinished, resolveWorktreeOwner, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, pendingLook, readLookFacts, readTurn, reportedBlock, reportsFinished, resolveWorktreeOwner, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendFinishLog, branchesOf, handedOffTo, isAhead, mergeArmed, quotaWait, quotaWaitText, readFinish, readWorkers, saveFinish, sleep, targetOf, unfinishedHandoff, workerLock,
@@ -29,7 +29,7 @@ const isBusy = (w, agent, text) => !openHumanPrompt(text, w.harness) && !quotaMe
 
 function turnOf(w, agent, text) {
   const settled = readTurn(w, agent, text);
-  if (settled.code === 2) return "gate";
+  if (settled.code === 2) return !openHumanPrompt(text, w.harness) && readLookFacts(w, agent, text)?.released ? "ended" : "gate";
   if (settled.code === 4) return "limit";
   if (settled.code === 7) return "rate-limited";
   if (settled.code === 6) return "gone";
@@ -59,7 +59,7 @@ function readTurnFacts(w) {
     turnId: agentAt(agent),
     reported: reportsFinished(w, agent, text),
     blocked: reportedBlock(w, agent, text),
-    look: readLookFacts(w, agent, text) ?? undefined,
+    look: pendingLook(w, agent, text),
   };
 }
 
@@ -207,7 +207,7 @@ export function readFacts(w, { tries = {}, parked = null, wait = null } = {}) {
   const known = {
     autonomy: workerAutonomy(w), recorded: Boolean(readWorkers()[targetOf(w)]), pruned: Boolean(w.pruned),
     handedOffTo: resume ? null : handedOffTo(targetOf(w)),
-    worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries, parked, look: readLookFacts(w) ?? undefined,
+    worktree: Boolean(w.path) && fs.existsSync(w.path), role: w.role, planner: w.agent === "planner", tries, parked, look: pendingLook(w),
   };
   if (outOfScope(known) || parked || known.look) return known;
   if (resume) return { ...known, resume, turnId: agentAt(agentFor(w, workmux.status())) };
