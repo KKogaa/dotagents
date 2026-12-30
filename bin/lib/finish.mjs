@@ -15,7 +15,7 @@ import { isRunningFooter, openHumanPrompt } from "./panes.mjs";
 import { reviewOnHead } from "./reviews.mjs";
 import { rotationLimit } from "./rotate.mjs";
 import {
-  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, pendingLook, readLookFacts, readTurn, reportedBlock, reportsFinished, resolveWorktreeOwner, squashMatchesBase, workerAutonomy,
+  agentAt, agentFor, capture, defaultBase, headOf, originDefault, originSlug, originalBase, quotaMenuOpen, pendingLook, endsOnReleasedLook, readTurn, reportedBlock, reportsFinished, resolveWorktreeOwner, squashMatchesBase, workerAutonomy,
 } from "./runtime.mjs";
 import {
   appendFinishLog, branchesOf, handedOffTo, isAhead, mergeArmed, quotaWait, quotaWaitText, readFinish, readWorkers, saveFinish, sleep, targetOf, unfinishedHandoff, workerLock,
@@ -29,7 +29,7 @@ const isBusy = (w, agent, text) => !openHumanPrompt(text, w.harness) && !quotaMe
 
 function turnOf(w, agent, text) {
   const settled = readTurn(w, agent, text);
-  if (settled.code === 2) return !openHumanPrompt(text, w.harness) && readLookFacts(w, agent, text)?.released ? "ended" : "gate";
+  if (settled.code === 2) return endsOnReleasedLook(w, agent, text) ? "ended" : "gate";
   if (settled.code === 4) return "limit";
   if (settled.code === 7) return "rate-limited";
   if (settled.code === 6) return "gone";

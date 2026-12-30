@@ -30,7 +30,7 @@ const LOOK = new RegExp([
 const LOOK_CONTEXT = /\bmock-?ups?\b|\bmocks? [a-d1-9]\b|\bwireframes?\b|\bdirections? [a-d1-9]\b|\bvisual directions?\b|\bpalettes?\b|\bdesigns\//i;
 const DELIVERY = /\b(?:push|commit|merge|rebase|deploy|pull request|pr|tests?)\b/i;
 const WAITS = /\b(?:wait(?:s|ing)?|awaits?|awaiting|needs?|pending)\b.*\b(?:human|you|your|their|user|approv\w+|pick|choice|decision)\b/i;
-const WAITS_NOT = /\b(?:no longer|doesn['’]t|don['’]t|does not|do not|no|not|nothing|without)\s+(?:\w+\s+)?(?:needs?|wait\w*|await\w*|pending)\b|\bneeds? no\b/i;
+const WAITS_NOT = /\b(?:no longer|doesn['’]t|don['’]t|does not|do not|no|not|nothing|without)\s+(?:\w+\s+)?(?:needs?|wait\w*|await\w*|pending)\b|\bneeds? no\b(?=.*\bapprov)/i;
 
 const FILE_QUESTION = /^Do you want to (?:create|overwrite|make this edit to) \S+\?$/;
 
@@ -58,9 +58,14 @@ const questionsIn = (paragraph) => paragraph.split(/(?<=[.!?])\s+/).filter((s) =
 const ONLY_ASKS = new Set(["planner", "product-owner"]);
 
 function askedIn(lines, agent) {
+  const shown = lines.filter((l) => !TOOL_OUTPUT.test(l) && !UI_LINE.some((re) => l && re.test(l)));
+  const at = shown.findLastIndex((l) => MARKER.test(l));
+  if (at >= 0) {
+    const later = paragraphs(shown.slice(at + 1)).flatMap(questionsIn).at(-1);
+    return later ? `${shown[at]} ${later}` : shown[at];
+  }
   const marker = lines.findLast((l) => MARKER.test(l));
   if (marker) return marker;
-  const shown = lines.filter((l) => !TOOL_OUTPUT.test(l) && !UI_LINE.some((re) => l && re.test(l)));
   const report = shown.findLastIndex((l) => FINAL_REPORT.test(l));
   const waits = report < 0 || ONLY_ASKS.has(agent) ? null : paragraphs(shown.slice(report)).flatMap((p) => p.split(/(?<=[.!?])\s+/))
     .find((s) => WAITS.test(s) && !WAITS_NOT.test(s) && LOOK.test(s));

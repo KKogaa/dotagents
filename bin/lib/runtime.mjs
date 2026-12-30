@@ -127,7 +127,7 @@ export function releaseCmd(sel, opts) {
     const target = { slug, pr, branches: [pr ? head : sel] };
     const mine = here.filter((h) => holdMatches(h, target));
     const free = mine.filter((h) => (opts.look ? opts.human && isLookHold(h) : opts.human || h.until !== "human"));
-    const asked = opts.human ? unreleasedLooks([...free.filter(isLookHold), { slug, pr, head, branch: pr ? head : sel }]) : [];
+    const asked = opts.human && (opts.look || free.some(isLookHold)) ? unreleasedLooks([...free.filter(isLookHold), { slug, pr, head, branch: pr ? head : sel }]) : [];
     if (!mine.length && !asked.length) throw new FleetError(`no hold on ${slug} ${pr ? `#${pr}` : `branch ${sel}`}`);
     removeHolds(free, opts.human ? "by the human" : "release");
     for (const h of free) console.log(`released: ${describeHold(h)}`);
@@ -892,6 +892,9 @@ export function readLookFacts(w, agent, text) {
   const question = isSaved ? saved.question : (isAsking && asksSomething(text, w.harness) ? gateQuestion(text) : null);
   return { question, hold, isNew: false };
 }
+
+/** A turn that ends in the question the human already released is over. */
+export const endsOnReleasedLook = (w, agent, text) => !openHumanPrompt(text, w.harness) && Boolean(readLookFacts(w, agent, text)?.released);
 
 /** The look finish and cleanup still wait on: not the question the human already released. */
 export function pendingLook(w, agent, text) {

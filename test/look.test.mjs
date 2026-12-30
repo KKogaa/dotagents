@@ -327,3 +327,29 @@ test("a planner's report about an approved look records no hold", (t) => {
   assert.equal(wait(s), 0, s.text());
   assert.deepEqual(listHolds(), []);
 });
+
+for (const [what, screen] of [
+  ["a NEEDS DIRECTION report", "Final report: mocks ready.\nNEEDS DIRECTION: pick A, B or C"],
+  ["a report that ends in a question", "Final report: mocks ready.\nNEEDS DIRECTION: should I build mock A or B?"],
+]) {
+  test(`foreman sees ${what} as ended once the human released it`, (t) => {
+    const s = session(t, { screen });
+    wait(s);
+    s.release();
+    const agents = [{ worktree: "w", project: "proj", status: "done", pane_id: "%1", workdir: s.worktree, updated_ts: Math.ceil(s.now() / 1000) + 1 }];
+    assert.equal(workerState(readWorkers()["proj:w"], agents).state, "ended");
+  });
+}
+
+test("a second question under a released NEEDS DIRECTION line holds again", (t) => {
+  const s = session(t, { screen: MARKED });
+  wait(s);
+  s.release();
+  s.state.screen = `${MARKED}\n\nAlso, which font for the headings?`;
+  assert.equal(wait(s), 2, s.text());
+  assert.equal(listHolds().length, 1);
+});
+
+test("a designer's wait that says it needs no other work still holds", () => {
+  assert.ok(lookOnScreen("Final report: done.\n\nWaiting on your pick of mock A, B or C, it needs no other work.", "claude-code", "designer"));
+});
